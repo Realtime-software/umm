@@ -836,7 +836,7 @@ class UMMRouter:
         elif st == UMMSubType.LIST_TYPES:
             await self._svc_list_types(from_attach)
         elif st == UMMSubType.LIST_SUBS:
-            await self._svc_list_subs(from_attach)
+            await self._svc_list_subs(from_attach, msg)
         # All other 100+ subtypes fall through to normal pub/sub dispatch below
 
         # ALSO dispatch through normal subscription system so any agent
@@ -1458,11 +1458,17 @@ class UMMRouter:
         resp = self._make_router_msg(0, UMMSubType.LIST_TYPES_RESPONSE, buf)
         await self._process_msg(resp, 0)
 
-    async def _svc_list_subs(self, from_attach: int) -> None:
+    async def _svc_list_subs(self, from_attach: int,
+                             msg: Optional[UMMMsg] = None) -> None:
         """
         Respond to a LIST_SUBS request (UMM subtype 114).
 
-        Returns all current subscriptions across all attached agents.
+        Returns all current subscriptions across all attached agents, or —
+        if the request carries an ``Int(attach_id)`` — only that agent's.  A
+        filtered response echoes the filter as a top-level ``"attach_id"`` so
+        any listener can tell which question it answers.  (A router that
+        predates the filter ignores the payload and returns everything, so
+        consumers should filter the reply themselves as well.)
         The response is published on (UMM, LIST_SUBS_RESPONSE) and routed
         through _process_msg so any agent subscribed to (UMM, 115) receives it.
 
@@ -1482,7 +1488,8 @@ class UMMRouter:
                   "match_hex":  <str>   # hex-encoded raw match TLV bytes; "" if none
                 },
                 ...
-              ]
+              ],
+              "attach_id": <int>        # present only when the request was filtered
             }
 
         The ``match_hex`` field carries the raw match TLV bytes exactly as
@@ -1492,9 +1499,21 @@ class UMMRouter:
         """
         import json as _json
 
+        only: Optional[int] = None
+        if msg is not None and msg.tdata.value:
+            try:
+                for tlv in decode_all(msg.tdata.value):
+                    if tlv.type_id == TLV_INT and len(tlv.value) >= 4:
+                        only = struct.unpack('!i', tlv.value[:4])[0]
+                        break
+            except Exception:
+                pass
+
         subs = []
         for aid, info in sorted(self._attaches.items()):
             if info.status == EAS_UNUSED:
+                continue
+            if only is not None and aid != only:
                 continue
             name = info.login.process_name if info.login else f"agent{aid}"
             for reg_id, entry in sorted(info.reg_list.items()):
@@ -1513,6 +1532,8 @@ class UMMRouter:
                 })
 
         data = {"router_id": self.router_id, "subscriptions": subs}
+        if only is not None:
+            data["attach_id"] = only
         json_bytes = _json.dumps(data).encode() + b'\x00'
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_JSON, value=json_bytes))

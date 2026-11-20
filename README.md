@@ -345,6 +345,49 @@ make -C umm-c
 
 ---
 
+## Bridging two routers
+
+The bridge (`umm.modules.bridge`) connects two routers. It is an ordinary agent on
+each one, configured entirely by messages — the routers know nothing about it.
+
+**Remote subscription.** Subscribe on channel 7 (BRIDGE) with a RouterId TLV
+*first*, then any ordinary criteria:
+
+```python
+from umm.types.builtin import RouterIdType, IntType
+from umm.types._base import MatchOp
+
+agent.register(100, 1, on_msg, channel=7,
+               match_tlvs=[RouterIdType.make_tlv(1, 2),        # router 1.2
+                           IntType().make_subscription_tlv(80, MatchOp.GT)])
+```
+
+The bridge mirrors it (without the RouterId) on the far router's app bus. Matching
+messages arrive on channel 7 with the source router's RouterId TLV in front of the
+original payload, so your criteria line up and you can see where each message came
+from. RouterId `0.0` means whichever router is across the bridge.
+
+**ForwardRequest.** Alternatively send `(bridge mtype, 101)` with `Int(mtype)
+Int(subtype)`; matching far-side messages arrive the same way. `(bridge mtype, 108)`
+with the same payload cancels it; it also ends when the requester detaches.
+
+**How it keeps track.** On each REGISTER/UNREGISTER/AGENT_DETACHED notification
+the bridge asks the router for that agent's subscriptions (`LIST_SUBS` with an
+`Int(attach_id)` filter) and brings its mirrors into line; it re-reads the whole
+table on reconnect and every 30 s. Identical requests share one mirror.
+
+**Loops.** A message that already starts with a RouterId has been bridged once and
+is never forwarded again, so parallel bridges and rings of routers can't loop.
+
+**Liveness.** When a side is quiet the bridge pings itself through that router;
+no echo within `--hb-timeout` drops and re-establishes the connection.
+
+```bash
+python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5300
+```
+
+---
+
 ## Project layout
 
 ```

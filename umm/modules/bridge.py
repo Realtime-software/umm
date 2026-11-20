@@ -1,37 +1,71 @@
 """
 umm.modules.bridge
 ==================
-UMM Bridge — connects two UMM routers so that agents on either side
-can subscribe to messages from the other side.
+UMM Bridge — connects two UMM routers so that agents on either side can
+receive messages published on the other.
 
-Pass-on-request model
----------------------
-Subscriptions are local by default.  An agent that wants messages from
-a remote router includes a RouterId TLV in its match criteria::
+The bridge is a layer on top of UMM messaging: it is an ordinary agent on
+each router, configured entirely by the messages it receives.  The routers
+need no knowledge of it.
 
-    from umm.types.builtin import RouterIdType
+Remote subscriptions
+--------------------
+An agent asks for another router's messages by subscribing on channel 7
+(BRIDGE) with a RouterId TLV *first* in its match criteria, followed by any
+ordinary criteria::
+
+    from umm.types.builtin import RouterIdType, IntType
+    from umm.types._base import MatchOp
 
     agent.register(
         mtype      = 100,
         subtype    = 1,
+        channel    = 7,                                    # Channel.BRIDGE
         callback   = on_msg,
-        match_tlvs = [RouterIdType.make_tlv(1, 3)],  # site=1, node=3
+        match_tlvs = [RouterIdType.make_tlv(1, 2),         # from router 1.2
+                      IntType().make_subscription_tlv(80, MatchOp.GT)],
     )
 
-The bridge subscribes to (UMM, REGISTER) and (UMM, UNREGISTER) on each
-router — the same messages any other agent can subscribe to.  When a
-Register message arrives with a RouterId TLV in its match criteria, the
-bridge strips the RouterId TLV and mirrors the subscription on the
-remote router.  Matching messages are forwarded back with loop detection.
+The bridge mirrors the subscription — minus the RouterId — onto the far
+router's app bus (channel 1).  Each matching message is sent back on channel
+7 with the far router's RouterId TLV in front of the original payload, so the
+requester's criteria line up exactly and it can see where the message came
+from.  RouterId 0.0 means "whichever router is across this bridge".
 
-The router requires no changes.
+A subscription on any other channel N is mirrored on channel N and answered
+on channel N (channel 0 is mirrored on 0 and answered on 7).  Channel 7 is
+recommended: it keeps remote traffic off the local app bus.
 
-Loop detection
+How the bridge tracks subscriptions
+-----------------------------------
+The router's own subscription table is the truth.  The bridge listens for
+(UMM, REGISTER), (UMM, UNREGISTER) and AGENT_DETACHED notifications; each one
+prompts it to ask the router for that agent's subscriptions (LIST_SUBS with
+an Int(attach_id) filter) and bring its mirrors into line.  It also re-reads
+the whole table on every (re)connect and periodically, so it recovers from
+anything it missed.  Agents with identical remote subscriptions share one
+mirror on the far router.
+
+ForwardRequest
 --------------
-Before forwarding A→B the bridge checks whether the message's
-attach_id.router has been seen arriving *from* B.  If so the message
-originated on the B-side and has looped — drop it.  Router IDs age out
-after LOOP_TTL seconds.
+An agent can instead send (bridge mtype, ForwardRequest=101) with
+Int(mtype) Int(subtype); matching app-bus messages from the far router then
+arrive on channel 7, tagged the same way.  ForwardCancel (108) with the same
+payload stops it, and so does the requester detaching.  A repeated request
+is ignored.
+
+Loops
+-----
+A message whose first TLV is already a RouterId has been bridged once and is
+never forwarded again.  Every forward is therefore a single hop, so parallel
+bridges and rings of routers cannot loop or multiply messages.
+
+Liveness
+--------
+Each side pings itself through its router — (bridge mtype, Heartbeat=105) on
+the HEARTBEAT channel — whenever that side has been quiet for
+``hb_interval`` seconds.  If the echo does not come back within
+``hb_timeout`` the connection is dropped and re-established.
 
 Running standalone::
 
@@ -42,79 +76,94 @@ Running standalone::
 
 from __future__ import annotations
 
+import json
 import logging
+import queue
+import socket
 import struct
 import threading
 import time
-from typing import Callable, Dict, List, Optional, Tuple
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Set, Tuple
 
 from ..agent import UMMAgent
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec
 from ..core.tlv import (
     TLV, TLVBuffer, decode_all,
-    TLV_INT, TLV_STRING, TLV_JSON, TLV_MSG, TLV_SUBSPEC, TLV_ROUTER_ID,
+    TLV_INT, TLV_STRING, TLV_JSON, TLV_SUBSPEC, TLV_ROUTER_ID, TLV_ATTID,
 )
 from ..core.messages import MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin
 
 logger = logging.getLogger(__name__)
 
-# ── subtype constants (mtype = MType.BRIDGE = 11) ────────────────────────────
+# ── subtype constants (mtype = the bridge's mtype on each side) ──────────────
 
-ST_FORWARD_REQ   = 101   # Agent→Bridge: request forwarding of (mtype, subtype) from far router
-ST_FORWARD_ACK   = 102   # Bridge→Agent: ack with far router_id; forwarded msgs on channel=BRIDGE
-ST_STATUS        = 103
-ST_STATUS_REPLY  = 104
-ST_HEARTBEAT     = 105   # Bridge heartbeat ping/pong for B-side liveness
-ST_ROUTER_SEEN   = 106   # Bridge→*: newly observed remote router
-ST_ROUTER_GONE   = 107   # Bridge→*: remote router timed out
+ST_FORWARD_REQ    = 101   # Agent→Bridge: Int(mtype) Int(subtype) — forward these from the far router
+ST_FORWARD_ACK    = 102   # Bridge→Agent: Int(far_router_id)
+ST_STATUS         = 103
+ST_STATUS_REPLY   = 104
+ST_HEARTBEAT      = 105   # Bridge→itself via its router: liveness probe
+ST_ROUTER_SEEN    = 106   # Bridge→*: Int(site) Int(node) Char(side)
+ST_ROUTER_GONE    = 107   # Bridge→*: Int(site) Int(node)
+ST_FORWARD_CANCEL = 108   # Agent→Bridge: Int(mtype) Int(subtype) — stop a ForwardRequest
 
-LOOP_TTL = 60.0   # seconds before a router ID ages out of the loop table
+SEEN_TTL           = 60.0   # seconds before a quiet source router is reported gone
+HB_INTERVAL        = 10.0   # seconds of quiet before a side is pinged
+HB_TIMEOUT         = 30.0   # seconds to wait for the echo before reconnecting
+RECONCILE_INTERVAL = 30.0   # full re-read of both subscription tables
+RECONNECT_DELAY    = 5.0
+QUERY_TIMEOUT      = 3.0    # LIST_SUBS reply
+DEBOUNCE           = 0.2    # let a burst of notifications settle
 
-HB_INTERVAL   = 10.0   # seconds between heartbeat pings to router B
-HB_TIMEOUT    = 30.0   # seconds without a pong before treating B as dead
+BRIDGE_CH = int(Channel.BRIDGE)
+APP_CH    = int(Channel.APP)
+ANY_ROUTER = (0, 0)
 
 BRIDGE_CAPABILITY = make_capability(
     what        = 'Bridge',
     mtype       = MType.BRIDGE,
-    description = 'Inter-router bridge. Forwards subscriptions to a remote router '
-                  'and delivers matching messages back on channel=BRIDGE(7).',
+    description = 'Inter-router bridge. Remote subscriptions (RouterId TLV first, '
+                  'channel 7) and ForwardRequests are mirrored on the far router; '
+                  'matches come back on channel=BRIDGE(7) prefixed with the source '
+                  "router's RouterId TLV.",
     subtypes    = [
-        SubtypeSpec(subtype=101, name='ForwardRequest', direction='in',
-                    description='Request forwarding of messages from the far router. '
-                                'Payload: Int(mtype) Int(subtype) — use 0,0 for all messages. '
-                                'Bridge mirrors the subscription on the far router. '
-                                'Matching messages forwarded back on channel=BRIDGE(7). '
-                                'Subscribe locally to (mtype, subtype, channel=7) to receive.',
-                    response_subtype=102),
-        SubtypeSpec(subtype=102, name='ForwardAck',    direction='out',
-                    description='Ack for ForwardRequest. Payload: Int(far_router_id).',
-                    responds_to=101),
-        SubtypeSpec(subtype=103, name='Status',        direction='in',
+        SubtypeSpec(subtype=ST_FORWARD_REQ, name='ForwardRequest', direction='in',
+                    description='Forward app-bus messages of Int(mtype) Int(subtype) '
+                                '(0 = any) from the far router. They arrive on '
+                                'channel=BRIDGE(7), prefixed with the source RouterId. '
+                                'Repeats are ignored; ends on ForwardCancel or when '
+                                'the requester detaches.',
+                    response_subtype=ST_FORWARD_ACK),
+        SubtypeSpec(subtype=ST_FORWARD_ACK, name='ForwardAck', direction='out',
+                    description='Ack for ForwardRequest. Payload: Int(far_router_id) '
+                                '(0 if the far router is not connected).',
+                    responds_to=ST_FORWARD_REQ),
+        SubtypeSpec(subtype=ST_FORWARD_CANCEL, name='ForwardCancel', direction='in',
+                    description='Stop a ForwardRequest. Payload: Int(mtype) Int(subtype).'),
+        SubtypeSpec(subtype=ST_STATUS, name='Status', direction='in',
                     description='Request bridge status.',
-                    response_subtype=104),
-        SubtypeSpec(subtype=104, name='StatusReply',   direction='out',
-                    description='Bridge status (JSON): router addresses, '
-                                'sub counts, seen router IDs.',
-                    responds_to=103),
-        SubtypeSpec(subtype=106, name='RouterSeen',    direction='out',
-                    description='Int(site) Int(node) Char(side) — '
-                                'newly observed remote router.'),
-        SubtypeSpec(subtype=105, name='Heartbeat',     direction='internal',
-                    description='Bridge B-side liveness probe. '
-                                'Bridge periodically pings router B; if no pong '
-                                'arrives within the timeout the socket is closed '
-                                'to force reconnect and subscription re-mirroring. '
-                                f'Default interval={HB_INTERVAL}s, timeout={HB_TIMEOUT}s.'),
-        SubtypeSpec(subtype=107, name='RouterGone',    direction='out',
-                    description='Int(site) Int(node) — '
-                                'remote router timed out of loop table.'),
+                    response_subtype=ST_STATUS_REPLY),
+        SubtypeSpec(subtype=ST_STATUS_REPLY, name='StatusReply', direction='out',
+                    description='Bridge status (JSON): connections, mirrors, '
+                                'forwards, routers seen, heartbeat.',
+                    responds_to=ST_STATUS),
+        SubtypeSpec(subtype=ST_ROUTER_SEEN, name='RouterSeen', direction='out',
+                    description='Int(site) Int(node) Char(side) — a router whose '
+                                'traffic is now crossing the bridge.'),
+        SubtypeSpec(subtype=ST_ROUTER_GONE, name='RouterGone', direction='out',
+                    description=f'Int(site) Int(node) — no traffic from that router '
+                                f'for {SEEN_TTL:g}s.'),
+        SubtypeSpec(subtype=ST_HEARTBEAT, name='Heartbeat', direction='internal',
+                    description='Bridge liveness probe, sent to itself through each '
+                                'router on the HEARTBEAT channel when that side is '
+                                'quiet; no echo within the timeout forces a reconnect.'),
         SubtypeSpec(subtype=110, name='RemoteSubscribe', direction='info',
-                    description='ALTERNATIVE: RouterId TLV in subscription match_tlvs. '
-                                'Include TLV type_id=17, value=site(2 NBO)+node(2 NBO). '
-                                'Use (0,0) wildcard for any remote router. '
-                                'Forwarded messages arrive on channel=BRIDGE(7). '
-                                'Example: match_tlvs=[RouterIdType.make_tlv(site=1, node=2)]'),
+                    description='Subscribe on channel=BRIDGE(7) with a RouterId TLV '
+                                '(type 17, site(2)+node(2)) FIRST in match_tlvs, then '
+                                'any criteria. 0.0 = whichever router is across the '
+                                'bridge. Matches arrive on channel 7 prefixed with the '
+                                'source RouterId.'),
     ],
     author = 'Realtime Software Pty Ltd',
 )
@@ -142,15 +191,13 @@ def strip_router_id_tlv(match_bytes: bytes) -> Tuple[Optional[Tuple[int, int]], 
     router_id: Optional[Tuple[int, int]] = None
     kept: List[TLV] = []
     for tlv in tlvs:
-        if tlv.type_id == TLV_ROUTER_ID and len(tlv.value) >= 4:
-            site, node = struct.unpack_from('!HH', tlv.value)
-            router_id = (site, node)
+        if tlv.type_id == TLV_ROUTER_ID and len(tlv.value) >= 4 and router_id is None:
+            router_id = struct.unpack_from('!HH', tlv.value)
         else:
             kept.append(tlv)
 
     if router_id is None:
         return None, match_bytes
-
     if kept:
         buf = TLVBuffer()
         buf.add_all(kept)
@@ -167,6 +214,9 @@ def parse_register_msg(msg: UMMMsg) -> Optional[Tuple[int, int, int, int, bytes]
         mtype(4) subtype(4) match_tlv_bytes
 
     The subscription channel comes from the message header (msg.channel).
+    Note that the router replaces reg_id with the *listener's* registration
+    on delivery, so it does not identify the registering agent's
+    subscription; use msg.origin for the agent and LIST_SUBS for the detail.
 
     Returns None if the message cannot be parsed.
     """
@@ -176,328 +226,286 @@ def parse_register_msg(msg: UMMMsg) -> Optional[Tuple[int, int, int, int, bytes]
         for tlv in decode_all(msg.tdata.value):
             if tlv.type_id == TLV_SUBSPEC and len(tlv.value) >= 8:
                 sub_mtype, sub_subtype = struct.unpack_from('!ii', tlv.value, 0)
-                sub_channel = msg.channel  # ← from header
-                match_bytes = tlv.value[8:]
-                return msg.reg_id, sub_mtype, sub_subtype, sub_channel, match_bytes
+                return msg.reg_id, sub_mtype, sub_subtype, msg.channel, tlv.value[8:]
     except Exception as exc:
         logger.warning("Bridge: could not parse Register message: %s", exc)
     return None
 
 
-# ── B-side heartbeat ─────────────────────────────────────────────────────────
-
-class BridgeHeartbeat:
-    """
-    Liveness probe for the bridge's B-side connection.
-
-    Normally silent — no traffic is generated when messages are flowing
-    across the bridge.  Only when the connection has been quiet for
-    ``quiet_threshold`` seconds does the probe send a single ping.  If no
-    pong (or any other B-side traffic) comes back within ``timeout`` seconds
-    the B-side socket is closed, forcing the agent's reconnect loop to
-    re-establish the connection.
-
-    Call ``start(agent)`` after the B-side agent connects (and again on
-    each reconnect via ``_on_side_b_connect``).
-    Call ``note_activity()`` from any B-side message callback.
-    Call ``stop()`` on bridge shutdown.
-    """
-
-    def __init__(self,
-                 quiet_threshold: float = HB_INTERVAL,
-                 timeout:         float = HB_TIMEOUT) -> None:
-        self.quiet_threshold = quiet_threshold
-        self.timeout         = timeout
-
-        self._agent:         Optional[UMMAgent] = None
-        self._seq:           int   = 0
-        self._last_activity: float = 0.0   # monotonic; updated by any B-side traffic
-        self._ping_sent_at:  float = 0.0   # when we sent the current outstanding ping
-        self._waiting_pong:  bool  = False  # True while awaiting a pong
-        self._running:       bool  = False
-        self._thread:        Optional[threading.Thread] = None
-        self._pong_reg:      Optional[int] = None
-
-    # ── public API ────────────────────────────────────────────────────────────
-
-    def start(self, agent: 'UMMAgent') -> None:
-        """Attach to *agent*.  Safe to call again after a reconnect."""
-        self._agent          = agent
-        self._last_activity  = time.monotonic()
-        self._waiting_pong   = False
-        self._sub_pong()
-
-        if not self._running:
-            self._running = True
-            self._thread  = threading.Thread(
-                target=self._loop, name='bridge-heartbeat', daemon=True)
-            self._thread.start()
-
-    def stop(self) -> None:
-        self._running = False
-
-    def note_activity(self) -> None:
-        """Call from any B-side message callback to record that B is alive."""
-        self._last_activity = time.monotonic()
-        self._waiting_pong  = False   # any traffic counts as proof of liveness
-
-    # ── internals ─────────────────────────────────────────────────────────────
-
-    def _sub_pong(self) -> None:
-        from ..core.messages import HeartbeatSubType
-        if not self._agent:
-            return
-        if self._pong_reg is not None:
-            try:
-                self._agent.unregister(self._pong_reg)
-            except Exception:
-                pass
-        self._pong_reg = self._agent.register(
-            mtype          = int(MType.UMM),
-            subtype        = int(HeartbeatSubType.PONG),
-            callback       = self._on_pong,
-            channel        = int(Channel.HEARTBEAT),
-            dont_send_self = False,
-        )
-
-    def _on_pong(self, msg: UMMMsg) -> None:
-        logger.debug("Bridge heartbeat: pong received (seq=%d)", self._seq)
-        self.note_activity()
-
-    def _send_ping(self) -> None:
-        from ..core.messages import HeartbeatSubType
-        if not self._agent or not self._agent.is_attached:
-            return
-        self._seq = (self._seq + 1) & 0x7FFFFFFF
-        try:
-            self._agent.send(
-                mtype   = int(MType.UMM),
-                subtype = int(HeartbeatSubType.PING),
-                tlvs    = [TLV(type_id=TLV_INT,
-                               value=struct.pack('!i', self._seq))],
-                channel = int(Channel.HEARTBEAT),
-            )
-            self._ping_sent_at = time.monotonic()
-            self._waiting_pong = True
-            logger.debug("Bridge heartbeat: ping sent (seq=%d) after %.0fs quiet",
-                         self._seq, self._ping_sent_at - self._last_activity)
-        except Exception as exc:
-            logger.warning("Bridge heartbeat: ping send failed: %s", exc)
-
-    def _force_reconnect(self) -> None:
-        if not self._agent:
-            return
-        logger.warning("Bridge heartbeat: no response after %.0fs — forcing reconnect",
-                       self.timeout)
-        self._waiting_pong = False
-        writer = self._agent._writer
-        if writer:
-            try:
-                writer.close()
-            except Exception:
-                pass
-
-    def _loop(self) -> None:
-        """Monitor thread: check every second, ping only when quiet."""
-        while self._running:
-            time.sleep(1.0)
-            if not self._running:
-                break
-            if not self._agent or not self._agent.is_attached:
-                continue
-
-            now   = time.monotonic()
-            quiet = now - self._last_activity
-
-            if self._waiting_pong:
-                if now - self._ping_sent_at > self.timeout:
-                    self._force_reconnect()
-                    self._last_activity = time.monotonic()
-            elif quiet > self.quiet_threshold:
-                self._send_ping()
+def _router_tuple(router_id: int) -> Tuple[int, int]:
+    return (router_id >> 16) & 0xFFFF, router_id & 0xFFFF
 
 
-# ── per-side connection ───────────────────────────────────────────────────────
+def _int_tlv(v: int) -> TLV:
+    return TLV(type_id=TLV_INT, value=struct.pack('!i', v))
+
+
+def _ints(msg: UMMMsg) -> List[int]:
+    out: List[int] = []
+    if msg.tdata.value:
+        for t in decode_all(msg.tdata.value):
+            if t.type_id == TLV_INT and len(t.value) >= 4:
+                out.append(struct.unpack_from('!i', t.value)[0])
+    return out
+
+
+def channels_for(sub_channel: int) -> Tuple[int, int]:
+    """(channel mirrored on the far router, channel answered on locally)."""
+    if sub_channel == BRIDGE_CH:
+        return APP_CH, BRIDGE_CH
+    if sub_channel == 0:
+        return 0, BRIDGE_CH
+    return sub_channel, sub_channel
+
+
+# ── wanted forwards and far-side mirrors ─────────────────────────────────────
+
+@dataclass(frozen=True)
+class Want:
+    """One thing an agent on a source side wants from the far side."""
+    kind:        str                 # 'sub' (remote subscription) or 'fwd' (ForwardRequest)
+    attach_id:   int                 # requesting agent on the source router
+    far_channel: int
+    mtype:       int
+    subtype:     int
+    match:       bytes               # criteria for the far router (RouterId stripped)
+    fwd_channel: int                 # channel the copies are published on locally
+    target:      Tuple[int, int]     # RouterId asked for; (0, 0) = any
+
+    @property
+    def far_spec(self) -> Tuple[int, int, int, bytes]:
+        return (self.far_channel, self.mtype, self.subtype, self.match)
+
+
+@dataclass
+class Mirror:
+    """One registration the bridge holds on a far router."""
+    reg_id:   int
+    channels: Set[int] = field(default_factory=set)   # local channels to forward on
+    users:    int = 0
+
+
+# ── one side of the bridge ────────────────────────────────────────────────────
 
 class RouterSide:
-    """
-    One connection in the bridge pair.
+    """The bridge's agent on one router."""
 
-    Subscribes to (UMM, REGISTER) and (UMM, UNREGISTER) on its router.
-    Tracks mirrored subscriptions and router IDs seen for loop detection.
-    """
+    def __init__(self, label: str, host: str, port: int, mtype: int,
+                 name: str, reconnect_delay: float) -> None:
+        self.label  = label
+        self.host   = host
+        self.port   = port
+        self.mtype  = mtype
+        self.name   = name
+        self.reconnect_delay = reconnect_delay
+        self.agent: Optional[UMMAgent] = None
+        self.on_reconnect: Optional[Callable[[], None]] = None
 
-    def __init__(self,
-                 label:      str,
-                 host:       str,
-                 port:       int,
-                 mtype:      int,
-                 on_sub_add: Callable[[int, int, int, int, bytes], None],
-                 on_sub_rem: Callable[[int], None],
-                 on_connect: Optional[Callable[[], None]] = None) -> None:
-        self.label      = label
-        self.host       = host
-        self.port       = port
-        self.mtype      = mtype
-        self._on_add    = on_sub_add
-        self._on_rem    = on_sub_rem
-        self._on_connect = on_connect
+        # LIST_SUBS request/response (only the worker thread queries)
+        self._q_lock   = threading.Lock()
+        self._q_event  = threading.Event()
+        self._q_filter: Optional[int] = None
+        self._q_result: Optional[dict] = None
 
-        # remote_reg_id → (local_reg_id, mtype, subtype, match_bytes, channel, on_msg)
-        self._mirrored: Dict[int, Tuple[int, int, int, bytes, int, Callable]] = {}
+    # ── connection ────────────────────────────────────────────────────────────
 
-        # router_id → last_seen monotonic timestamp (loop detection)
-        self._seen_routers: Dict[int, float] = {}
-
-        self._agent = UMMAgent(
-            host         = host,
-            port         = port,
-            process_name = f'UMMBridge-{label}',
-            agent_mtype  = mtype,
-            reconnect    = True,
-            on_reconnect = on_connect,   # fires on every subsequent reconnect
-        )
+    def reachable(self) -> bool:
+        try:
+            with socket.create_connection((self.host, self.port), timeout=1.0):
+                return True
+        except OSError:
+            return False
 
     def connect(self) -> bool:
-        ok = self._agent.connect()
-        if ok:
-            # Subscribe to registration lifecycle events on this router
-            self._agent.register(MType.UMM, UMMSubType.REGISTER,   self._on_register)
-            self._agent.register(MType.UMM, UMMSubType.UNREGISTER, self._on_unregister)
-            if self._on_connect:
-                try:
-                    self._on_connect()
-                except Exception as exc:
-                    logger.error("Bridge side %s on_connect failed: %s",
-                                 self.label, exc, exc_info=True)
-            logger.info("Bridge side %s connected to %s:%d", self.label, self.host, self.port)
-        else:
-            logger.warning("Bridge side %s could not connect to %s:%d",
-                           self.label, self.host, self.port)
-        return ok
-
-    def run(self) -> None:
-        self._agent.run()
-
-    # ── registration event handlers ───────────────────────────────────────────
-
-    def _on_register(self, msg: UMMMsg) -> None:
-        parsed = parse_register_msg(msg)
-        if parsed is None:
-            return
-        reg_id, sub_mtype, sub_subtype, sub_channel, match_bytes = parsed
-
-        router_id_tuple, stripped = strip_router_id_tlv(match_bytes)
-        if router_id_tuple is None:
-            return   # local subscription — not our concern
-
-        logger.info("Bridge %s: Register with RouterId %d.%d — "
-                    "reg=%d mtype=%d subtype=%d",
-                    self.label, router_id_tuple[0], router_id_tuple[1],
-                    reg_id, sub_mtype, sub_subtype)
-        self._on_add(reg_id, sub_mtype, sub_subtype, sub_channel, stripped)
-
-    def _on_unregister(self, msg: UMMMsg) -> None:
-        self._on_rem(msg.reg_id)
-
-    # ── subscription mirroring ────────────────────────────────────────────────
-
-    def mirror_sub(self, local_reg_id: int,
-                   mtype: int, subtype: int,
-                   match_bytes: bytes, channel: int,
-                   on_msg: Callable[[UMMMsg], None]) -> Optional[int]:
-        """Register mtype/subtype/match_bytes on this router; deliver to on_msg."""
-        tlv_list: Optional[List[TLV]] = None
-        if match_bytes:
-            try:
-                tlv_list = decode_all(match_bytes)
-            except Exception as exc:
-                logger.warning("Bridge %s: bad match bytes: %s", self.label, exc)
-                return None
-
-        remote_reg_id = self._agent.register(
-            mtype      = mtype,
-            subtype    = subtype,
-            callback   = on_msg,
-            match_tlvs = tlv_list,
-            channel    = channel,
+        """Connect a fresh agent.  Returns False (and leaves nothing running)
+        if the router cannot be reached."""
+        agent = UMMAgent(
+            host            = self.host,
+            port            = self.port,
+            process_name    = f'{self.name}-{self.label}',
+            agent_mtype     = self.mtype,
+            reconnect       = True,
+            reconnect_delay = self.reconnect_delay,
+            on_reconnect    = lambda: self.on_reconnect and self.on_reconnect(),
         )
-        self._mirrored[remote_reg_id] = (local_reg_id, mtype, subtype, match_bytes, channel, on_msg)
-        logger.info("Bridge %s: mirrored mtype=%d subtype=%d "
-                    "local_reg=%d remote_reg=%d",
-                    self.label, mtype, subtype, local_reg_id, remote_reg_id)
-        return remote_reg_id
-
-    def unmirror_sub(self, local_reg_id: int) -> None:
-        for remote_reg_id, spec in list(self._mirrored.items()):
-            if spec[0] == local_reg_id:
-                self._agent.unregister(remote_reg_id)
-                del self._mirrored[remote_reg_id]
-                logger.info("Bridge %s: unmirrored local_reg=%d",
-                            self.label, local_reg_id)
-                return
-
-    # ── message forwarding ────────────────────────────────────────────────────
-
-    def forward(self, msg: UMMMsg) -> None:
-        tlvs: Optional[List[TLV]] = None
-        if msg.tdata.value:
+        try:
+            ok = agent.connect()
+        except Exception as exc:
+            logger.warning("Bridge side %s: connect to %s:%d failed: %s",
+                           self.label, self.host, self.port, exc)
+            ok = False
+        if not ok:
             try:
-                tlvs = decode_all(msg.tdata.value)
+                agent.reconnect = False
+                agent.disconnect()
             except Exception:
                 pass
-        self._agent.send(
-            mtype   = msg.mtype,
-            subtype = msg.subtype,
-            tlvs    = tlvs,
-            channel = msg.channel,
-        )
-
-    # ── loop detection ────────────────────────────────────────────────────────
-
-    def record_router(self, router_id: int) -> bool:
-        """Record router_id seen from this side. Returns True if newly observed."""
-        is_new = router_id not in self._seen_routers
-        self._seen_routers[router_id] = time.monotonic()
-        return is_new
-
-    def has_router(self, router_id: int) -> bool:
-        ts = self._seen_routers.get(router_id)
-        if ts is None:
             return False
-        if time.monotonic() - ts > LOOP_TTL:
-            del self._seen_routers[router_id]
-            return False
+        self.agent = agent
+        # Answers to our LIST_SUBS queries.  (The agent re-sends every
+        # registration itself after a reconnect, so this is done once.)
+        agent.register(int(MType.UMM), int(UMMSubType.LIST_SUBS_RESPONSE),
+                       self._on_list_subs)
+        logger.info("Bridge side %s connected to %s:%d", self.label, self.host, self.port)
         return True
 
-    def expire_routers(self) -> List[int]:
-        now     = time.monotonic()
-        expired = [rid for rid, ts in list(self._seen_routers.items())
-                   if now - ts > LOOP_TTL]
-        for rid in expired:
-            del self._seen_routers[rid]
-        return expired
+    @property
+    def connected(self) -> bool:
+        a = self.agent
+        return bool(a and a._connected and a._loop and a._loop.is_running())
 
-    def sub_count(self) -> int:
-        return len(self._mirrored)
+    @property
+    def router_id(self) -> int:
+        return self.agent.router_id if self.agent else 0
 
-    def seen_routers(self) -> Dict[int, float]:
-        return dict(self._seen_routers)
+    def close(self) -> None:
+        if self.agent:
+            self.agent.reconnect = False
+            try:
+                self.agent.disconnect()
+            except Exception:
+                pass
+
+    def drop_connection(self) -> None:
+        """Abort the socket so the agent's reconnect loop takes over."""
+        a = self.agent
+        if a and a._loop and a._writer is not None:
+            w = a._writer
+            a._loop.call_soon_threadsafe(lambda: w.transport.abort())
+
+    def send_async(self, mtype: int, subtype: int, tlvs: Optional[List[TLV]],
+                   channel: int) -> None:
+        """Send without waiting — safe from any thread, including another
+        side's event loop.  Sends from one thread keep their order."""
+        a = self.agent
+        if not a or not a._loop or not a._loop.is_running():
+            return
+        import asyncio
+        fut = asyncio.run_coroutine_threadsafe(
+            a._async_send(mtype, subtype, tlvs, 0, channel=channel), a._loop)
+
+        def _done(f):
+            exc = f.exception()
+            if exc is not None:
+                logger.debug("Bridge side %s: send failed: %s", self.label, exc)
+        fut.add_done_callback(_done)
+
+    # ── LIST_SUBS ─────────────────────────────────────────────────────────────
+
+    def query_subs(self, attach_id: Optional[int] = None) -> Optional[List[dict]]:
+        """The router's subscriptions — one agent's, or all.  None if no reply."""
+        if not self.connected:
+            return None
+        with self._q_lock:
+            self._q_filter = attach_id
+            self._q_result = None
+            self._q_event.clear()
+            tlvs = [_int_tlv(attach_id)] if attach_id is not None else None
+            try:
+                self.agent.send(int(MType.UMM), int(UMMSubType.LIST_SUBS), tlvs)
+            except Exception as exc:
+                logger.debug("Bridge side %s: LIST_SUBS send failed: %s", self.label, exc)
+                return None
+            if not self._q_event.wait(QUERY_TIMEOUT):
+                logger.warning("Bridge side %s: no LIST_SUBS reply", self.label)
+                return None
+            rows = self._q_result.get('subscriptions', [])
+        if attach_id is not None:   # a router without the filter returns everything
+            rows = [r for r in rows if r.get('attach_id') == attach_id]
+        return rows
+
+    def _on_list_subs(self, msg: UMMMsg) -> None:
+        try:
+            data = None
+            for tlv in decode_all(msg.tdata.value):
+                if tlv.type_id in (TLV_JSON, TLV_STRING):
+                    data = json.loads(tlv.value.rstrip(b'\x00').decode('utf-8'))
+                    break
+        except Exception as exc:
+            logger.warning("Bridge side %s: bad LIST_SUBS reply: %s", self.label, exc)
+            return
+        if not isinstance(data, dict) or self._q_event.is_set():
+            return
+        # Replies go to every listener: take the one that answers our question.
+        # A reply without "attach_id" is a full table (also what a router
+        # without the filter sends), which answers any question.
+        if 'attach_id' in data and data['attach_id'] != self._q_filter:
+            return
+        self._q_result = data
+        self._q_event.set()
+
+
+# ── liveness ──────────────────────────────────────────────────────────────────
+
+class SideHeartbeat:
+    """
+    Pings one side through its own router when that side has been quiet, and
+    forces a reconnect if the echo does not come back in time.  Any traffic
+    the bridge receives on the side counts as proof of life.
+    """
+
+    def __init__(self, side: RouterSide, interval: float, timeout: float) -> None:
+        self.side      = side
+        self.interval  = interval
+        self.timeout   = timeout
+        self.seq       = 0
+        self.last_activity = time.monotonic()
+        self.last_echo: Optional[float] = None
+        self.ping_sent_at  = 0.0
+        self.waiting   = False
+        self.forced_reconnects = 0
+
+    def note_activity(self) -> None:
+        self.last_activity = time.monotonic()
+        self.waiting = False
+
+    def on_echo(self, msg: UMMMsg) -> None:
+        self.last_echo = time.monotonic()
+        self.note_activity()
+
+    def reset(self) -> None:
+        self.note_activity()
+
+    def tick(self) -> None:
+        if not self.side.connected:
+            return
+        now = time.monotonic()
+        if self.waiting:
+            if now - self.ping_sent_at > self.timeout:
+                self.forced_reconnects += 1
+                self.waiting = False
+                logger.warning("Bridge side %s: no heartbeat echo for %.0fs — reconnecting",
+                               self.side.label, self.timeout)
+                self.side.drop_connection()
+        elif now - self.last_activity > self.interval:
+            self.seq = (self.seq + 1) & 0x7FFFFFFF
+            self.side.send_async(self.side.mtype, ST_HEARTBEAT, [_int_tlv(self.seq)],
+                                 int(Channel.HEARTBEAT))
+            self.ping_sent_at = now
+            self.waiting = True
+
+    def status(self) -> dict:
+        now = time.monotonic()
+        alive = max(self.last_activity, self.last_echo or 0.0)
+        return {
+            'interval':          self.interval,
+            'timeout':           self.timeout,
+            'last_echo_age':     round(now - self.last_echo, 2) if self.last_echo else None,
+            'quiet_for':         round(now - self.last_activity, 2),
+            'waiting_echo':      self.waiting,
+            'forced_reconnects': self.forced_reconnects,
+            'healthy':           self.side.connected and (now - alive) < self.interval + self.timeout,
+        }
 
 
 # ── bridge module ─────────────────────────────────────────────────────────────
 
 class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin):
     """
-    UMM Bridge.
+    UMM Bridge between router A and router B (symmetric).
 
-    Connects two routers symmetrically.  Subscribes to (UMM, REGISTER) and
-    (UMM, UNREGISTER) on each router — no router changes required.  When a
-    subscription with a RouterId TLV arrives, mirrors it on the far side and
-    forwards matching messages back with loop detection.
-
-    Responds to GetCapability, GetVersion, SetDebug, and Shutdown on both
-    sides, just like any other standard UMM agent.
+    Responds to GetCapability, GetVersion, SetDebug and Status on both sides,
+    and to Shutdown on side A, like any other standard UMM agent.
     """
 
     CAPABILITY = BRIDGE_CAPABILITY
@@ -509,440 +517,467 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                  mtype_b:     int   = 111,
                  debug:       bool  = False,
                  hb_interval: float = HB_INTERVAL,
-                 hb_timeout:  float = HB_TIMEOUT) -> None:
-        self.host_a  = host_a
-        self.port_a  = port_a
-        self.host_b  = host_b
-        self.port_b  = port_b
-        self.mtype_a = mtype_a
-        self.mtype_b = mtype_b
-        self._debug_startup = debug
+                 hb_timeout:  float = HB_TIMEOUT,
+                 name:        str   = 'UMMBridge',
+                 reconnect_delay:    float = RECONNECT_DELAY,
+                 reconcile_interval: float = RECONCILE_INTERVAL) -> None:
+        self.host_a, self.port_a, self.mtype_a = host_a, port_a, mtype_a
+        self.host_b, self.port_b, self.mtype_b = host_b, port_b, mtype_b
+        self._debug_startup     = debug
+        self.reconcile_interval = reconcile_interval
 
-        self._heartbeat = BridgeHeartbeat(quiet_threshold=hb_interval, timeout=hb_timeout)
+        self._sides: Dict[str, RouterSide] = {
+            'A': RouterSide('A', host_a, port_a, mtype_a, name, reconnect_delay),
+            'B': RouterSide('B', host_b, port_b, mtype_b, name, reconnect_delay),
+        }
+        self._hb: Dict[str, SideHeartbeat] = {
+            k: SideHeartbeat(s, hb_interval, hb_timeout) for k, s in self._sides.items()}
+        for label, side in self._sides.items():
+            side.on_reconnect = (lambda l=label: self._jobs.put(('connected', l, None)))
 
-        self._side_a = RouterSide('A', host_a, port_a, mtype=mtype_a,
-                                   on_sub_add = self._sub_add_from_a,
-                                   on_sub_rem = self._sub_rem_from_a)
-        self._side_b = RouterSide('B', host_b, port_b, mtype=mtype_b,
-                                   on_sub_add = self._sub_add_from_b,
-                                   on_sub_rem = self._sub_rem_from_b,
-                                   on_connect = self._on_side_b_connect)
+        # wanted[source side][key] → Want.  Changed only by the worker thread.
+        self._wanted: Dict[str, Dict[tuple, Want]] = {'A': {}, 'B': {}}
+        # mirrors[far side][far_spec] → Mirror.  Replaced (not mutated) by the
+        # worker; read by forwarding callbacks on the far side's loop thread.
+        self._mirrors: Dict[str, Dict[tuple, Mirror]] = {'A': {}, 'B': {}}
+        # source router (site, node) → (last seen monotonic, side label)
+        self._seen: Dict[Tuple[int, int], Tuple[float, str]] = {}
+        self._seen_lock = threading.Lock()
 
-    def run(self) -> None:
-        # A-side must succeed — it's the local router
-        if not self._side_a.connect():
+        self._jobs: 'queue.Queue' = queue.Queue()
+        self._running = False
+        self._handlers_done: Set[str] = set()
+
+    # ── lifecycle ─────────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        """Connect side A (required) and start everything else; returns."""
+        side_a = self._sides['A']
+        if not side_a.connect():
             raise RuntimeError(
                 f"Bridge: could not connect to Router A ({self.host_a}:{self.port_a})")
+        self._running = True
+        self._side_ready('A')
+        self.register_shutdown_handler(side_a.agent, self.mtype_a)
 
-        # Register standard subtypes on A
-        self._register_side_handlers(self._side_a)
-        self.register_shutdown_handler(self._side_a._agent, self.mtype_a)
-
+        for target, name in ((self._worker, 'bridge-worker'),
+                             (self._heartbeat_loop, 'bridge-heartbeat'),
+                             (self._connect_b, 'bridge-connect-b')):
+            threading.Thread(target=target, name=name, daemon=True).start()
         logger.info("UMM Bridge running: %s:%d (mtype=%d) ↔ %s:%d (mtype=%d)",
                     self.host_a, self.port_a, self.mtype_a,
                     self.host_b, self.port_b, self.mtype_b)
 
-        # B-side runs in its own thread with retry logic
-        threading.Thread(target=self._expiry_loop, daemon=True).start()
-        threading.Thread(target=self._run_side_b, name='bridge-b', daemon=True).start()
-        self._side_a.run()   # blocks
-        self._heartbeat.stop()
+    def run(self) -> None:
+        """Start and block until side A's agent stops."""
+        self.start()
+        try:
+            self._sides['A'].agent.run()
+        finally:
+            self.stop()
 
-    def _on_side_b_connect(self) -> None:
-        """
-        Called each time side B (re)connects — initial connect or after a
-        router-B outage.  Re-registers standard handlers, restarts the
-        heartbeat, re-mirrors previously active subscriptions, then asks
-        router A for its full subscription table to catch any registrations
-        that arrived while the bridge was down.
-        """
-        self._register_side_handlers(self._side_b)
+    def stop(self) -> None:
+        self._running = False
+        self._jobs.put(None)
+        for side in self._sides.values():
+            side.close()
 
-        # Restart the heartbeat with the fresh agent
-        self._heartbeat.start(self._side_b._agent)
-        logger.info("Bridge side B heartbeat started "
-                    "(quiet_threshold=%.0fs timeout=%.0fs)",
-                    self._heartbeat.quiet_threshold, self._heartbeat.timeout)
+    def _connect_b(self) -> None:
+        """Wait for router B, then connect.  After that the agent's own
+        reconnect loop handles outages."""
+        side = self._sides['B']
+        while self._running:
+            if side.reachable() and side.connect():
+                self._side_ready('B')
+                return
+            time.sleep(side.reconnect_delay)
 
-        # Re-mirror subscriptions that were active on B before the disconnect.
-        stale_specs = list(self._side_b._mirrored.values())
-        self._side_b._mirrored.clear()
+    def _side_ready(self, label: str) -> None:
+        if label not in self._handlers_done:
+            self._register_side_handlers(self._sides[label])
+            self._handlers_done.add(label)
+        self._jobs.put(('connected', label, None))
 
-        if stale_specs:
-            logger.info("Bridge side B reconnected — re-mirroring %d subscription(s)",
-                        len(stale_specs))
-            for (local_reg_id, mtype, subtype,
-                 match_bytes, channel, on_msg) in stale_specs:
-                self._side_b.mirror_sub(
-                    local_reg_id = local_reg_id,
-                    mtype        = mtype,
-                    subtype      = subtype,
-                    match_bytes  = match_bytes,
-                    channel      = channel,
-                    on_msg       = on_msg,
-                )
+    @staticmethod
+    def _other(label: str) -> str:
+        return 'B' if label == 'A' else 'A'
 
-        # Ask router A for its full subscription table so we catch any
-        # RouterId-bearing registrations that arrived while the bridge was down.
-        threading.Thread(target=self._replay_subs_from_a,
-                         name='bridge-replay', daemon=True).start()
+    # ── handlers on each side ────────────────────────────────────────────────
 
-    def _replay_subs_from_a(self) -> None:
-        """
-        Request the current subscription table from router A and mirror any
-        RouterId-bearing subscriptions that aren't already mirrored.
+    def _register_side_handlers(self, side: RouterSide) -> None:
+        """Subscriptions the bridge holds on one router.  Registered once: the
+        agent re-sends them itself whenever it reconnects."""
+        agent, mtype, label = side.agent, side.mtype, side.label
+        hb = self._hb[label]
 
-        Runs in a short-lived thread so it doesn't block _on_side_b_connect.
-        """
-        import json as _json
+        # Who wants what — all channels, since REGISTER carries the
+        # subscription's channel in its header.
+        agent.register(int(MType.UMM), int(UMMSubType.REGISTER),
+                       lambda m, l=label: self._on_register(l, m), channel=0)
+        agent.register(int(MType.UMM), int(UMMSubType.UNREGISTER),
+                       lambda m, l=label: self._on_unregister(l, m), channel=0)
+        agent.register(int(MType.UMM), int(UMMSubType.AGENT_DETACHED),
+                       lambda m, l=label: self._on_detached(l, m))
 
-        already_mirrored = {spec[0]  # local_reg_id
-                            for spec in self._side_b._mirrored.values()}
+        # Liveness echo of our own pings.
+        agent.register(mtype, ST_HEARTBEAT, hb.on_echo,
+                       channel=int(Channel.HEARTBEAT), dont_send_self=False)
 
-        result: list = []
-        ev = threading.Event()
+        # Bridge services.
+        agent.register(mtype, ST_STATUS,
+                       lambda m, s=side: self._handle_status(m, s), dont_send_self=False)
+        agent.register(mtype, ST_FORWARD_REQ,
+                       lambda m, l=label: self._on_forward_msg(l, m, True),
+                       dont_send_self=False)
+        agent.register(mtype, ST_FORWARD_CANCEL,
+                       lambda m, l=label: self._on_forward_msg(l, m, False),
+                       dont_send_self=False)
 
-        def on_response(msg: UMMMsg) -> None:
-            if msg.tdata.value:
-                try:
-                    for tlv in decode_all(msg.tdata.value):
-                        if tlv.type_id == TLV_JSON:
-                            text = tlv.value.rstrip(b'\x00').decode('utf-8')
-                            data = _json.loads(text)
-                            result.extend(data.get('subscriptions', []))
-                except Exception as exc:
-                    logger.warning("Bridge: LIST_SUBS parse error: %s", exc)
-            ev.set()
-
-        reg_id = self._side_a._agent.register(
-            mtype    = int(MType.UMM),
-            subtype  = int(UMMSubType.LIST_SUBS_RESPONSE),
-            callback = on_response,
-        )
-        self._side_a._agent.send(
-            mtype   = int(MType.UMM),
-            subtype = int(UMMSubType.LIST_SUBS),
-        )
-        ev.wait(timeout=5.0)
-        self._side_a._agent.unregister(reg_id)
-
-        if not result:
-            logger.debug("Bridge: LIST_SUBS returned no subscriptions")
-            return
-
-        mirrored_count = 0
-        for entry in result:
-            local_reg_id = entry.get('reg_id', 0)
-            if local_reg_id in already_mirrored:
-                continue   # already re-mirrored from _mirrored dict above
-
-            match_hex  = entry.get('match_hex', '')
-            match_bytes = bytes.fromhex(match_hex) if match_hex else b''
-
-            router_id_tuple, stripped = strip_router_id_tlv(match_bytes)
-            if router_id_tuple is None:
-                continue   # no RouterId TLV — local subscription, not our concern
-
-            mtype   = entry.get('mtype',   0)
-            subtype = entry.get('subtype', 0)
-            channel = entry.get('channel', 1)
-
-            logger.info("Bridge: replaying sub reg=%d mtype=%d subtype=%d "
-                        "RouterId=%d.%d",
-                        local_reg_id, mtype, subtype,
-                        router_id_tuple[0], router_id_tuple[1])
-
-            def on_msg(msg: UMMMsg) -> None:
-                self._forward_b_to_a(msg)
-
-            self._side_b.mirror_sub(
-                local_reg_id = local_reg_id,
-                mtype        = mtype,
-                subtype      = subtype,
-                match_bytes  = stripped,
-                channel      = channel,
-                on_msg       = on_msg,
-            )
-            mirrored_count += 1
-
-        if mirrored_count:
-            logger.info("Bridge: replayed %d subscription(s) from router A",
-                        mirrored_count)
-
-
-    def _run_side_b(self) -> None:
-        """
-        B-side thread: retry connection until successful, then run.
-        Handles the case where B is unreachable at startup.
-        Once connected, the agent's own reconnect loop handles subsequent drops.
-        """
-        while True:
-            try:
-                ok = self._side_b.connect()
-                if ok:
-                    self._side_b.run()   # blocks until B disconnects permanently
-                    return
-            except Exception as exc:
-                logger.warning("Bridge side B connect failed, retrying in %ds: %s",
-                               self._side_b._agent.reconnect_delay, exc)
-            time.sleep(self._side_b._agent.reconnect_delay)
-
-    def status(self) -> dict:
-        hb = self._heartbeat
-        quiet = time.monotonic() - hb._last_activity if hb._last_activity else None
-        return {
-            'router_a':      f"{self.host_a}:{self.port_a}",
-            'mtype_a':       self.mtype_a,
-            'router_b':      f"{self.host_b}:{self.port_b}",
-            'mtype_b':       self.mtype_b,
-            'a_to_b_subs':   self._side_b.sub_count(),
-            'b_to_a_subs':   self._side_a.sub_count(),
-            'seen_from_a':   {hex(k): round(v, 1)
-                              for k, v in self._side_a.seen_routers().items()},
-            'seen_from_b':   {hex(k): round(v, 1)
-                              for k, v in self._side_b.seen_routers().items()},
-            'heartbeat': {
-                'quiet_threshold': hb.quiet_threshold,
-                'timeout':         hb.timeout,
-                'quiet_for':       round(quiet, 1) if quiet is not None else None,
-                'waiting_pong':    hb._waiting_pong,
-                'healthy':         not hb._waiting_pong or
-                                   (quiet is not None and quiet < hb.timeout),
-            },
-        }
-
-    # ── mixin registration ────────────────────────────────────────────────────
-
-    def _register_side_handlers(self, side: 'RouterSide') -> None:
-        """Register standard subtypes on one side, capturing the correct agent."""
-        agent = side._agent
-        mtype = side.mtype
-
-        # Capability — pass the actual mtype so the response identifies correctly
+        # Standard agent behaviours.
         try:
             self.register_capability_handler(agent, mtype_override=mtype)
         except TypeError:
-            # Older capability.py without mtype_override support
             self.register_capability_handler(agent)
-
-        # Version — capture agent and mtype explicitly to avoid the mixin's
-        # self._version_agent being overwritten by the second call
-        def on_get_version(msg) -> None:
-            import json, struct
-            from umm.core.messages import MetaSubType, Channel
-            from umm.core.registry import registry
-            from umm.core.tlv import TLV
-            int_type = registry.get_by_id(2)
-            if int_type is None or not agent._loop:
-                return
-            version_data = {
-                "system": UMM_VERSION_STR.split()[2] if ' ' in UMM_VERSION_STR else '?',
-                "group":  getattr(self, 'GROUP_VERSION', '0.0.0'),
-                "agent":  getattr(self, 'AGENT_VERSION', '0.0.0'),
-                "build":  getattr(self, 'BUILD', 'dev'),
-            }
-            json_bytes = json.dumps(version_data).encode() + b'\x00'
-            msgref_val = struct.pack('!III', 0, 0, getattr(msg, 'msg_id', 0))
-            tlvs = [
-                int_type.make_tlv(mtype),
-                TLV(type_id=16, value=msgref_val),
-                TLV(type_id=8,  value=json_bytes),
-            ]
-            async def _send():
-                try:
-                    await agent._async_send(
-                        int(MType.UMM), int(MetaSubType.VERSION), tlvs, 0,
-                        channel=int(Channel.META))
-                except Exception as exc:
-                    logger.warning("Bridge version response failed: %s", exc)
-            agent._loop.call_soon_threadsafe(
-                lambda: agent._loop.create_task(_send()))
-
-        agent.register(mtype=mtype, subtype=2, callback=on_get_version,
+        agent.register(mtype=mtype, subtype=2,
+                       callback=lambda m, a=agent, mt=mtype: self._on_get_version(a, mt, m),
                        dont_send_self=False)
-
-        # Debug
         self.register_debug_handler(agent, mtype, debug=self._debug_startup)
+        self.register_heartbeat_handler(agent, mtype)   # supervisor pings
 
-        # Status
-        agent.register(mtype=mtype, subtype=ST_STATUS,
-                       callback=lambda msg, s=side: self._handle_status(msg, s),
-                       dont_send_self=False)
+    def _on_get_version(self, agent: UMMAgent, mtype: int, msg: UMMMsg) -> None:
+        from ..core.messages import MetaSubType
+        version_data = {
+            "system": UMM_VERSION_STR.split()[2] if ' ' in UMM_VERSION_STR else '?',
+            "group":  getattr(self, 'GROUP_VERSION', '0.0.0'),
+            "agent":  getattr(self, 'AGENT_VERSION', '0.0.0'),
+            "build":  getattr(self, 'BUILD', 'dev'),
+        }
+        tlvs = [
+            _int_tlv(mtype),
+            TLV(type_id=16, value=struct.pack('!III', 0, 0, msg.msg_id)),
+            TLV(type_id=TLV_STRING, value=json.dumps(version_data).encode() + b'\x00'),
+        ]
+        agent.send(int(MType.UMM), int(MetaSubType.VERSION), tlvs,
+                   channel=int(Channel.META))
 
-        # ForwardRequest
-        agent.register(mtype=mtype, subtype=ST_FORWARD_REQ,
-                       callback=lambda msg, s=side: self._handle_forward_request(msg, s),
-                       dont_send_self=False)
+    # ── notifications (run on a side's event loop — never block) ─────────────
 
-        # Heartbeat — B-side only: the bridge pings itself via router B so the
-        # round-trip proves the connection is alive. A-side omits this because
-        # if router A goes down the bridge process itself exits.
-        if side is self._side_b:
-            self.register_heartbeat_handler(agent, mtype)
+    def _on_register(self, label: str, msg: UMMMsg) -> None:
+        self._hb[label].note_activity()
+        parsed = parse_register_msg(msg)
+        if parsed is None:
+            return
+        rid, _ = strip_router_id_tlv(parsed[4])
+        if rid is not None:
+            self._jobs.put(('reconcile', label, msg.origin.id))
 
-    def _handle_status(self, msg: UMMMsg, side: 'RouterSide') -> None:
-        """Respond to (BRIDGE, ST_STATUS) with a JSON status summary."""
-        import json
-        logger.info("Bridge status request from attach=%d on side %s",
-                    msg.attach_id.id, side.label)
-        payload = json.dumps(self.status(), indent=2).encode()
-        buf = TLVBuffer()
-        buf.add(TLV(TLV_STRING, value=payload + b'\x00'))
-        side._agent.send(side.mtype, ST_STATUS_REPLY, tlvs=list(buf))
-        logger.info("Bridge status reply sent on side %s mtype=%d",
-                    side.label, side.mtype)
+    def _on_unregister(self, label: str, msg: UMMMsg) -> None:
+        self._hb[label].note_activity()
+        aid = msg.origin.id
+        # The notification does not say which subscription went, only whose.
+        if any(w.kind == 'sub' and w.attach_id == aid
+               for w in list(self._wanted[label].values())):
+            self._jobs.put(('reconcile', label, aid))
 
-    def _handle_forward_request(self, msg: UMMMsg, side: 'RouterSide') -> None:
-        """
-        Handle a ForwardRequest from an agent on *side*.
+    def _on_detached(self, label: str, msg: UMMMsg) -> None:
+        self._hb[label].note_activity()
+        try:
+            for tlv in decode_all(msg.tdata.value):
+                if tlv.type_id == TLV_ATTID and len(tlv.value) >= 8:
+                    aid = struct.unpack_from('!II', tlv.value)[1]
+                    self._jobs.put(('detached', label, aid))
+                    return
+        except Exception:
+            pass
 
-        Payload: Int(mtype) Int(subtype) — the message type to forward.
-        Use mtype=0, subtype=0 to forward all messages (wildcard).
+    def _on_forward_msg(self, label: str, msg: UMMMsg, add: bool) -> None:
+        self._hb[label].note_activity()
+        ints = _ints(msg)
+        mtype   = ints[0] if len(ints) > 0 else 0
+        subtype = ints[1] if len(ints) > 1 else 0
+        self._jobs.put(('fwd_add' if add else 'fwd_cancel', label,
+                        (msg.origin.id, mtype, subtype)))
 
-        The bridge mirrors the subscription on the far side and forwards
-        matching messages back on channel=BRIDGE(6).
-        Responds with ForwardAck containing the far router's router_id.
-        """
-        # Parse mtype and subtype from payload TLVs
-        req_mtype   = 0
-        req_subtype = 0
-        if msg.tdata.value:
+    # ── worker: the only thread that changes wanted/mirrors ───────────────────
+
+    def _worker(self) -> None:
+        next_full = time.monotonic() + self.reconcile_interval
+        while self._running:
+            timeout = max(0.0, next_full - time.monotonic())
             try:
-                tlvs = decode_all(msg.tdata.value)
-                ints = [struct.unpack_from('!i', t.value)[0]
-                        for t in tlvs if t.type_id == TLV_INT and len(t.value) >= 4]
-                if len(ints) >= 1: req_mtype   = ints[0]
-                if len(ints) >= 2: req_subtype = ints[1]
-            except Exception as exc:
-                logger.warning("Bridge ForwardRequest parse error: %s", exc)
+                job = self._jobs.get(timeout=timeout)
+            except queue.Empty:
+                job = ('full', None, None)
+            if job is None:
                 return
-
-        # Determine which side is "far"
-        if side is self._side_a:
-            far_side  = self._side_b
-            near_side = self._side_a
-        else:
-            far_side  = self._side_a
-            near_side = self._side_b
-
-        logger.info("Bridge ForwardRequest from side %s: mtype=%d subtype=%d → mirror on side %s",
-                    side.label, req_mtype, req_subtype, far_side.label)
-
-        # Mirror the subscription on the far side, forwarding on channel=BRIDGE
-        def on_forwarded(fwd_msg: UMMMsg) -> None:
-            self._forward_with_channel(fwd_msg, near_side, int(Channel.BRIDGE))
-
-        far_side.mirror_sub(
-            local_reg_id = msg.reg_id,
-            mtype        = req_mtype,
-            subtype      = req_subtype,
-            match_bytes  = b'',
-            channel      = 1,
-            on_msg       = on_forwarded,
-        )
-
-        # Send ForwardAck with the far router's router_id
-        far_router_id = far_side._agent.attach_id.router if far_side._agent.attach_id else 0
-        buf = TLVBuffer()
-        buf.add(TLV(TLV_INT, value=struct.pack('!i', far_router_id)))
-        side._agent.send(side.mtype, ST_FORWARD_ACK, tlvs=list(buf))
-
-    def _forward_with_channel(self, msg: UMMMsg, side: 'RouterSide',
-                               channel: int) -> None:
-        """Forward msg onto side, overriding the channel."""
-        tlvs = None
-        if msg.tdata.value:
+            batch = [job]
+            time.sleep(DEBOUNCE)                      # let a burst arrive
+            while True:
+                try:
+                    j = self._jobs.get_nowait()
+                except queue.Empty:
+                    break
+                if j is None:
+                    return
+                batch.append(j)
             try:
-                tlvs = decode_all(msg.tdata.value)
+                if self._process(batch):
+                    next_full = time.monotonic() + self.reconcile_interval
             except Exception:
-                pass
-        side._agent.send(
-            mtype   = msg.mtype,
-            subtype = msg.subtype,
-            tlvs    = tlvs,
-            channel = channel,
-        )
+                logger.exception("Bridge worker error")
 
-    # ── sub add/remove ────────────────────────────────────────────────────────
+    def _process(self, batch: list) -> bool:
+        """Apply a batch of jobs.  Returns True if it included a full re-read."""
+        full: Set[str] = set()
+        agents: Set[Tuple[str, int]] = set()
+        far_sync: Set[str] = set()
 
-    def _sub_add_from_a(self, local_reg_id: int,
-                         mtype: int, subtype: int,
-                         channel: int, match_bytes: bytes) -> None:
-        """Agent on A wants messages from B — mirror onto B."""
-        def on_msg(msg: UMMMsg) -> None:
-            self._forward_b_to_a(msg)
-        self._side_b.mirror_sub(local_reg_id, mtype, subtype, match_bytes, channel, on_msg)
+        for kind, label, arg in batch:
+            if kind == 'full':
+                full.update(('A', 'B'))
+            elif kind == 'connected':
+                full.add(label)                       # its agents' wants
+                far_sync.add(label)                   # mirrors held on it
+                self._hb[label].reset()
+            elif kind == 'reconcile':
+                agents.add((label, arg))
+            elif kind == 'detached':
+                self._drop_forwards(label, arg)
+                agents.add((label, arg))
+                far_sync.add(self._other(label))
+            elif kind == 'fwd_add':
+                self._add_forward(label, *arg)
+                far_sync.add(self._other(label))
+            elif kind == 'fwd_cancel':
+                self._cancel_forward(label, *arg)
+                far_sync.add(self._other(label))
 
-    def _sub_rem_from_a(self, local_reg_id: int) -> None:
-        self._side_b.unmirror_sub(local_reg_id)
+        for label in sorted(full):
+            self._reconcile(label, None)
+            far_sync.add(self._other(label))     # also repairs any missed sync
+        for label, aid in sorted(agents):
+            if label not in full and self._reconcile(label, aid):
+                far_sync.add(self._other(label))
+        for far in sorted(far_sync):
+            self._sync_far(far)
 
-    def _sub_add_from_b(self, local_reg_id: int,
-                         mtype: int, subtype: int,
-                         channel: int, match_bytes: bytes) -> None:
-        """Agent on B wants messages from A — mirror onto A."""
-        def on_msg(msg: UMMMsg) -> None:
-            self._forward_a_to_b(msg)
-        self._side_a.mirror_sub(local_reg_id, mtype, subtype, match_bytes, channel, on_msg)
+        # Acknowledge forward requests once their mirrors exist.
+        for kind, label, arg in batch:
+            if kind == 'fwd_add':
+                side, far = self._sides[label], self._sides[self._other(label)]
+                rid = far.router_id if far.connected else 0
+                side.send_async(side.mtype, ST_FORWARD_ACK, [_int_tlv(rid)], APP_CH)
+        return bool(full)
 
-    def _sub_rem_from_b(self, local_reg_id: int) -> None:
-        self._side_a.unmirror_sub(local_reg_id)
+    def _reconcile(self, label: str, attach_id: Optional[int]) -> bool:
+        """Bring remote-subscription wants for *label* (one agent, or all) in
+        line with the router's table.  Returns True if anything changed."""
+        rows = self._sides[label].query_subs(attach_id)
+        if rows is None:
+            return False
+        own = self._sides[label].agent.attach_id.id if self._sides[label].agent else -1
+        fresh: Dict[tuple, Want] = {}
+        for row in rows:
+            aid = row.get('attach_id')
+            if aid == own:
+                continue
+            try:
+                match = bytes.fromhex(row.get('match_hex', ''))
+            except ValueError:
+                continue
+            target, stripped = strip_router_id_tlv(match)
+            if target is None:
+                continue
+            far_ch, fwd_ch = channels_for(int(row.get('channel', APP_CH)))
+            fresh[('sub', aid, row.get('reg_id'))] = Want(
+                'sub', aid, far_ch, int(row['mtype']), int(row['subtype']),
+                stripped, fwd_ch, tuple(target))
 
-    # ── forwarding with loop detection ────────────────────────────────────────
+        wanted = dict(self._wanted[label])
+        stale = [k for k, w in wanted.items()
+                 if w.kind == 'sub' and (attach_id is None or w.attach_id == attach_id)]
+        before = {k: wanted[k] for k in stale}
+        for k in stale:
+            del wanted[k]
+        wanted.update(fresh)
+        self._wanted[label] = wanted
+        return before != fresh
 
-    def _forward_b_to_a(self, msg: UMMMsg) -> None:
-        self._heartbeat.note_activity()
-        router_id = msg.attach_id.router
-        if router_id:
-            if self._side_a.has_router(router_id):
-                logger.debug("Loop: 0x%08x from A, dropping B→A", router_id)
-                return
-            if self._side_b.record_router(router_id):
-                self._publish_router_seen(router_id, 'B')
-        self._side_a.forward(msg)
+    def _add_forward(self, label: str, aid: int, mtype: int, subtype: int) -> None:
+        key = ('fwd', aid, mtype, subtype)
+        if key in self._wanted[label]:
+            return                                    # repeat — already forwarding
+        wanted = dict(self._wanted[label])
+        wanted[key] = Want('fwd', aid, APP_CH, mtype, subtype, b'', BRIDGE_CH, ANY_ROUTER)
+        self._wanted[label] = wanted
+        logger.info("Bridge %s: ForwardRequest attach=%d mtype=%d subtype=%d",
+                    label, aid, mtype, subtype)
 
-    def _forward_a_to_b(self, msg: UMMMsg) -> None:
-        router_id = msg.attach_id.router
-        if router_id:
-            if self._side_b.has_router(router_id):
-                logger.debug("Loop: 0x%08x from B, dropping A→B", router_id)
-                return
-            if self._side_a.record_router(router_id):
-                self._publish_router_seen(router_id, 'A')
-        self._side_b.forward(msg)
+    def _cancel_forward(self, label: str, aid: int, mtype: int, subtype: int) -> None:
+        wanted = dict(self._wanted[label])
+        if wanted.pop(('fwd', aid, mtype, subtype), None) is not None:
+            self._wanted[label] = wanted
 
-    # ── lifecycle events ──────────────────────────────────────────────────────
+    def _drop_forwards(self, label: str, aid: int) -> None:
+        wanted = {k: w for k, w in self._wanted[label].items()
+                  if not (w.kind == 'fwd' and w.attach_id == aid)}
+        if len(wanted) != len(self._wanted[label]):
+            self._wanted[label] = wanted
 
-    def _publish_router_seen(self, router_id: int, side: str) -> None:
-        site = (router_id >> 16) & 0xFFFF
-        node =  router_id & 0xFFFF
-        logger.info("Router seen: 0x%08x (%d.%d) via side %s", router_id, site, node, side)
-        buf = TLVBuffer()
-        buf.add(TLV(TLV_INT,    value=struct.pack('!i', site)))
-        buf.add(TLV(TLV_INT,    value=struct.pack('!i', node)))
-        buf.add(TLV(TLV_STRING, value=side.encode() + b'\x00'))
+    def _sync_far(self, far: str) -> None:
+        """Make the registrations held on router *far* match what the other
+        side wants from it."""
+        side = self._sides[far]
+        if not side.connected:
+            return                                    # done again on reconnect
+        far_tuple = _router_tuple(side.router_id)
+        src = self._other(far)
+
+        desired: Dict[tuple, Set[int]] = {}
+        users: Dict[tuple, int] = {}
+        for w in self._wanted[src].values():
+            if w.target not in (ANY_ROUTER, far_tuple):
+                continue                              # asks for a router not across this bridge
+            desired.setdefault(w.far_spec, set()).add(w.fwd_channel)
+            users[w.far_spec] = users.get(w.far_spec, 0) + 1
+
+        current = self._mirrors[far]
+        updated: Dict[tuple, Mirror] = {}
+        for spec, mirror in current.items():
+            if spec in desired:
+                updated[spec] = Mirror(mirror.reg_id, desired[spec], users[spec])
+            else:
+                self._unregister(side, mirror.reg_id)
+                logger.info("Bridge: dropped mirror on %s mtype=%d subtype=%d ch=%d",
+                            far, spec[1], spec[2], spec[0])
+        for spec, chans in desired.items():
+            if spec in updated:
+                continue
+            reg_id = self._register_mirror(side, spec)
+            if reg_id is not None:
+                updated[spec] = Mirror(reg_id, chans, users[spec])
+                logger.info("Bridge: mirrored on %s mtype=%d subtype=%d ch=%d",
+                            far, spec[1], spec[2], spec[0])
+        self._mirrors[far] = updated
+
+    def _register_mirror(self, side: RouterSide, spec: tuple) -> Optional[int]:
+        channel, mtype, subtype, match = spec
         try:
-            self._side_a._agent.send(self.mtype_a, ST_ROUTER_SEEN, tlvs=list(buf))
+            tlvs = decode_all(match) if match else None
+            return side.agent.register(
+                mtype, subtype,
+                lambda m, f=side.label, s=spec: self._forward(f, s, m),
+                match_tlvs=tlvs, channel=channel)
+        except Exception as exc:
+            logger.warning("Bridge: could not mirror on %s: %s", side.label, exc)
+            return None
+
+    @staticmethod
+    def _unregister(side: RouterSide, reg_id: int) -> None:
+        try:
+            side.agent.unregister(reg_id)
         except Exception:
             pass
+        # If the write could not happen the agent would otherwise re-send the
+        # registration after its next reconnect.
+        side.agent._registrations.pop(reg_id, None)
 
-    def _publish_router_gone(self, router_id: int) -> None:
-        site = (router_id >> 16) & 0xFFFF
-        node =  router_id & 0xFFFF
-        logger.info("Router gone (timeout): 0x%08x (%d.%d)", router_id, site, node)
-        buf = TLVBuffer()
-        buf.add(TLV(TLV_INT, value=struct.pack('!i', site)))
-        buf.add(TLV(TLV_INT, value=struct.pack('!i', node)))
+    # ── forwarding (runs on the far side's event loop) ───────────────────────
+
+    def _forward(self, far: str, spec: tuple, msg: UMMMsg) -> None:
+        self._hb[far].note_activity()
+        mirror = self._mirrors[far].get(spec)
+        if mirror is None:
+            return
         try:
-            self._side_a._agent.send(self.mtype_a, ST_ROUTER_GONE, tlvs=list(buf))
-        except Exception:
-            pass
+            tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
+        except Exception as exc:
+            logger.warning("Bridge: undecodable message mtype=%d from %s: %s",
+                           msg.mtype, far, exc)
+            return
+        if tlvs and tlvs[0].type_id == TLV_ROUTER_ID:
+            return            # already bridged once — single hop only, so no loops
 
-    def _expiry_loop(self) -> None:
-        while True:
-            time.sleep(LOOP_TTL / 2)
-            for side in (self._side_a, self._side_b):
-                for rid in side.expire_routers():
-                    self._publish_router_gone(rid)
+        far_side = self._sides[far]
+        site, node = _router_tuple(far_side.router_id)
+        tag = TLV(type_id=TLV_ROUTER_ID, value=struct.pack('!HH', site, node))
+        src = self._sides[self._other(far)]
+        for ch in sorted(mirror.channels):
+            src.send_async(msg.mtype, msg.subtype, [tag] + tlvs, ch)
+        self._note_router((site, node), far)
+
+    # ── routers seen ─────────────────────────────────────────────────────────
+
+    def _note_router(self, router: Tuple[int, int], via: str) -> None:
+        with self._seen_lock:
+            is_new = router not in self._seen
+            self._seen[router] = (time.monotonic(), via)
+        if is_new:
+            logger.info("Router seen: %d.%d via side %s", router[0], router[1], via)
+            self._publish_router_event(ST_ROUTER_SEEN, router, via)
+
+    def _publish_router_event(self, subtype: int, router: Tuple[int, int],
+                              via: Optional[str]) -> None:
+        tlvs = [_int_tlv(router[0]), _int_tlv(router[1])]
+        if via is not None:
+            tlvs.append(TLV(type_id=TLV_STRING, value=via.encode() + b'\x00'))
+        for side in self._sides.values():
+            side.send_async(side.mtype, subtype, tlvs, APP_CH)
+
+    def _heartbeat_loop(self) -> None:
+        last_expiry = time.monotonic()
+        while self._running:
+            time.sleep(0.25)
+            for hb in self._hb.values():
+                try:
+                    hb.tick()
+                except Exception:
+                    logger.exception("Bridge heartbeat error")
+            if time.monotonic() - last_expiry > SEEN_TTL / 4:
+                last_expiry = time.monotonic()
+                now = time.monotonic()
+                with self._seen_lock:
+                    gone = [r for r, (t, _) in self._seen.items() if now - t > SEEN_TTL]
+                    for r in gone:
+                        del self._seen[r]
+                for r in gone:
+                    logger.info("Router gone (no traffic): %d.%d", *r)
+                    self._publish_router_event(ST_ROUTER_GONE, r, None)
+
+    # ── status ───────────────────────────────────────────────────────────────
+
+    def status(self) -> dict:
+        sides = {}
+        for label, s in self._sides.items():
+            sides[label] = {
+                'address':   f"{s.host}:{s.port}",
+                'mtype':     s.mtype,
+                'connected': s.connected,
+                'router_id': '%d.%d' % _router_tuple(s.router_id) if s.connected else None,
+            }
+        def count(label, kind):
+            return sum(1 for w in self._wanted[label].values() if w.kind == kind)
+        with self._seen_lock:
+            seen = {'%d.%d' % r: {'via': v, 'age': round(time.monotonic() - t, 1)}
+                    for r, (t, v) in self._seen.items()}
+        return {
+            'sides':     sides,
+            'mirrors':   {k: len(v) for k, v in self._mirrors.items()},
+            'remote_subscriptions': {k: count(k, 'sub') for k in ('A', 'B')},
+            'forward_requests':     {k: count(k, 'fwd') for k in ('A', 'B')},
+            'seen_routers': seen,
+            'heartbeat': {k: hb.status() for k, hb in self._hb.items()},
+            # older field names
+            'router_a':    sides['A']['address'],
+            'router_b':    sides['B']['address'],
+            'a_to_b_subs': len(self._mirrors['B']),
+            'b_to_a_subs': len(self._mirrors['A']),
+        }
+
+    def _handle_status(self, msg: UMMMsg, side: RouterSide) -> None:
+        payload = json.dumps(self.status(), indent=2).encode() + b'\x00'
+        side.send_async(side.mtype, ST_STATUS_REPLY,
+                        [TLV(type_id=TLV_STRING, value=payload)], APP_CH)
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -964,11 +999,11 @@ def _main() -> None:
     ap.add_argument('--mtype-b',  type=int, default=111, metavar='N',
                     help='mtype on Router B (default: 111)')
     ap.add_argument('--name',        default='UMMBridge', metavar='NAME',
-                    help='Process name (default: UMMBridge)')
+                    help='Process name prefix (default: UMMBridge)')
     ap.add_argument('--hb-interval', type=float, default=HB_INTERVAL, metavar='SECS',
-                    help=f'Heartbeat ping interval in seconds (default: {HB_INTERVAL})')
+                    help=f'Quiet seconds before a side is pinged (default: {HB_INTERVAL})')
     ap.add_argument('--hb-timeout',  type=float, default=HB_TIMEOUT,  metavar='SECS',
-                    help=f'Heartbeat timeout before forcing reconnect (default: {HB_TIMEOUT})')
+                    help=f'Seconds to wait for the echo before reconnecting (default: {HB_TIMEOUT})')
     ap.add_argument('--debug',       action='store_true', help='Verbose logging')
     args = ap.parse_args()
 
@@ -991,7 +1026,8 @@ def _main() -> None:
                           mtype_b=args.mtype_b,
                           debug=args.debug,
                           hb_interval=args.hb_interval,
-                          hb_timeout=args.hb_timeout)
+                          hb_timeout=args.hb_timeout,
+                          name=args.name)
     try:
         bridge.run()
     except KeyboardInterrupt:

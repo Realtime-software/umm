@@ -229,6 +229,18 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
         default:       return false;
         }
     }
+    case TLV_ROUTER_ID: {
+        /* site(2) node(2); a subscription value of 0.0 means "any router",
+         * as in the Python RouterIdType. */
+        if (msg_tlv->length < 4 || sub_tlv->length < 4) return false;
+        bool any = memcmp(sub_tlv->value, "\0\0\0\0", 4) == 0;
+        bool eq  = memcmp(msg_tlv->value, sub_tlv->value, 4) == 0;
+        switch (op) {
+        case MATCH_EQ: return eq || any;
+        case MATCH_NE: return !eq && !any;
+        default:       return false;
+        }
+    }
     case TLV_RAW:
     default:
         /* default: EQ = byte-for-byte comparison */
@@ -971,6 +983,118 @@ static void handle_list_agents(UMMRouter *r, int attach_idx) {
     router_publish(r, MTYPE_UMM, ST_LIST_AGENTS_RESPONSE, CHAN_APP, 0, pay, plen);
 }
 
+/* ── LIST_SUBS ────────────────────────────────────────────────────────────
+ * Subscription table as JSON, field-for-field the same as the Python
+ * router's _svc_list_subs.  An Int(attach_id) in the request limits the reply
+ * to that agent and is echoed as a top-level "attach_id".  The reply must fit
+ * one message (UMM_MAX_BUFF_SIZE); if the full table does not, it is cut short
+ * and marked "truncated": true — filter by agent to stay small. */
+
+static size_t json_escape(char *out, size_t cap, const char *in) {
+    size_t n = 0;
+    for (; *in && n + 7 < cap; in++) {
+        unsigned char c = (unsigned char)*in;
+        if (c == '"' || c == '\\') { out[n++] = '\\'; out[n++] = (char)c; }
+        else if (c < 0x20)         n += (size_t)snprintf(out + n, cap - n, "\\u%04x", c);
+        else                       out[n++] = (char)c;
+    }
+    out[n] = '\0';
+    return n;
+}
+
+static void handle_list_subs(UMMRouter *r, const uint8_t *payload, size_t pay_len) {
+    bool     filtered = false;
+    uint32_t only     = 0;
+    UMMTLV   tlvs[8];
+    int n = tlv_decode_all(payload, pay_len, tlvs, 8);
+    for (int i = 0; i < n; i++) {
+        int32_t v;
+        if (tlvs[i].type_id == TLV_INT && tlv_get_int(&tlvs[i], &v)) {
+            filtered = true; only = (uint32_t)v; break;
+        }
+    }
+
+    /* JSON must leave room for the message and TLV headers in send_buf */
+    enum { JSON_CAP = UMM_MAX_BUFF_SIZE - 256 };
+    char  *json = malloc(JSON_CAP);
+    if (!json) return;
+    size_t pos  = 0;
+    bool   first = true, truncated = false;
+
+    pos += (size_t)snprintf(json, JSON_CAP,
+                            "{\"router_id\": %u, \"subscriptions\": [", r->router_id);
+
+    /* One pass over the table collects the entries; then sort by
+     * (attach_id, reg_id) to match the Python router's order. */
+    size_t cap = 64, cnt = 0;
+    const RegEntry **list = malloc(cap * sizeof *list);
+    if (!list) { free(json); return; }
+    for (int c = 0; c < CHAN_BUCKETS; c++)
+        for (int m = 0; m < MTYPE_BUCKETS; m++)
+            for (int sb = 0; sb < SUB_BUCKETS; sb++)
+                for (const RegEntry *q = r->subs.head[c][m][sb]; q; q = q->next) {
+                    const AttachInfo *qa = &r->attaches[q->attach_idx];
+                    if (!qa->active) continue;
+                    if (filtered && qa->attach_id != only) continue;
+                    if (cnt == cap) {
+                        const RegEntry **bigger = realloc(list, 2 * cap * sizeof *list);
+                        if (!bigger) break;
+                        list = bigger; cap *= 2;
+                    }
+                    list[cnt++] = q;
+                }
+    for (size_t x = 1; x < cnt; x++)
+        for (size_t y = x; y > 0; y--) {
+            const RegEntry *p0 = list[y-1], *p1 = list[y];
+            uint32_t a0 = r->attaches[p0->attach_idx].attach_id;
+            uint32_t a1 = r->attaches[p1->attach_idx].attach_id;
+            if (a0 < a1 || (a0 == a1 && p0->reg_id <= p1->reg_id)) break;
+            list[y-1] = p1; list[y] = p0;
+        }
+
+    for (size_t k = 0; k < cnt; k++) {
+        const RegEntry   *e = list[k];
+        const AttachInfo *a = &r->attaches[e->attach_idx];
+
+        char name[2 * MAX_PROCESS_NAME + 16];
+        if (a->process_name[0]) json_escape(name, sizeof name, a->process_name);
+        else snprintf(name, sizeof name, "agent%u", a->attach_id);
+
+        char hex[2 * sizeof e->match_tlvs + 1];
+        for (size_t b = 0; b < e->match_len; b++)
+            snprintf(hex + 2 * b, 3, "%02x", e->match_tlvs[b]);
+        hex[2 * e->match_len] = '\0';
+
+        char item[sizeof hex + sizeof name + 256];
+        int len = snprintf(item, sizeof item,
+            "%s{\"reg_id\": %d, \"attach_id\": %u, \"agent_name\": \"%s\", "
+            "\"agent_mtype\": %d, \"channel\": %d, \"mtype\": %d, "
+            "\"subtype\": %d, \"match_hex\": \"%s\"}",
+            first ? "" : ", ", e->reg_id, a->attach_id, name,
+            a->agent_mtype, e->channel, e->mtype, e->subtype, hex);
+        if (len < 0 || pos + (size_t)len + 64 >= JSON_CAP) { truncated = true; break; }
+        memcpy(json + pos, item, (size_t)len);
+        pos += (size_t)len;
+        first = false;
+    }
+    free(list);
+
+    pos += (size_t)snprintf(json + pos, JSON_CAP - pos, "]");
+    if (filtered)
+        pos += (size_t)snprintf(json + pos, JSON_CAP - pos, ", \"attach_id\": %u", only);
+    if (truncated)
+        pos += (size_t)snprintf(json + pos, JSON_CAP - pos, ", \"truncated\": true");
+    pos += (size_t)snprintf(json + pos, JSON_CAP - pos, "}");
+
+    uint8_t *pay = malloc(JSON_CAP + 64);
+    size_t   plen = 0;
+    if (pay && tlv_encode(pay, JSON_CAP + 64, &plen, TLV_JSON, MWORD_NONE, META_NONE,
+                          (const uint8_t *)json, (uint32_t)(pos + 1)))
+        router_publish(r, MTYPE_UMM, ST_LIST_SUBS_RESPONSE, CHAN_APP, 0, pay, plen);
+    free(pay);
+    free(json);
+}
+
 /* Route an application message to all matching subscribers.
  * Returns the number of agents the message was delivered to (the
  * receiver_count reported by a ROUTER_CONFIRM). */
@@ -1288,6 +1412,9 @@ static void dispatch(UMMRouter *r, int attach_idx,
             break;
         case ST_LIST_AGENTS:
             handle_list_agents(r, attach_idx);
+            break;
+        case ST_LIST_SUBS:
+            handle_list_subs(r, payload, pay_len);
             break;
         case ST_VERSION_REQUEST:
         case ST_VERSION: {

@@ -54,8 +54,8 @@ def _wait_until(pred, timeout: float) -> bool:
 class _RouterThread:
     """Runs a UMMRouter on its own event loop in a background thread."""
 
-    def __init__(self, **router_kwargs) -> None:
-        self.port   = _free_port()
+    def __init__(self, port: int = 0, **router_kwargs) -> None:
+        self.port   = port or _free_port()
         self.router = UMMRouter(port=self.port, host='127.0.0.1',
                                 plugin_port=-1, **router_kwargs)
         self.loop   = asyncio.new_event_loop()
@@ -85,6 +85,11 @@ class _RouterThread:
     def stop(self) -> None:
         def _cancel():
             self.router.stop()
+            # Like a router process exiting: drop every client connection
+            # (UMMRouter.stop() only stops listening).
+            for info in self.router._attaches.values():
+                if info.writer is not None:
+                    info.writer.transport.abort()
             if self._task:
                 self._task.cancel()
         self.loop.call_soon_threadsafe(_cancel)

@@ -192,11 +192,13 @@ from test_slow_subscriber import _free_port                        # noqa: E402
 class _CRouterProc:
     """Stands in for _RouterThread, running umm-c's router binary."""
 
-    def __init__(self, checks: str = 'enforce') -> None:
-        self.port = _free_port()
+    def __init__(self, checks: str = 'enforce', port: int = 0,
+                 router_id: str = '') -> None:
+        self.port = port or _free_port()
+        extra = ['--id', router_id] if router_id else []
         self.proc = subprocess.Popen(
             [C_ROUTER, '--port', str(self.port), '--host', '127.0.0.1',
-             '--checks', checks],
+             '--checks', checks] + extra,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def start(self) -> None:
