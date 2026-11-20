@@ -89,6 +89,8 @@ class _RouterThread:
                 self._task.cancel()
         self.loop.call_soon_threadsafe(_cancel)
         self.thread.join(timeout=5.0)
+        if not self.thread.is_alive():
+            self.loop.close()
 
     def attached_names(self):
         """Process names of the clients currently attached (thread-safe read)."""

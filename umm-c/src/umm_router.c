@@ -1099,11 +1099,17 @@ static void router_send_confirm(UMMRouter *r, int origin_idx,
 
 /* ── read one complete message from a client ──────────────────────────────── */
 
+/* Returns false if the connection must be closed (EOF, error, or a declared
+ * length over UMM_MAX_MSG_SIZE).  Returns true with *skipped set if the
+ * message was valid but too big for payload_buf: it has been read and
+ * discarded whole, and must not be dispatched. */
 static bool read_message(UMMClient *client,
                           UMMHeader *hdr_out,
                           uint8_t *payload_buf, size_t payload_buf_size,
-                          size_t *pay_len_out)
+                          size_t *pay_len_out, bool *skipped)
 {
+    *skipped = false;
+    *pay_len_out = 0;
     uint8_t hdr_bytes[UMM_FIXED_HEADER_SIZE];
     if (!client->recv(client, hdr_bytes, UMM_FIXED_HEADER_SIZE))
         return false;
@@ -1117,18 +1123,30 @@ static bool read_message(UMMClient *client,
 
     uint32_t tlv_len;
     memcpy(&tlv_len, tlv_hdr + 12, 4); tlv_len = ntohl(tlv_len);
+
+    /* Check the raw length first: padding a length near 4 GB wraps to 0. */
+    if (tlv_len > UMM_MAX_MSG_SIZE) {
+        fprintf(stderr, "[UMMRouter] message declares %u bytes (limit %u) "
+                        "— closing connection\n",
+                tlv_len, (unsigned)UMM_MAX_MSG_SIZE);
+        return false;
+    }
     uint32_t padded = tlv_padded_len(tlv_len);
 
     if (padded > payload_buf_size) {
-        /* drain and discard */
-        uint8_t discard[256];
+        /* valid but bigger than our buffer: read and discard it whole */
+        uint8_t discard[4096];
         size_t rem = padded;
         while (rem > 0) {
             size_t chunk = rem < sizeof discard ? rem : sizeof discard;
-            client->recv(client, discard, chunk);
+            if (!client->recv(client, discard, chunk))
+                return false;
             rem -= chunk;
         }
-        *pay_len_out = 0;
+        fprintf(stderr, "[UMMRouter] dropped %u-byte message mtype=%d "
+                        "subtype=%d (buffer is %zu bytes)\n",
+                tlv_len, hdr_out->mtype, hdr_out->subtype, payload_buf_size);
+        *skipped = true;
         return true;
     }
 
@@ -1276,8 +1294,10 @@ void umm_router_step(UMMRouter *r, int timeout_ms) {
 
         UMMHeader hdr;
         size_t    pay_len = 0;
+        bool      skipped = false;
 
-        bool ok = read_message(a->client, &hdr, payload_buf, sizeof payload_buf, &pay_len);
+        bool ok = read_message(a->client, &hdr, payload_buf, sizeof payload_buf,
+                               &pay_len, &skipped);
         if (!ok) {
             /* connection lost */
             fprintf(stderr, "[UMMRouter] Client %u disconnected\n", a->attach_id);
@@ -1300,6 +1320,7 @@ void umm_router_step(UMMRouter *r, int timeout_ms) {
             continue;
         }
 
+        if (skipped) continue;
         dispatch(r, map, &hdr, payload_buf, pay_len);
     }
 }

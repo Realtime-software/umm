@@ -19,7 +19,11 @@ extern "C" {
 
 /* ── size helpers ─────────────────────────────────────────────────────────── */
 
-/** Round value_len up to the next 4-byte boundary. */
+/** Round value_len up to the next 4-byte boundary.
+ *
+ *  Wraps to 0 for value_len > 0xFFFFFFFC, so never pass it an unchecked
+ *  length read off the wire — bound it (e.g. by UMM_MAX_MSG_SIZE or the
+ *  remaining buffer) first. */
 static inline uint32_t tlv_padded_len(uint32_t value_len) {
     return (value_len + 3u) & ~3u;
 }

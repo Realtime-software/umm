@@ -282,6 +282,17 @@ client may fall:
 Set them on the router's `options =` line in `umm.conf`. A disconnect is logged
 as `Disconnecting client N (name): …`.
 
+## Size limits
+
+| Limit | Default | Effect |
+|---|---|---|
+| Message payload (`--max-msg-size`, `MAX_MSG_SIZE` / `UMM_MAX_MSG_SIZE`) | 1 MiB | A peer that *declares* a bigger payload is disconnected — the length can't be trusted, so the stream can't be resynchronised. The Python agent refuses to send one (`ValueError`). |
+| C buffers (`UMM_MAX_BUFF_SIZE`) | 32 KiB | A C router or C/COBOL agent reads and discards a message between 32 KiB and the 1 MiB limit, logs it, and stays connected. |
+| Offline queue (`--max-offline-queue`) | 10000 | Messages kept for an offline permanent agent; beyond this the oldest are discarded, and the count is logged when it re-attaches. |
+
+If you change the 1 MiB limit, change it in both `umm/core/messages.py` and
+`umm-c/include/umm_types.h`.
+
 Keep message callbacks quick: a plain callback runs on the agent's event-loop
 thread, and the agent reads nothing from the router until it returns. Do slow
 work in an `async def` callback or hand it to a thread.
@@ -296,7 +307,12 @@ The tests use only the standard library:
 python3 -m unittest discover -s tests -v
 ```
 
-(`pytest` also runs them if it is installed.)
+(`pytest` also runs them if it is installed.) The C-router tests are skipped
+unless the C router has been built:
+
+```bash
+make -C umm-c
+```
 
 ---
 

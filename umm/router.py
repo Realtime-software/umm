@@ -45,7 +45,7 @@ from .core.messages import (
     MType, UMMSubType, SType, MetaSubType, ReservedSubType, Channel,
     DebugLevel,
     AttachFlag, DetachFlag, AttachConfFlag, RequestFlag, MsgFlag,
-    FIXED_HEADER_SIZE, MAX_ATTACHES, MAX_REGISTRATIONS,
+    FIXED_HEADER_SIZE, MAX_ATTACHES, MAX_REGISTRATIONS, MAX_MSG_SIZE,
     UMM_VERSION_STR, VERSION_MAJOR, VERSION_MINOR, DEFAULT_PORT,
 )
 from .core.registry import registry as _global_registry
@@ -70,6 +70,7 @@ MAX_REGISTRATION   = MAX_REGISTRATIONS
 # with --max-queue / --write-timeout.
 DEFAULT_MAX_QUEUE     = 10000   # messages waiting for one client
 DEFAULT_WRITE_TIMEOUT = 30.0    # seconds a client may go without reading; 0 = off
+DEFAULT_MAX_OFFLINE_QUEUE = 10000   # messages kept for an offline permanent agent
 _WRITE_BATCH_BYTES    = 64 * 1024
 
 
@@ -106,6 +107,7 @@ class AttachInfo:
     queue:        List[bytes]         = field(default_factory=list)   # offline queue (permanent agents)
     remote_router_id: int = 0
     out_conn:     Optional['_ClientConn'] = None   # live connection's outbound queue
+    offline_dropped: int = 0   # offline-queue messages discarded at the cap
 
     def is_online(self) -> bool:
         return bool(self.status & EAS_INUSE) and not bool(self.status & EAS_OFFLINE)
@@ -468,6 +470,12 @@ class UMMRouter:
         Seconds a client may leave a write pending (i.e. read nothing) before
         it is disconnected.  Catches hung agents whose traffic is too light
         to fill the queue.  0 disables the timeout.
+    max_msg_size : int
+        Largest TData value accepted from a client.  A client that declares
+        more is disconnected (the stream cannot be resynchronised).
+    max_offline_queue : int
+        Most messages kept for a permanent agent while it is offline; beyond
+        this the oldest are discarded.
     """
 
     def __init__(self,
@@ -478,13 +486,17 @@ class UMMRouter:
                  type_dirs:     Optional[List[str]] = None,
                  plugin_port:   int   = 0,
                  max_queue:     int   = DEFAULT_MAX_QUEUE,
-                 write_timeout: float = DEFAULT_WRITE_TIMEOUT) -> None:
+                 write_timeout: float = DEFAULT_WRITE_TIMEOUT,
+                 max_msg_size:  int   = MAX_MSG_SIZE,
+                 max_offline_queue: int = DEFAULT_MAX_OFFLINE_QUEUE) -> None:
         self.port      = port
         self.host      = host
         self.router_id = router_id
         self.name      = name
         self.max_queue     = max(1, int(max_queue))
         self.write_timeout = float(write_timeout)
+        self.max_msg_size  = max(0, int(max_msg_size))
+        self.max_offline_queue = max(1, int(max_offline_queue))
         # Plugin port: 0 = auto (agent_port + 1), -1 = disabled
         self.plugin_port = plugin_port if plugin_port != 0 else port + 1
 
@@ -606,6 +618,13 @@ class UMMRouter:
 
                 tlv_header = await reader.readexactly(HEADER_SIZE)
                 tlv_type, tlv_match, tlv_meta, tlv_len = struct.unpack("!IIII", tlv_header)
+
+                # The length is the peer's claim — check it before reading,
+                # or a bad header makes us wait for (and buffer) up to 4 GB.
+                if tlv_len > self.max_msg_size:
+                    raise ValueError(
+                        f"message mtype={msg.mtype} subtype={msg.subtype} "
+                        f"declares {tlv_len} bytes, limit is {self.max_msg_size}")
 
                 padded = _padded_len(tlv_len)
                 tlv_value = await reader.readexactly(padded)
@@ -1635,7 +1654,24 @@ class UMMRouter:
                 self._update_accounts(attach_id, msg.mtype, msg.subtype)
         elif info.is_permanent() and (info.status & EAS_OFFLINE):
             info.queue.append(wire)
+            self._trim_offline(info)
             logger.debug("Queued msg for offline permanent client %d", attach_id)
+
+    def _trim_offline(self, info: AttachInfo) -> None:
+        """Keep a permanent agent's offline queue within max_offline_queue,
+        discarding the oldest messages."""
+        excess = len(info.queue) - self.max_offline_queue
+        if excess <= 0:
+            return
+        del info.queue[:excess]
+        before = info.offline_dropped
+        info.offline_dropped += excess
+        if before == 0 or before // 1000 != info.offline_dropped // 1000:
+            name = info.login.process_name if info.login else 'anon'
+            logger.warning(
+                "Offline queue for client %d (%s) full — %d oldest message(s) "
+                "discarded so far (limit %d)", info.attach_id, name,
+                info.offline_dropped, self.max_offline_queue)
 
     def _enqueue(self, info: AttachInfo, conn: _ClientConn,
                  wire: bytes) -> bool:
@@ -1658,6 +1694,7 @@ class UMMRouter:
                     conn, f"outbound queue full ({self.max_queue} messages)")
                 if info.is_permanent():
                     info.queue.append(wire)   # after the backlog moved by abort
+                    self._trim_offline(info)
                     return True
                 return False
         conn.queue.append(wire)
@@ -1727,6 +1764,7 @@ class UMMRouter:
                          f"Disconnecting client {conn.attach_id} ({name}): {reason}")
         if info is not None and info.out_conn is conn and info.is_permanent():
             info.queue[:0] = list(conn.queue)
+            self._trim_offline(info)
             info.status |= EAS_OFFLINE
         conn.queue.clear()
         conn.close()
@@ -1750,9 +1788,14 @@ class UMMRouter:
         if info.queue and conn is not None and not conn.closed:
             logger.info("Flushing %d queued messages to client %d",
                         len(info.queue), attach_id)
+            if info.offline_dropped:
+                logger.warning("Client %d re-attached; %d older message(s) were "
+                               "discarded while it was offline",
+                               attach_id, info.offline_dropped)
             conn.queue.extend(info.queue)
             conn.wakeup.set()
             info.queue = []
+            info.offline_dropped = 0
         if conn is not None and not conn.closed:
             info.status &= ~(EAS_OFFLINE | EAS_REATTACH)
 
@@ -2304,6 +2347,7 @@ class UMMRouter:
         if conn is not None:
             if info.is_permanent() and conn.queue:
                 info.queue[:0] = list(conn.queue)
+                self._trim_offline(info)
             conn.queue.clear()
             conn.close()
             info.out_conn = None
@@ -2447,6 +2491,17 @@ def _main() -> None:
                         help='Disconnect a client that reads nothing for this '
                              f'many seconds (default {DEFAULT_WRITE_TIMEOUT:g}; '
                              '0 = never)')
+    parser.add_argument('--max-msg-size', type=int, default=MAX_MSG_SIZE,
+                        dest='max_msg_size',
+                        help='Largest message payload accepted, in bytes '
+                             f'(default {MAX_MSG_SIZE}). A client that sends '
+                             'more is disconnected.')
+    parser.add_argument('--max-offline-queue', type=int,
+                        default=DEFAULT_MAX_OFFLINE_QUEUE,
+                        dest='max_offline_queue',
+                        help='Most messages kept for an offline permanent agent '
+                             f'(default {DEFAULT_MAX_OFFLINE_QUEUE}); the oldest '
+                             'are discarded beyond this.')
     parser.add_argument('--debug',       action='store_true')
     args = parser.parse_args()
     if args.version:
@@ -2530,6 +2585,8 @@ def _main() -> None:
         plugin_port   = args.plugin_port,
         max_queue     = args.max_queue,
         write_timeout = args.write_timeout,
+        max_msg_size  = args.max_msg_size,
+        max_offline_queue = args.max_offline_queue,
     )
 
     try:

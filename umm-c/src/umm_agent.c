@@ -134,8 +134,9 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
         (void)m; (void)e;
     }
 
+    /* bound the raw length before padding it (padding wraps near 4 GB) */
+    if (tlv_len > UMM_MAX_BUFF_SIZE) goto fail;
     uint32_t padded = tlv_padded_len(tlv_len);
-    if (padded > UMM_MAX_BUFF_SIZE) goto fail;
 
     if (padded > 0) {
         if (!ag->transport->recv(ag->transport, ag->recv_buf, padded))
@@ -189,6 +190,7 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
             goto fail;
         uint32_t cl;
         memcpy(&cl, tc + 12, 4); cl = ntohl(cl);
+        if (cl > UMM_MAX_BUFF_SIZE) goto fail;   /* would overrun recv_buf */
         uint32_t cp = tlv_padded_len(cl);
         if (cp > 0) {
             if (!ag->transport->recv(ag->transport, ag->recv_buf, cp))
@@ -376,11 +378,33 @@ bool umm_agent_poll(UMMAgent *ag) {
         memcpy(&l, tlv_hdr + 12, 4); tlv_len  = ntohl(l);
     }
 
+    /* bound the raw length before padding it (padding wraps near 4 GB) */
+    if (tlv_len > UMM_MAX_MSG_SIZE) {
+        ag->connected = false;
+        if (ag->state_cb) ag->state_cb(ag, false, ag->state_userdata);
+        return false;
+    }
     uint32_t padded = tlv_padded_len(tlv_len);
     uint8_t *payload_buf = ag->recv_buf;
 
+    if (padded > UMM_MAX_BUFF_SIZE) {
+        /* valid but bigger than our buffer: read and discard it whole so the
+         * stream stays in step, and skip dispatch */
+        uint8_t discard[4096];
+        uint32_t rem = padded;
+        while (rem > 0) {
+            uint32_t chunk = rem < sizeof discard ? rem : (uint32_t)sizeof discard;
+            if (!ag->transport->recv(ag->transport, discard, chunk)) {
+                ag->connected = false;
+                if (ag->state_cb) ag->state_cb(ag, false, ag->state_userdata);
+                return false;
+            }
+            rem -= chunk;
+        }
+        return true;
+    }
+
     if (padded > 0) {
-        if (padded > UMM_MAX_BUFF_SIZE) return false;
         if (!ag->transport->recv(ag->transport, payload_buf, padded))
             return false;
     }

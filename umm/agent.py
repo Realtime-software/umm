@@ -60,7 +60,7 @@ from .core.messages import (
     UMMMsg, AttachId, VersionId, UTime, LogId,
     MType, UMMSubType, SType, Channel,
     AttachFlag, RequestFlag, MsgFlag,
-    FIXED_HEADER_SIZE, DEFAULT_PORT, MAX_REGISTRATIONS,
+    FIXED_HEADER_SIZE, DEFAULT_PORT, MAX_REGISTRATIONS, MAX_MSG_SIZE,
 )
 
 logger = logging.getLogger(__name__)
@@ -892,10 +892,17 @@ class UMMAgent:
                 msg = await self._read_one()
                 if msg:
                     await self._handle_incoming(msg)
-            except (asyncio.IncompleteReadError, ConnectionResetError):
+            except (asyncio.IncompleteReadError, ConnectionError) as exc:
+                # ConnectionError covers resets, broken pipes, and an
+                # oversize frame rejected by _read_one.
                 self._connected = False
                 if not self._closing:
-                    logger.warning("Connection to router lost")
+                    detail = ("" if isinstance(exc, (asyncio.IncompleteReadError,
+                                                     ConnectionResetError))
+                              else f": {exc}")
+                    logger.warning("Connection to router lost%s", detail)
+                if self._writer is not None:
+                    self._writer.close()
                 if self.reconnect:
                     await self._attempt_reconnect()
                 break
@@ -911,6 +918,11 @@ class UMMAgent:
 
         tlv_hdr = await self._reader.readexactly(HEADER_SIZE)
         tlv_type, tlv_match, tlv_meta, tlv_len = struct.unpack("!IIII", tlv_hdr)
+        if tlv_len > MAX_MSG_SIZE:
+            # The stream cannot be resynchronised past an untrusted length.
+            raise ConnectionError(
+                f"router sent a message declaring {tlv_len} bytes "
+                f"(limit {MAX_MSG_SIZE}); closing connection")
 
         from .core.tlv import _padded_len
         padded = _padded_len(tlv_len)
@@ -1224,6 +1236,11 @@ class UMMAgent:
                    channel: int = 1,
                    tm: Optional['UTime'] = None) -> UMMMsg:
         payload = buf.encode() if buf else b''
+        if len(payload) > MAX_MSG_SIZE:
+            raise ValueError(
+                f"message mtype={mtype} subtype={subtype} payload is "
+                f"{len(payload)} bytes; the limit is {MAX_MSG_SIZE} "
+                f"(umm.core.messages.MAX_MSG_SIZE)")
         return UMMMsg(
             version   = VersionId(),
             attach_id = self.attach_id,

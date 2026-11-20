@@ -197,6 +197,12 @@ bool tlv_decode_one(const uint8_t *buf, size_t buf_len, size_t *offset,
     memcpy(&e, p + 8,  4);  e = u32_from_be(e);
     memcpy(&l, p + 12, 4);  l = u32_from_be(l);
 
+    /* Bound the declared length by the bytes actually present BEFORE
+     * padding it: tlv_padded_len() wraps for lengths near 4 GB, which
+     * would let a huge length pass the check below. */
+    if (l > buf_len - *offset - TLV_HEADER_SIZE)
+        return false;
+
     size_t padded = tlv_padded_len(l);
 
     if (*offset + TLV_HEADER_SIZE + padded > buf_len)

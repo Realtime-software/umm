@@ -62,6 +62,13 @@ extern "C" {
 #define UMM_MAX_ATTACHES      1024
 #define UMM_MAX_REGISTRATIONS   64
 #define UMM_MAX_BUFF_SIZE     (32 * 1024)
+
+/* Largest TData value accepted on the wire — must match MAX_MSG_SIZE in
+ * umm/core/messages.py.  A peer that declares more is disconnected: the
+ * length cannot be trusted, so the stream cannot be resynchronised.  A
+ * message larger than the receiver's buffer (UMM_MAX_BUFF_SIZE) but within
+ * this limit is read and discarded whole, and the connection stays up. */
+#define UMM_MAX_MSG_SIZE      (1024 * 1024)
 #define UMM_MAX_NAME_LEN        64
 #define UMM_DEFAULT_PORT      5300
 
