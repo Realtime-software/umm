@@ -71,6 +71,24 @@ MAX_REGISTRATION   = MAX_REGISTRATIONS
 DEFAULT_MAX_QUEUE     = 10000   # messages waiting for one client
 DEFAULT_WRITE_TIMEOUT = 30.0    # seconds a client may go without reading; 0 = off
 DEFAULT_MAX_OFFLINE_QUEUE = 10000   # messages kept for an offline permanent agent
+
+# Basic message checks (see UMMRouter._check_msg).  'enforce' drops a failing
+# message and tells the sender; 'warn' only logs it.
+CHECK_MODES = ('enforce', 'warn')
+
+# (UMM, subtype) messages that only the router itself sends on the app bus.
+# Other channels reuse these numbers for other protocols (heartbeat ping/pong,
+# meta version/capability replies), so the rule applies to channel APP only.
+ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
+    UMMSubType.INIT, UMMSubType.ATTACH_CONFIRM,
+    UMMSubType.AGENT_ATTACHED, UMMSubType.AGENT_DETACHED,
+    UMMSubType.AGENT_REATTACHED,
+    UMMSubType.STATUS_RESPONSE, UMMSubType.MATCH_RESULT,
+    UMMSubType.SYS_ERROR, UMMSubType.SYS_INFO, UMMSubType.SYS_WARN,
+    UMMSubType.SYS_DENIED,
+    UMMSubType.LIST_AGENTS_RESPONSE, UMMSubType.LIST_TYPES_RESPONSE,
+    UMMSubType.LIST_SUBS_RESPONSE,
+))
 _WRITE_BATCH_BYTES    = 64 * 1024
 
 
@@ -108,6 +126,8 @@ class AttachInfo:
     remote_router_id: int = 0
     out_conn:     Optional['_ClientConn'] = None   # live connection's outbound queue
     offline_dropped: int = 0   # offline-queue messages discarded at the cap
+    attached:     bool = False  # ATTACH accepted on this connection
+    violations:   int  = 0      # messages that failed the basic checks
 
     def is_online(self) -> bool:
         return bool(self.status & EAS_INUSE) and not bool(self.status & EAS_OFFLINE)
@@ -476,6 +496,10 @@ class UMMRouter:
     max_offline_queue : int
         Most messages kept for a permanent agent while it is offline; beyond
         this the oldest are discarded.
+    checks : str
+        'enforce' (default) drops messages that fail the basic checks and
+        sends the sender a SYS_ERROR saying why; 'warn' only logs them.  See
+        _check_msg.  The version check and origin stamping apply in both.
     """
 
     def __init__(self,
@@ -488,7 +512,8 @@ class UMMRouter:
                  max_queue:     int   = DEFAULT_MAX_QUEUE,
                  write_timeout: float = DEFAULT_WRITE_TIMEOUT,
                  max_msg_size:  int   = MAX_MSG_SIZE,
-                 max_offline_queue: int = DEFAULT_MAX_OFFLINE_QUEUE) -> None:
+                 max_offline_queue: int = DEFAULT_MAX_OFFLINE_QUEUE,
+                 checks:        str   = 'enforce') -> None:
         self.port      = port
         self.host      = host
         self.router_id = router_id
@@ -497,6 +522,9 @@ class UMMRouter:
         self.write_timeout = float(write_timeout)
         self.max_msg_size  = max(0, int(max_msg_size))
         self.max_offline_queue = max(1, int(max_offline_queue))
+        if checks not in CHECK_MODES:
+            raise ValueError(f"checks must be one of {CHECK_MODES}, not {checks!r}")
+        self.checks = checks
         # Plugin port: 0 = auto (agent_port + 1), -1 = disabled
         self.plugin_port = plugin_port if plugin_port != 0 else port + 1
 
@@ -615,6 +643,12 @@ class UMMRouter:
             try:
                 header_bytes = await reader.readexactly(FIXED_HEADER_SIZE)
                 msg = UMMMsg.decode(header_bytes)
+                if not msg.version.is_valid():
+                    # Not a UMM peer (or out of step) — nothing after this
+                    # can be trusted to be framed correctly.
+                    raise ValueError(
+                        "bad version bytes %r — not a UMM message"
+                        % header_bytes[:2])
 
                 tlv_header = await reader.readexactly(HEADER_SIZE)
                 tlv_type, tlv_match, tlv_meta, tlv_len = struct.unpack("!IIII", tlv_header)
@@ -646,11 +680,21 @@ class UMMRouter:
                 attach_id = conn.attach_id
 
             # ── stamp sender ───────────────────────────────────────────────
+            # The router, not the client, says who sent a message: whatever
+            # the client put in attach_id/origin is replaced with the
+            # connection's own identity.  (Confirmations are routed by origin,
+            # so a forged or stale origin would misdirect them.)
             info = self._attaches.get(attach_id)
-            if info and msg.attach_id.id == 0:
-                msg.attach_id = AttachId(router=self.router_id, id=attach_id)
-            if msg.origin.id == 0:
-                msg.origin = AttachId(router=self.router_id, id=attach_id)
+            msg.attach_id = AttachId(router=self.router_id, id=attach_id)
+            msg.origin    = AttachId(router=self.router_id, id=attach_id)
+
+            # ── basic checks ───────────────────────────────────────────────
+            if info is not None:
+                problem = self._check_msg(info, msg)
+                if problem is not None:
+                    self._report_violation(info, attach_id, msg, problem)
+                    if self.checks == 'enforce':
+                        continue
 
             # ── dispatch — errors here are non-fatal ───────────────────────
             try:
@@ -661,6 +705,54 @@ class UMMRouter:
                     attach_id, msg.mtype, msg.subtype, exc,
                 )
                 logger.debug("Dispatch traceback:", exc_info=True)
+
+    # ── basic checks ──────────────────────────────────────────────────────────
+
+    def _check_msg(self, info: AttachInfo, msg: UMMMsg) -> Optional[str]:
+        """Return why *msg* should be refused, or None if it is acceptable.
+
+        Not authentication — any agent may still attach and leave freely.
+        These catch messages that only a confused tool or a spoofing client
+        would send:
+
+        * Anything but ATTACH or DETACH before the connection has attached.
+        * Router-only (UMM, subtype) messages on the app bus — lifecycle
+          events, ATTACH_CONFIRM, router responses and errors.  The
+          supervisor and watchdog act on lifecycle events.
+        """
+        is_umm_app = msg.mtype == MType.UMM and msg.channel == Channel.APP
+        if not info.attached:
+            if not (is_umm_app and msg.subtype in (UMMSubType.ATTACH,
+                                                   UMMSubType.DETACH)):
+                return "not attached — send ATTACH first"
+        if is_umm_app and msg.subtype in ROUTER_ONLY_SUBTYPES:
+            try:
+                name = UMMSubType(msg.subtype).name
+            except ValueError:
+                name = str(msg.subtype)
+            return f"(UMM, {name}) may only be sent by the router"
+        return None
+
+    def _report_violation(self, info: AttachInfo, attach_id: int,
+                          msg: UMMMsg, problem: str) -> None:
+        """Log a failed check (rate-limited) and, in enforce mode, tell the
+        sender why its message was dropped."""
+        info.violations += 1
+        n = info.violations
+        name = info.login.process_name if info.login else 'anon'
+        action = 'dropped' if self.checks == 'enforce' else 'allowed (warn mode)'
+        if n <= 10 or n % 100 == 0:
+            logger.warning("Client %d (%s): message mtype=%d subtype=%d ch=%d "
+                           "%s: %s [%d so far]", attach_id, name, msg.mtype,
+                           msg.subtype, msg.channel, action, problem, n)
+            self._rdebug(int(DebugLevel.WARN),
+                         f"Client {attach_id} ({name}): mtype={msg.mtype} "
+                         f"subtype={msg.subtype} {action}: {problem}")
+            if self.checks == 'enforce':
+                asyncio.ensure_future(self._send_error(
+                    attach_id,
+                    f"message mtype={msg.mtype} subtype={msg.subtype} "
+                    f"ch={msg.channel} refused: {problem}"))
 
     # ── message dispatch ──────────────────────────────────────────────────────
 
@@ -698,9 +790,10 @@ class UMMRouter:
         # channel field carries the *subscription* channel, not a routing channel.
         # A subscription on ch=3 still arrives as a Register message on ch=3,
         # and the router must intercept it to store the subscription entry.
+        # ATTACH and DETACH are only recognised on the app bus: their numbers
+        # (1 and 3) are reused off it — the bridge's heartbeat PING is
+        # (UMM, 1) on the HEARTBEAT channel and must not be read as ATTACH.
         _ALWAYS_CONTROL = {
-            int(UMMSubType.ATTACH),
-            int(UMMSubType.DETACH),
             int(UMMSubType.REGISTER),
             int(UMMSubType.UNREGISTER),
         }
@@ -1431,6 +1524,12 @@ class UMMRouter:
         if info is None:
             await self._send_error(from_attach, "Unknown attach id")
             return
+        if info.attached:
+            # A connection attaches once.  A repeat would reset its flags and
+            # publish a spurious AGENT_ATTACHED; ignore it.
+            logger.warning("Client %d sent ATTACH again — ignored", from_attach)
+            return
+        info.attached = True
 
         info.attach_flags = msg.flags
 
@@ -1476,6 +1575,7 @@ class UMMRouter:
                 old_info.login        = info.login
                 old_info.agent_mtype  = info.agent_mtype
                 old_info.status       = EAS_INUSE | EAS_RUNNING | EAS_REATTACH
+                old_info.attached     = True
                 # Release the temporary slot that _alloc_attach created.
                 self._attaches[from_attach].status = EAS_UNUSED
                 self._attaches[from_attach].writer = None
@@ -2502,6 +2602,10 @@ def _main() -> None:
                         help='Most messages kept for an offline permanent agent '
                              f'(default {DEFAULT_MAX_OFFLINE_QUEUE}); the oldest '
                              'are discarded beyond this.')
+    parser.add_argument('--checks', choices=CHECK_MODES, default='enforce',
+                        help="Basic message checks: 'enforce' (default) drops "
+                             "messages sent before ATTACH and router-only "
+                             "messages from clients; 'warn' only logs them")
     parser.add_argument('--debug',       action='store_true')
     args = parser.parse_args()
     if args.version:
@@ -2587,6 +2691,7 @@ def _main() -> None:
         write_timeout = args.write_timeout,
         max_msg_size  = args.max_msg_size,
         max_offline_queue = args.max_offline_queue,
+        checks        = args.checks,
     )
 
     try:

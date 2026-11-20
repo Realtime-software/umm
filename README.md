@@ -293,6 +293,32 @@ as `Disconnecting client N (name): …`.
 If you change the 1 MiB limit, change it in both `umm/core/messages.py` and
 `umm-c/include/umm_types.h`.
 
+## Message checks
+
+UMM is built for a closed network and has no authentication: any agent — a GUI,
+a parser, a test tool — may attach and leave freely. The Python router does run
+a few basic checks that only a confused tool or a spoofing client would fail:
+
+- **The router sets the sender.** `attach_id` and `origin` on every incoming
+  message are replaced with the connection's own identity, so they can't be
+  forged or left stale after a reconnect.
+- **Attach first.** A connection may send nothing but ATTACH (or DETACH) until
+  it has attached, and a second ATTACH on the same connection is ignored.
+- **Router-only messages.** On the app bus (channel 1), clients may not send the
+  `(UMM, subtype)` messages only the router sends: lifecycle events
+  (AGENT_ATTACHED/DETACHED/REATTACHED — the supervisor and watchdog act on
+  these), ATTACH_CONFIRM, INIT, router responses and SYS_ERROR/INFO/WARN/DENIED.
+  Other channels reuse these subtype numbers for other protocols and are not
+  restricted.
+- **Not a UMM peer.** A message whose version bytes aren't `'U','C'` (e.g. a web
+  browser pointed at port 5300) closes the connection.
+
+A refused message is dropped, logged as `… dropped: <reason>`, and the sender gets
+a `SYS_ERROR` saying why. Run the router with `--checks warn` to log violations
+without dropping anything — useful when bringing an older agent onto the bus.
+
+Channel 0 is unaffected: subscribing on channel 0 (all channels) works as before.
+
 Keep message callbacks quick: a plain callback runs on the agent's event-loop
 thread, and the agent reads nothing from the router until it returns. Do slow
 work in an `async def` callback or hand it to a thread.
