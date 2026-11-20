@@ -190,14 +190,14 @@ version it loaded in its startup banner if you ever need to check.
 |---|---|
 | `runumm start` | Start the core stack (router + supervisor + managed agents). |
 | `runumm start <group>` | Start a named group as well (e.g. `tank`, `sorting`). |
-| `runumm stop` | Stop everything started by `runumm`. |
+| `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
 | `runumm status` | Show running processes, the router address/port, and GUI port. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |
 | `runumm show` | Show the parsed configuration (agents, groups, bridges). |
 | `runumm validate` | Check `umm.conf` for problems without starting anything. |
-| `runumm killall` | Force‑kill any stray UMM processes (use if something is stuck). |
+| `runumm killall` | Force‑kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
 | `runumm cleanstart` | `killall` then `start` — a clean restart. |
 | `runumm help [agent]` | Show help; `runumm help parser` shows the parser's own options. |
 

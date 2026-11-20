@@ -12,7 +12,7 @@ if command -v python3 &>/dev/null; then
 elif command -v python &>/dev/null; then
     PYTHON=python
 else
-    echo "runumm: error: python3 not found. Install Python 3.8 or later." >&2
+    echo "runumm: error: python3 not found. Install Python 3.7 or later." >&2
     exit 1
 fi
 

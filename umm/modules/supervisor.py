@@ -161,6 +161,11 @@ class ManagedAgent:
     given_up:        bool             = False  # True after max restarts exhausted
     _lock:           threading.Lock   = field(default_factory=threading.Lock,
                                               repr=False)
+    # The Popen object for the current process.  Polling it reaps the child
+    # when it exits; without that a dead child stays a zombie and still
+    # answers os.kill(pid, 0), so it would look alive forever.
+    _proc:           Optional[subprocess.Popen] = field(default=None,
+                                                         repr=False)
 
     @property
     def is_running(self) -> bool:
@@ -179,6 +184,9 @@ class ManagedAgent:
     def _pid_alive(self) -> bool:
         if self.pid <= 0:
             return False
+        proc = self._proc
+        if proc is not None and proc.pid == self.pid:
+            return proc.poll() is None
         if sys.platform == 'win32':
             # CRITICAL: do NOT use os.kill(pid, 0) on Windows.  signal 0 is
             # CTRL_C_EVENT there, so os.kill(pid, 0) calls
@@ -375,7 +383,8 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                  config:       str   = 'supervisor.conf',
                  max_restarts: int   = DEFAULT_MAX_RESTARTS,
                  name:         str   = 'Supervisor',
-                 agent_type:   Optional[int] = None) -> None:
+                 agent_type:   Optional[int] = None,
+                 gui_port:     int   = 8765) -> None:
         # One supervisor per process: --type moves this module's mtype.
         global MT_SUPERVISOR
         if agent_type is not None:
@@ -384,6 +393,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self.port         = port
         self.config_path  = config
         self.max_restarts = max_restarts
+        self.gui_port     = gui_port
 
         self._client = UMMAgent(host=host, port=port,
                                 process_name=name,
@@ -484,17 +494,25 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         except KeyboardInterrupt:
             pass
         finally:
+            # Reached on a shutdown message, Ctrl-C, SIGTERM (see _main) or a
+            # lost router connection.  The agents are our children, so take
+            # them with us rather than leave them running with no supervisor.
             self._running = False
             self._stop_all()
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
 
     # ── agent lifecycle ───────────────────────────────────────────────────────
 
     def _launch(self, agent: ManagedAgent, is_restart: bool = False) -> None:
         """Start an agent process."""
-        # Substitute {router} and {port} placeholders with actual values
+        # Substitute {router}, {port} and {gui_port} placeholders
         command = (agent.command
-                   .replace('{router}', self.host)
-                   .replace('{port}',   str(self.port)))
+                   .replace('{router}',   self.host)
+                   .replace('{port}',     str(self.port))
+                   .replace('{gui_port}', str(self.gui_port)))
 
         # Inject --permanent for CRITICAL agents if not already present
         if (agent.policy & AgentPolicy.CRITICAL and
@@ -536,6 +554,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             )
             with agent._lock:
                 agent.pid           = proc.pid
+                agent._proc         = proc
                 agent.last_attach   = time.time()
                 agent.missed_heartbeats = 0
 
@@ -640,12 +659,55 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         threading.Thread(target=_enforce, daemon=True).start()
         return True
 
-    def _stop_all(self) -> None:
-        """Gracefully stop all managed agents on supervisor shutdown."""
-        logger.info("Supervisor stopping all managed agents")
-        for agent in list(self._agents.values()):
-            self._stop_agent_by_name(agent.name)
-        time.sleep(1.0)   # brief grace period
+    def _stop_all(self, grace: float = 1.5, timeout: float = 3.0) -> None:
+        """Stop every managed agent before the supervisor exits.
+
+        Synchronous, so it finishes before the process does: agents that
+        announced an mtype are first asked to shut down over the bus; after
+        `grace` seconds anything still running is terminated, and after a
+        further `timeout` seconds killed.  Agents with no mtype (the web
+        console, match plugins) go straight to termination.
+        """
+        running = [a for a in self._agents.values() if a.is_running]
+        if not running:
+            return
+        logger.info("Supervisor stopping %d managed agents", len(running))
+
+        asked = False
+        for agent in running:
+            if agent.mtype > 0:
+                try:
+                    self._client.send(agent.mtype, int(ReservedSubType.SHUTDOWN))
+                    asked = True
+                except Exception:
+                    pass
+        if asked:
+            self._wait_exit(running, grace)
+
+        for agent in running:
+            if agent.is_running:
+                self._terminate(agent)
+        self._wait_exit(running, timeout)
+
+        for agent in running:
+            if agent.is_running:
+                self._kill(agent)
+
+    @staticmethod
+    def _wait_exit(agents: List[ManagedAgent], timeout: float) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline and any(a.is_running for a in agents):
+            time.sleep(0.1)
+
+    def _terminate(self, agent: ManagedAgent) -> None:
+        """Ask a child process to exit (SIGTERM / TerminateProcess)."""
+        try:
+            if agent._proc is not None and agent._proc.pid == agent.pid:
+                agent._proc.terminate()
+            else:
+                os.kill(agent.pid, signal.SIGTERM)
+        except (ProcessLookupError, OSError):
+            pass
 
     # ── heartbeat ─────────────────────────────────────────────────────────────
 
@@ -974,6 +1036,8 @@ def _main() -> None:
                    dest='max_restarts',
                    help=f'Max restart attempts per agent '
                         f'(default: {DEFAULT_MAX_RESTARTS})')
+    p.add_argument('--gui-port', type=int, default=8765, dest='gui_port',
+                   help='Value for {gui_port} in supervisor.conf (default: 8765)')
     args = parse_standard(p)
 
     if args.version:
@@ -990,9 +1054,18 @@ def _main() -> None:
         max_restarts = args.max_restarts,
         name         = args.name,
         agent_type   = args.type,
+        gui_port     = args.gui_port,
     )
     apply_permanent(sup._client, args)
     sup._debug_flag = args.debug
+
+    # runumm stops agents with SIGTERM.  By default that ends the process on
+    # the spot, skipping run()'s clean-up and leaving the managed agents
+    # orphaned; raising SystemExit instead unwinds through it.  (On Windows
+    # TerminateProcess cannot be caught, so there runumm stops the children
+    # itself as well.)
+    if hasattr(signal, 'SIGTERM') and sys.platform != 'win32':
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(0))
 
     try:
         sup.run()

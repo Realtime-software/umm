@@ -216,6 +216,203 @@ def _is_launcher_process(pid: int) -> bool:
     except Exception:
         return False
 
+
+def _child_map() -> Dict[int, List[int]]:
+    """Parent PID → child PIDs for every process on the machine (best effort)."""
+    kids: Dict[int, List[int]] = {}
+    try:
+        if sys.platform == 'win32':
+            r = subprocess.run(
+                ['powershell', '-NoProfile', '-Command',
+                 'Get-CimInstance Win32_Process | ForEach-Object '
+                 '{ "$($_.ProcessId) $($_.ParentProcessId)" }'],
+                capture_output=True, text=True)
+        else:
+            r = subprocess.run(['ps', '-ax', '-o', 'pid=,ppid='],
+                               capture_output=True, text=True)
+        for line in r.stdout.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                kids.setdefault(int(parts[1]), []).append(int(parts[0]))
+    except Exception:
+        pass
+    return kids
+
+
+def _descendants(pid: int) -> List[int]:
+    """Every process started, directly or not, by `pid`."""
+    kids = _child_map()
+    found: List[int] = []
+    todo = [pid]
+    while todo:
+        for child in kids.get(todo.pop(), []):
+            if child != pid and child not in found:
+                found.append(child)
+                todo.append(child)
+    return found
+
+
+def _proc_cwds(pids: List[int]) -> Dict[int, str]:
+    """Working directory of each process, where the OS lets us read it.
+
+    Linux reads /proc; macOS asks lsof.  Windows offers no simple way, so it
+    returns nothing there and callers fall back to the router port alone.
+    """
+    out: Dict[int, str] = {}
+    if not pids or sys.platform == 'win32':
+        return out
+    if Path('/proc/self/cwd').exists():
+        for pid in pids:
+            try:
+                out[pid] = os.readlink(f'/proc/{pid}/cwd')
+            except OSError:
+                pass
+        return out
+    try:
+        r = subprocess.run(['lsof', '-a', '-d', 'cwd', '-Fpn',
+                            '-p', ','.join(str(p) for p in pids)],
+                           capture_output=True, text=True)
+        current = None
+        for line in r.stdout.splitlines():
+            if line.startswith('p') and line[1:].isdigit():
+                current = int(line[1:])
+            elif line.startswith('n') and current is not None:
+                out[current] = line[1:]
+    except Exception:
+        pass
+    return out
+
+
+# Command-line fragments that identify a UMM process.
+UMM_PROCESS_PATTERNS = [
+    'umm.router', 'umm.modules.', 'umm.plugins.', 'umm.tools.',
+    'umm_gui/server', 'umm_gui.server', 'umm_gui\\server',
+    'umm_start.py', 'examples.',
+]
+
+
+def _list_umm_processes() -> List[tuple]:
+    """(pid, command line) for every UMM process on the machine, any install."""
+    procs: List[tuple] = []
+    my_pid = os.getpid()
+    if sys.platform == 'win32':
+        rows: List[tuple] = []
+        try:
+            r = subprocess.run(
+                ['wmic', 'process', 'where', 'name like "%python%"',
+                 'get', 'ProcessId,CommandLine', '/format:csv'],
+                capture_output=True, text=True)
+            for line in r.stdout.splitlines():
+                parts = line.strip().split(',', 2)
+                if len(parts) == 3 and parts[2].strip().isdigit():
+                    rows.append((int(parts[2].strip()), parts[1].strip()))
+        except Exception:
+            pass
+        if not rows:
+            try:
+                r = subprocess.run(
+                    ['powershell', '-NoProfile', '-Command',
+                     'Get-CimInstance Win32_Process | Where-Object '
+                     '{ $_.Name -like "*py*" } | Select-Object ProcessId,CommandLine '
+                     '| ConvertTo-Csv -NoTypeInformation'],
+                    capture_output=True, text=True)
+                for line in r.stdout.splitlines()[1:]:
+                    parts = line.strip().strip('"').split('","', 1)
+                    if len(parts) == 2 and parts[0].isdigit():
+                        rows.append((int(parts[0]), parts[1]))
+            except Exception:
+                pass
+    else:
+        rows = []
+        try:
+            r = subprocess.run(['ps', '-ax', '-o', 'pid=,command='],
+                               capture_output=True, text=True)
+            for line in r.stdout.splitlines():
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    rows.append((int(parts[0]), parts[1]))
+        except Exception:
+            pass
+    for pid, cmd_line in rows:
+        if pid == my_pid or _is_launcher_process_cmd(cmd_line):
+            continue
+        if not _is_umm_executable(cmd_line):
+            continue      # a shell or editor that merely mentions UMM
+        if any(pat in cmd_line for pat in UMM_PROCESS_PATTERNS):
+            procs.append((pid, cmd_line))
+    return procs
+
+
+def _is_umm_executable(cmd_line: str) -> bool:
+    """True if the program itself is Python or a UMM C binary.
+
+    The patterns are matched against the whole command line, so without this
+    a shell, grep or editor whose arguments happen to mention umm.router or
+    umm_gui/server would count as a UMM process.
+    """
+    exe = cmd_line.split(None, 1)[0] if cmd_line.strip() else ''
+    name = re.split(r'[\\/]', exe)[-1].lower()
+    return 'python' in name or name.startswith('py') or 'umm' in name
+
+
+def _is_launcher_process_cmd(cmd_line: str) -> bool:
+    return 'import subprocess, sys, os' in cmd_line and 'pid_file' in cmd_line
+
+
+def _arg_value(tokens: List[str], flag: str) -> Optional[str]:
+    for i, tok in enumerate(tokens):
+        if tok == flag and i + 1 < len(tokens):
+            return tokens[i + 1]
+        if tok.startswith(flag + '='):
+            return tok.split('=', 1)[1]
+    return None
+
+
+def _router_port_of(cmd_line: str) -> Optional[int]:
+    """The router port a UMM process uses, read from its command line."""
+    tokens = cmd_line.split()
+    value = _arg_value(tokens, '--port')
+    if value is None:                        # the bridge names router A instead
+        a = _arg_value(tokens, '--router-a')
+        if a and ':' in a:
+            value = a.rpartition(':')[2]
+    try:
+        return int(value) if value is not None else None
+    except ValueError:
+        return None
+
+
+def _split_by_owner(cfg: 'Config', procs: List[tuple]):
+    """Split UMM processes into (ours, others).
+
+    Ours means started from this installation for this configuration: its
+    working directory is this project folder (runumm and the supervisor both
+    start agents there), and its router port is the one in our umm.conf.
+    Either test alone is not enough — two copies of UMM can share a port
+    (only one can run at a time), and one folder can hold two configs on
+    different ports.  Where the OS hides the working directory (Windows) the
+    port has to do on its own; on Linux and macOS a process whose folder we
+    cannot read is left alone.
+    """
+    project = Path(__file__).resolve().parent
+    cwds = _proc_cwds([pid for pid, _ in procs])
+    ours, others = [], []
+    for pid, cmd_line in procs:
+        port = _router_port_of(cmd_line)
+        cwd  = cwds.get(pid)
+        if cwd is not None:
+            try:
+                here = Path(cwd).resolve() == project
+            except Exception:
+                here = False
+            mine = here and (port is None or port == cfg.port)
+        elif sys.platform == 'win32':
+            mine = port == cfg.port
+        else:
+            mine = False   # can't see where it runs from: not provably ours
+        (ours if mine else others).append((pid, cmd_line, cwd))
+    return ours, others
+
 # ── output helpers ────────────────────────────────────────────────────────────
 
 def ok(msg):    print(f"{GREEN}[OK]  {RESET} {msg}")
@@ -887,7 +1084,8 @@ class ProcessManager:
                 cmd += extra_args
             return cmd
         elif mod == 'umm.modules.supervisor':
-            cmd += ['--router', cfg.router, '--port', str(cfg.port)]
+            cmd += ['--router', cfg.router, '--port', str(cfg.port),
+                    '--gui-port', str(cfg.gui_port)]
             # Resolve --config path relative to umm.conf directory
             for i, opt in enumerate(agent.options):
                 if opt == '--config' and i + 1 < len(agent.options):
@@ -969,6 +1167,17 @@ class ProcessManager:
             warn(f"{agent.display_name} is already running (PID {agent.pid})")
             return True
 
+        # A router of ours is not running (checked above), so anything
+        # answering on the port belongs to someone else — most often another
+        # copy of UMM.  Say so instead of starting a router that cannot bind.
+        if agent.is_router and self.check_router():
+            err(f"Port {self.cfg.port} is already in use, so {agent.display_name} "
+                f"cannot start.")
+            _report_others(self.cfg, only_port=True)
+            info("Stop that system, or give this one a different 'port' "
+                 "in umm.conf.")
+            return False
+
         cmd = self.build_command(agent, extra_args=extra_args)
         self._log(agent.display_name, f"Starting: {' '.join(cmd)}")
 
@@ -1004,10 +1213,15 @@ proc.wait()
         if sys.platform == 'win32':
             popen_kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
 
+        # Run every agent from the project folder.  Relative paths in the
+        # config then mean the same thing whatever directory runumm was typed
+        # in, and the folder marks the process as this installation's when
+        # stop and killall later decide what to clean up.
         proc = subprocess.Popen(
             launcher,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            cwd=str(Path(__file__).resolve().parent),
             **popen_kw,
         )
 
@@ -1046,9 +1260,16 @@ proc.wait()
             # We verify it is actually a launcher before killing it.
             launcher_pid = _get_ppid(pid)
 
+            # Note what this agent has started (the supervisor's timer, web
+            # console, plugins ...).  The supervisor stops them itself on
+            # SIGTERM; anything still alive afterwards is stopped below, so
+            # stopping an agent never leaves its children behind.
+            children = _descendants(pid)
+
             _proc_terminate(pid)
-            # Wait for clean exit
-            deadline = time.time() + 5.0
+            # Wait for clean exit (the supervisor needs a few seconds to stop
+            # its own agents first)
+            deadline = time.time() + 8.0
             while time.time() < deadline:
                 if not _proc_is_running(pid):
                     break
@@ -1056,6 +1277,22 @@ proc.wait()
             else:
                 # Force kill
                 _proc_kill(pid)
+
+            leftovers = [c for c in children if _proc_is_running(c)]
+            for child in leftovers:
+                try:
+                    _proc_terminate(child)
+                except Exception:
+                    pass
+            deadline = time.time() + 3.0
+            while time.time() < deadline and any(_proc_is_running(c) for c in leftovers):
+                time.sleep(0.2)
+            for child in leftovers:
+                if _proc_is_running(child):
+                    try:
+                        _proc_kill(child)
+                    except Exception:
+                        pass
 
             # Kill launcher if it is still alive and looks like our wrapper
             if launcher_pid and launcher_pid > 1 and _proc_is_running(launcher_pid):
@@ -1274,23 +1511,24 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
     head(f"Stopping {target or 'all agents'}")
     print()
 
-    # When stopping everything, stop the supervisor first so it cannot
-    # restart agents that we are about to stop.
-    if target is None:
-        supervisor = cfg.agents.get('supervisor')
-        if supervisor and supervisor.status() == 'running':
-            pm.stop(supervisor)
+    # Stop any supervisor first — whether stopping everything or a group that
+    # contains it — so it cannot restart agents we are about to stop.
+    # Stopping it also stops the agents it started.
+    supervisors = [a for a in agents if a.module == 'umm.modules.supervisor']
+    for sup in supervisors:
+        if sup.status() == 'running':
+            pm.stop(sup)
 
     # Stop remaining agents in reverse dependency order
     for agent in reversed(agents):
-        if agent.display_name == 'supervisor':
+        if agent in supervisors:
             continue   # already handled above
         if agent.status() == 'running':
             pm.stop(agent)
 
-    # If stopping everything, also kill any UMM processes that were spawned
-    # by the supervisor (timer, typedir, plugins, GUI server, demo agents)
-    # and are therefore not tracked by PID files.
+    # When stopping everything, also clear up anything of ours that the PID
+    # files no longer track (left over from a crash, say).  Only this
+    # installation's processes are touched; other UMM systems keep running.
     if target is None:
         cmd_killall(cfg, quiet=True)
         link = cfg.log_dir / 'current'
@@ -1613,105 +1851,71 @@ def cmd_show(cfg: Config) -> None:
     print()
 
 
-def cmd_killall(cfg: Config, quiet: bool = False) -> None:
-    """Kill all UMM-related Python processes by pattern, regardless of PID files."""
-    import subprocess as _sp
+def _describe(cmd_line: str) -> str:
+    """Short name for a UMM process: its module or script."""
+    tokens = cmd_line.split()
+    if '-m' in tokens and tokens.index('-m') + 1 < len(tokens):
+        return tokens[tokens.index('-m') + 1]
+    for tok in tokens:
+        if tok.endswith('.py'):
+            return Path(tok).name
+    return tokens[-1] if tokens else '?'
 
+
+def _report_others(cfg: Config, others: Optional[List[tuple]] = None,
+                   only_port: bool = False) -> None:
+    """Tell the user about UMM processes that belong to another system."""
+    if others is None:
+        _, others = _split_by_owner(cfg, _list_umm_processes())
+    if only_port:
+        others = [o for o in others if _router_port_of(o[1]) == cfg.port]
+    if not others:
+        return
+    by_place: Dict[str, List[tuple]] = {}
+    for pid, cmd_line, cwd in others:
+        port = _router_port_of(cmd_line)
+        place = (cwd or 'unknown folder') + (f', port {port}' if port else '')
+        by_place.setdefault(place, []).append((pid, cmd_line))
+    for place, procs in by_place.items():
+        names = ', '.join(f"{_describe(c)} ({p})" for p, c in procs[:4])
+        more = f' and {len(procs) - 4} more' if len(procs) > 4 else ''
+        info(f"Another UMM system is running — {place}: {names}{more}")
+
+
+def cmd_killall(cfg: Config, quiet: bool = False, everything: bool = False) -> None:
+    """Kill this installation's UMM processes, whatever the PID files say.
+
+    Only processes started from this project folder for this configuration's
+    router port are touched (see _split_by_owner); other copies of UMM on
+    the machine are reported and left running.  `runumm killall all`
+    (everything=True) restores the old behaviour of killing every UMM
+    process on the machine.
+    """
     if not quiet:
-        head("Killing all UMM processes")
+        head("Killing all UMM processes on this machine" if everything
+             else "Killing this system's UMM processes")
         print()
 
-    patterns = [
-        'umm.router', 'umm.modules.', 'umm.plugins.',
-        'umm_gui/server', 'umm_gui.server',
-        'umm_start.py', 'examples.',
-    ]
+    procs = _list_umm_processes()
+    if everything:
+        targets, others = [(p, c, None) for p, c in procs], []
+    else:
+        targets, others = _split_by_owner(cfg, procs)
 
     killed = []
-    my_pid = os.getpid()
-
-    if sys.platform == 'win32':
-        # Try wmic first; fall back to PowerShell (wmic removed in Windows 11)
-        py_pids = []
+    for pid, cmd_line, _ in targets:
         try:
-            result = _sp.run(
-                ['wmic', 'process', 'where', 'name like "%python%"',
-                 'get', 'ProcessId,CommandLine', '/format:csv'],
-                capture_output=True, text=True)
-            for line in result.stdout.splitlines():
-                parts = line.strip().split(',', 2)
-                if len(parts) < 3:
-                    continue
-                cmd_line = parts[1].strip()
-                pid_str  = parts[2].strip()
-                if pid_str.isdigit():
-                    py_pids.append((int(pid_str), cmd_line))
-        except Exception:
-            pass
-
-        if not py_pids:
-            try:
-                result = _sp.run(
-                    ['powershell', '-NoProfile', '-Command',
-                     'Get-Process python*,py* | Select-Object Id,CommandLine | '
-                     'ConvertTo-Csv -NoTypeInformation'],
-                    capture_output=True, text=True)
-                for line in result.stdout.splitlines()[1:]:
-                    parts = line.strip().strip('"').split('","', 1)
-                    if len(parts) == 2 and parts[0].isdigit():
-                        py_pids.append((int(parts[0]), parts[1]))
-            except Exception:
-                pass
-
-        for pid, cmd_line in py_pids:
-            if pid == my_pid:
-                continue
-            if any(pat in cmd_line for pat in patterns):
+            # Also stop the runumm launcher wrapper that tails its output
+            ppid = _get_ppid(pid)
+            if ppid and ppid > 1 and _is_launcher_process(ppid):
                 try:
-                    _proc_terminate(pid)
-                    killed.append((pid, cmd_line.split()[-1] if cmd_line else '?'))
+                    _proc_terminate(ppid)
                 except Exception:
                     pass
-
-    else:
-        # Unix: use pgrep + ps
-        # Run multiple pgrep passes to catch all UMM-related processes:
-        # - 'umm' catches umm.router, umm.modules.*, umm.plugins.*, umm_gui.*
-        # - 'examples.' catches demo agents (examples.tankLevel.*, examples.sorting.*)
-        # - The project directory path catches any process launched from it
-        pids: set = set()
-        project_dir = str(Path(__file__).parent)
-        for pattern in ['umm', 'examples.tankLevel', 'examples.sorting',
-                        project_dir]:
-            try:
-                result = _sp.run(['pgrep', '-f', pattern],
-                                 capture_output=True, text=True)
-                for p in result.stdout.split():
-                    if p.strip():
-                        pids.add(int(p))
-            except Exception:
-                pass
-        pids = list(pids)
-
-        for pid in pids:
-            if pid == my_pid:
-                continue
-            try:
-                cmd_result = _sp.run(['ps', '-p', str(pid), '-o', 'command='],
-                                     capture_output=True, text=True)
-                cmd_line = cmd_result.stdout.strip()
-                if any(pat in cmd_line for pat in patterns):
-                    # Also kill the launcher parent if there is one
-                    ppid = _get_ppid(pid)
-                    if ppid and ppid > 1 and _is_launcher_process(ppid):
-                        try:
-                            _proc_terminate(ppid)
-                        except Exception:
-                            pass
-                    _proc_terminate(pid)
-                    killed.append((pid, cmd_line.split()[-1] if cmd_line else '?'))
-            except (ProcessLookupError, PermissionError):
-                pass
+            _proc_terminate(pid)
+            killed.append((pid, _describe(cmd_line)))
+        except (ProcessLookupError, PermissionError, OSError):
+            pass
 
     if killed:
         for pid, name in killed:
@@ -1732,8 +1936,14 @@ def cmd_killall(cfg: Config, quiet: bool = False) -> None:
                 except Exception:
                     pass
         time.sleep(0.3)  # brief pause for OS to release ports/resources
-    else:
-        info("No UMM processes found")
+    elif not quiet:
+        info("No UMM processes of this system found")
+
+    if others:
+        _report_others(cfg, others)
+        if not quiet:
+            info("Left running.  'runumm killall all' stops every UMM process "
+                 "on the machine.")
 
     # Also clean up all PID files
     for pid_file in cfg.pid_dir.glob('*.pid'):
@@ -1744,12 +1954,13 @@ def cmd_killall(cfg: Config, quiet: bool = False) -> None:
 def cmd_cleanstart(cfg: Config, target: Optional[str],
                    pm: ProcessManager,
                    extra_args: Optional[List[str]] = None) -> None:
-    """Kill all stale UMM processes then start fresh."""
+    """Kill this system's stale UMM processes then start fresh."""
     cmd_killall(cfg)
     time.sleep(0.5)
     cmd_start(cfg, target, pm, extra_args=extra_args)
 
 
+def cmd_version(cfg: Config) -> None:
     """Show version of umm_ctl and each running agent."""
     head("UMM Version Information")
     print()
@@ -1922,8 +2133,9 @@ Commands:
   show                Display parsed configuration (includes bridge config and env var status)
   logs [list|reset]   Tail current log, list all logs, or reset to fresh file
   version             Show version of running agents
-  killall             Kill all UMM-related processes (ignores PID files)
-  cleanstart [target] Kill all stale processes then start fresh
+  killall [all]       Kill this system's UMM processes (ignores PID files);
+                      'all' kills every UMM process on the machine
+  cleanstart [target] Kill this system's stale processes then start fresh
   help [agent]        Show this help, or show an agent's own --help output
 
 Setup targets (run once on a new installation before starting the demos):
@@ -1959,7 +2171,8 @@ Passing flags to agents:
 Examples:
   runumm start              # start router + supervisor (which starts everything)
   runumm cleanstart         # kill stale processes then start fresh
-  runumm killall            # kill everything UMM-related
+  runumm killall            # kill this system's UMM processes
+  runumm killall all        # kill every UMM process on the machine
   runumm start sorting-database-setup # create sorting demo DB tables (run once)
   runumm start tank-database-setup    # create tank demo DB tables (run once)
   runumm --debug start sorting # start sorting demo group with debug logging
@@ -2059,7 +2272,7 @@ Running a second router on the same machine:
     elif args.command == 'restart':
         cmd_restart(cfg, args.target, pm)
     elif args.command == 'killall':
-        cmd_killall(cfg)
+        cmd_killall(cfg, everything=(args.target == 'all'))
     elif args.command == 'cleanstart':
         cmd_cleanstart(cfg, args.target, pm, extra_args=extra_args or None)
 
