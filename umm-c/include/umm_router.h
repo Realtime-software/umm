@@ -187,6 +187,13 @@ uint32_t umm_router_id(const UMMRouter *r);
 /** Return the number of currently attached clients. */
 int umm_router_client_count(const UMMRouter *r);
 
+/**
+ * Basic message checks (messages before ATTACH, router-only messages from
+ * clients).  By default a failing message is dropped and the sender gets a
+ * SYS_ERROR; with warn=true it is only logged and still delivered.
+ */
+void umm_router_set_checks_warn(UMMRouter *r, bool warn);
+
 /* ── advanced: programmatic attach for embedded modules ──────────────────── */
 
 /**

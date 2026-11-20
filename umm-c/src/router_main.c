@@ -62,6 +62,7 @@ static void print_usage(const char *prog) {
         "  --id SITE.NODE    Router ID in site.node format (default: auto)\n"
         "  --name NAME       Router name (default: UMMRouter)\n"
         "  --unix PATH       Also listen on a UNIX domain socket\n"
+        "  --checks MODE     Basic message checks: enforce (default) or warn\n"
         "  --debug           Enable verbose logging\n"
         "  --version         Print version and exit\n"
         "\n"
@@ -77,6 +78,7 @@ int main(int argc, char *argv[]) {
     uint32_t    router_id = 0;      /* 0 = auto-detect */
     const char *name      = "UMMRouter";
     const char *unix_path = NULL;
+    bool        checks_warn = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -95,6 +97,14 @@ int main(int argc, char *argv[]) {
             name = argv[++i];
         } else if (strcmp(argv[i], "--unix") == 0 && i + 1 < argc) {
             unix_path = argv[++i];
+        } else if (strcmp(argv[i], "--checks") == 0 && i + 1 < argc) {
+            const char *mode = argv[++i];
+            if (strcmp(mode, "warn") == 0)         checks_warn = true;
+            else if (strcmp(mode, "enforce") == 0) checks_warn = false;
+            else {
+                fprintf(stderr, "--checks must be 'enforce' or 'warn'\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "--debug") == 0) {
             /* future: set debug flag */
         } else if (strcmp(argv[i], "--version") == 0) {
@@ -125,6 +135,8 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, "Failed to create router\n");
         return 1;
     }
+
+    umm_router_set_checks_warn(g_router, checks_warn);
 
     /* TCP listener (always) */
     UMMListener *tcp_l = umm_listener_tcp(host, port);

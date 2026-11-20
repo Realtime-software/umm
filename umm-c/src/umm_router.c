@@ -312,6 +312,9 @@ typedef struct {
     /* reg_ids owned by this attach */
     int       reg_ids[UMM_MAX_REGISTRATIONS];
     int       reg_count;
+
+    bool      attached;        /* ATTACH accepted on this connection */
+    uint32_t  violations;      /* messages that failed the basic checks */
 } AttachInfo;
 
 static void attach_enqueue(AttachInfo *a, const uint8_t *buf, size_t len) {
@@ -578,6 +581,8 @@ struct UMMRouter {
 
     volatile bool stopping;
 
+    bool       checks_warn;    /* basic checks: false = enforce, true = warn */
+
     /* scratch buffers */
     uint8_t send_buf[UMM_MAX_BUFF_SIZE];
 };
@@ -617,6 +622,8 @@ bool umm_router_add_listener(UMMRouter *r, UMMListener *l) {
 }
 
 uint32_t umm_router_id(const UMMRouter *r)         { return r->router_id; }
+
+void umm_router_set_checks_warn(UMMRouter *r, bool warn) { r->checks_warn = warn; }
 int      umm_router_client_count(const UMMRouter *r) {
     int n = 0;
     for (int i = 0; i < MAX_CLIENTS; i++)
@@ -763,6 +770,14 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
                            const uint8_t *payload, size_t pay_len)
 {
     AttachInfo *a = &r->attaches[attach_idx];
+    if (a->attached) {
+        /* A connection attaches once.  A repeat would reset its flags and
+         * publish a spurious AGENT_ATTACHED; ignore it. */
+        fprintf(stderr, "[UMMRouter] Client %u sent ATTACH again — ignored\n",
+                a->attach_id);
+        return;
+    }
+    a->attached     = true;
     a->attach_flags = (uint32_t)hdr->flags;
 
     /* decode LogId TLV and optional Int(agent_mtype) */
@@ -805,6 +820,7 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
             old->agent_mtype  = a->agent_mtype;
             memcpy(old->process_name, a->process_name, UMM_MAX_NAME_LEN);
             old->status       = EAS_INUSE | EAS_RUNNING | EAS_REATTACH;
+            old->attached     = true;
 
             /* free the temp slot */
             a->active    = false;
@@ -1115,6 +1131,14 @@ static bool read_message(UMMClient *client,
         return false;
     if (!umm_msg_decode_header(hdr_bytes, UMM_FIXED_HEADER_SIZE, hdr_out))
         return false;
+    if (hdr_out->umm_ident != UMM_IDENT || hdr_out->msg_version != UMM_MSG_VERSION) {
+        /* Not a UMM peer (or out of step): nothing after this can be trusted
+         * to be framed correctly. */
+        fprintf(stderr, "[UMMRouter] bad version bytes 0x%02x 0x%02x — "
+                        "not a UMM message, closing connection\n",
+                hdr_out->umm_ident, hdr_out->msg_version);
+        return false;
+    }
 
     /* read TLV header */
     uint8_t tlv_hdr[TLV_HEADER_SIZE];
@@ -1158,6 +1182,61 @@ static bool read_message(UMMClient *client,
     return true;
 }
 
+/* ── basic checks ─────────────────────────────────────────────────────────
+ * Not authentication — any agent may attach and leave freely.  These refuse
+ * messages only a confused tool or a spoofing client would send.  Kept in
+ * step with UMMRouter._check_msg in umm/router.py. */
+
+static bool router_only_subtype(int32_t st) {
+    switch (st) {
+    case ST_INIT: case ST_ATTACH_CONFIRM:
+    case ST_AGENT_ATTACHED: case ST_AGENT_DETACHED: case ST_AGENT_REATTACHED:
+    case ST_STATUS_RESPONSE: case ST_MATCH_RESULT:
+    case ST_SYS_ERROR: case ST_SYS_INFO: case ST_SYS_WARN: case ST_SYS_DENIED:
+    case ST_LIST_AGENTS_RESPONSE: case ST_LIST_TYPES_RESPONSE:
+    case ST_LIST_SUBS_RESPONSE:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/* Returns why the message should be refused, or NULL if acceptable. */
+static const char *check_msg(const AttachInfo *a, const UMMHeader *h) {
+    bool umm_app = h->mtype == MTYPE_UMM && h->channel == CHAN_APP;
+    if (!a->attached &&
+        !(umm_app && (h->subtype == ST_ATTACH || h->subtype == ST_DETACH)))
+        return "not attached — send ATTACH first";
+    if (umm_app && router_only_subtype(h->subtype))
+        return "may only be sent by the router";
+    return NULL;
+}
+
+static void report_violation(UMMRouter *r, int attach_idx,
+                             const UMMHeader *h, const char *problem)
+{
+    AttachInfo *a = &r->attaches[attach_idx];
+    uint32_t n = ++a->violations;
+    if (n > 10 && n % 100 != 0) return;          /* rate-limit */
+
+    const char *action = r->checks_warn ? "allowed (warn mode)" : "dropped";
+    fprintf(stderr, "[UMMRouter] Client %u (%s): message mtype=%d subtype=%d "
+                    "ch=%u %s: %s [%u so far]\n",
+            a->attach_id, a->process_name[0] ? a->process_name : "anon",
+            h->mtype, h->subtype, h->channel, action, problem, n);
+
+    if (!r->checks_warn) {
+        char text[200];
+        snprintf(text, sizeof text,
+                 "message mtype=%d subtype=%d ch=%u refused: %s",
+                 h->mtype, h->subtype, h->channel, problem);
+        uint8_t pay[256]; size_t plen = 0;
+        tlv_encode_string(pay, sizeof pay, &plen, text, MWORD_NONE, META_NONE);
+        router_send_to(r, attach_idx, MTYPE_UMM, ST_SYS_ERROR,
+                       CHAN_APP, 0, 0, pay, plen);
+    }
+}
+
 /* ── dispatch one message from a client ──────────────────────────────────── */
 
 static void dispatch(UMMRouter *r, int attach_idx,
@@ -1167,18 +1246,32 @@ static void dispatch(UMMRouter *r, int attach_idx,
     AttachInfo *a = &r->attaches[attach_idx];
     int delivered = 0;
 
-    /* stamp the sender */
+    /* The router, not the client, says who sent a message: attach_id and
+     * origin are always the connection's own identity (matches the Python
+     * router).  Confirmations are routed by origin. */
     UMMHeader stamped = *hdr;
-    if (stamped.attach_id == 0) {
-        stamped.attach_router = r->router_id;
-        stamped.attach_id     = a->attach_id;
-    }
-    if (stamped.origin_id == 0) {
-        stamped.origin_router = r->router_id;
-        stamped.origin_id     = a->attach_id;
+    stamped.attach_router = r->router_id;
+    stamped.attach_id     = a->attach_id;
+    stamped.origin_router = r->router_id;
+    stamped.origin_id     = a->attach_id;
+
+    /* Basic checks (see check_msg). */
+    const char *problem = check_msg(a, &stamped);
+    if (problem) {
+        report_violation(r, attach_idx, &stamped, problem);
+        if (!r->checks_warn) return;
     }
 
-    if (stamped.mtype == MTYPE_UMM) {
+    /* Router-control subtypes are recognised only on the app bus, except
+     * REGISTER/UNREGISTER, whose channel field is the subscription channel.
+     * Off the app bus the numbers are reused by other protocols — e.g. the
+     * bridge heartbeat PING is (UMM, 1) on CHAN_HEARTBEAT, not an ATTACH. */
+    bool control = stamped.mtype == MTYPE_UMM &&
+                   (stamped.channel == CHAN_APP ||
+                    stamped.subtype == ST_REGISTER ||
+                    stamped.subtype == ST_UNREGISTER);
+
+    if (control) {
         /* intercept control subtypes */
         switch (stamped.subtype) {
         case ST_ATTACH:

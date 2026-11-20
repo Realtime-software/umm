@@ -177,3 +177,52 @@ class WarnModeTest(BasicChecksTest):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+# ── the same checks against the C router ─────────────────────────────────────
+# The C router must behave identically on the wire.  Skipped unless built:
+#     make -C umm-c
+
+import subprocess                                                  # noqa: E402
+
+from test_size_limits import C_ROUTER                              # noqa: E402
+from test_slow_subscriber import _free_port                        # noqa: E402
+
+
+class _CRouterProc:
+    """Stands in for _RouterThread, running umm-c's router binary."""
+
+    def __init__(self, checks: str = 'enforce') -> None:
+        self.port = _free_port()
+        self.proc = subprocess.Popen(
+            [C_ROUTER, '--port', str(self.port), '--host', '127.0.0.1',
+             '--checks', checks],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def start(self) -> None:
+        def listening():
+            try:
+                with socket.create_connection(('127.0.0.1', self.port), 0.2):
+                    return True
+            except OSError:
+                return False
+        assert _wait_until(listening, 5.0), "C router did not start"
+
+    def stop(self) -> None:
+        self.proc.kill()
+        self.proc.wait()
+
+
+@unittest.skipUnless(os.path.isfile(C_ROUTER), "C router not built (make -C umm-c)")
+class CRouterBasicChecksTest(BasicChecksTest):
+    def setUp(self) -> None:
+        _AgentsMixin.setUp(self)
+        self.rt = _CRouterProc(self.router_kwargs.get('checks', 'enforce'))
+        self.rt.start()
+        self.port = self.rt.port
+
+
+@unittest.skipUnless(os.path.isfile(C_ROUTER), "C router not built (make -C umm-c)")
+class CRouterWarnModeTest(WarnModeTest):
+    def setUp(self) -> None:
+        CRouterBasicChecksTest.setUp(self)

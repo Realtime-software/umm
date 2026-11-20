@@ -296,8 +296,9 @@ If you change the 1 MiB limit, change it in both `umm/core/messages.py` and
 ## Message checks
 
 UMM is built for a closed network and has no authentication: any agent — a GUI,
-a parser, a test tool — may attach and leave freely. The Python router does run
-a few basic checks that only a confused tool or a spoofing client would fail:
+a parser, a test tool — may attach and leave freely. Both routers (Python and
+C) run the same few basic checks, which only a confused tool or a spoofing
+client would fail:
 
 - **The router sets the sender.** `attach_id` and `origin` on every incoming
   message are replaced with the connection's own identity, so they can't be
@@ -316,6 +317,8 @@ a few basic checks that only a confused tool or a spoofing client would fail:
 A refused message is dropped, logged as `… dropped: <reason>`, and the sender gets
 a `SYS_ERROR` saying why. Run the router with `--checks warn` to log violations
 without dropping anything — useful when bringing an older agent onto the bus.
+The C router takes the same `--checks enforce|warn` option. The tests in
+`tests/test_basic_checks.py` run against both routers.
 
 Channel 0 is unaffected: subscribing on channel 0 (all channels) works as before.
 
