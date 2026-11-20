@@ -74,7 +74,7 @@ if sys.platform == 'win32':
 from ..agent import UMMAgent, UMMConnectionError
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, MWORD_IGNORE_MATCH
 from ..core.meta import meta_registry
-from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT
+from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
 
 logger = logging.getLogger(__name__)
@@ -679,7 +679,10 @@ class ParserModule:
         self.show_reg         = show_reg
         self.on_message       = on_message
 
-        self._client    = UMMAgent(host=host, port=port, process_name=self.name)
+        # MONITOR: if the parser falls behind (e.g. a paused terminal), the
+        # router drops its oldest queued messages rather than disconnecting it.
+        self._client    = UMMAgent(host=host, port=port, process_name=self.name,
+                                   flags=AttachFlag.MONITOR)
         self._formatter = MessageFormatter()
         # Colour: explicit override, else auto (terminal + NO_COLOR unset).
         # Truncation: user flag, but only meaningful on a terminal — when output

@@ -266,6 +266,40 @@ This is read by all UMM tools and agents. See Volume 1 §5 and Volume 2 §2 for 
 
 ---
 
+## Slow or stuck agents
+
+Every client has its own outbound queue in the router, written by its own task,
+so an agent that stops reading (a blocking callback, a paused debugger, a
+terminal that has stopped scrolling) delays only its own messages — never the
+publisher or any other subscriber. Two router options bound how far behind a
+client may fall:
+
+| Option | Default | Effect |
+|---|---|---|
+| `--max-queue N` | 10000 | Messages that may wait for one client. On overflow a **MONITOR** agent (attached with `AttachFlag.MONITOR`, as the parser is) drops its oldest message; any other agent is disconnected and its subscriptions are removed. A permanent agent (`PERM_KEEP_CONN`) keeps its backlog for re-attach, as for any disconnect. |
+| `--write-timeout S` | 30 | Disconnects a client that reads nothing for S seconds, even when traffic is too light to fill its queue. `0` turns it off. |
+
+Set them on the router's `options =` line in `umm.conf`. A disconnect is logged
+as `Disconnecting client N (name): …`.
+
+Keep message callbacks quick: a plain callback runs on the agent's event-loop
+thread, and the agent reads nothing from the router until it returns. Do slow
+work in an `async def` callback or hand it to a thread.
+
+---
+
+## Running the tests
+
+The tests use only the standard library:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+(`pytest` also runs them if it is installed.)
+
+---
+
 ## Project layout
 
 ```

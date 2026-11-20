@@ -31,6 +31,7 @@ import json
 import logging
 import struct
 import time
+from collections import deque
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
@@ -65,6 +66,12 @@ EAS_RUNNING        = 0x20
 MAX_ACCOUNTS       = 100
 MAX_REGISTRATION   = MAX_REGISTRATIONS
 
+# Outbound flow control (see _ClientConn).  Both are overridable per router
+# with --max-queue / --write-timeout.
+DEFAULT_MAX_QUEUE     = 10000   # messages waiting for one client
+DEFAULT_WRITE_TIMEOUT = 30.0    # seconds a client may go without reading; 0 = off
+_WRITE_BATCH_BYTES    = 64 * 1024
+
 
 # ── data structures ───────────────────────────────────────────────────────────
 
@@ -96,8 +103,9 @@ class AttachInfo:
     agent_mtype:  int = 0    # primary mtype declared by agent in ATTACH
     reg_list:     Dict[int, RegEntry] = field(default_factory=dict)
     accounts:     List[AccountInfo]   = field(default_factory=list)
-    queue:        List[bytes]         = field(default_factory=list)
+    queue:        List[bytes]         = field(default_factory=list)   # offline queue (permanent agents)
     remote_router_id: int = 0
+    out_conn:     Optional['_ClientConn'] = None   # live connection's outbound queue
 
     def is_online(self) -> bool:
         return bool(self.status & EAS_INUSE) and not bool(self.status & EAS_OFFLINE)
@@ -400,6 +408,39 @@ class _PendingPluginReq:
     dry_run_q_subtype:     int  = 0
 
 
+class _ClientConn:
+    """
+    Outbound side of one client TCP connection.
+
+    Delivery never writes to the socket directly.  It appends the encoded
+    message to this connection's FIFO and returns immediately; a dedicated
+    writer task (UMMRouter._writer_loop) drains the FIFO to the socket and is
+    the only code that ever waits on ``drain()``.  A subscriber that stops
+    reading therefore delays only its own messages — never the publisher, the
+    other subscribers, or the router's read loops.
+
+    Order is preserved per client: messages leave in the order they were
+    queued.
+
+    ``attach_id`` is mutable because a returning permanent agent's connection
+    is migrated onto its old attach slot during ATTACH.
+    """
+
+    def __init__(self, writer: asyncio.StreamWriter, attach_id: int) -> None:
+        self.writer    = writer
+        self.attach_id = attach_id
+        self.queue: deque = deque()
+        self.wakeup    = asyncio.Event()
+        self.closed    = False
+        self.dropped   = 0          # messages discarded (MONITOR drop-oldest)
+        self.task: Optional[asyncio.Future] = None
+
+    def close(self) -> None:
+        """Stop the writer task; anything still queued is the caller's to keep."""
+        self.closed = True
+        self.wakeup.set()
+
+
 # ── Router ────────────────────────────────────────────────────────────────────
 
 class UMMRouter:
@@ -418,19 +459,32 @@ class UMMRouter:
         Human-readable name for logging / type-directory.
     type_dirs : list[str]
         Extra directories to scan for TLV type plugins.
+    max_queue : int
+        Most messages that may wait for one client.  When a client falls this
+        far behind: a MONITOR agent loses its oldest queued message; any other
+        agent is disconnected (a permanent agent keeps its backlog in its
+        offline queue, as for any other disconnect).
+    write_timeout : float
+        Seconds a client may leave a write pending (i.e. read nothing) before
+        it is disconnected.  Catches hung agents whose traffic is too light
+        to fill the queue.  0 disables the timeout.
     """
 
     def __init__(self,
-                 port:        int  = DEFAULT_PORT,
-                 host:        str  = '',
-                 router_id:   int  = 1,
-                 name:        str  = 'UMMRouter',
-                 type_dirs:   Optional[List[str]] = None,
-                 plugin_port: int  = 0) -> None:
+                 port:          int   = DEFAULT_PORT,
+                 host:          str   = '',
+                 router_id:     int   = 1,
+                 name:          str   = 'UMMRouter',
+                 type_dirs:     Optional[List[str]] = None,
+                 plugin_port:   int   = 0,
+                 max_queue:     int   = DEFAULT_MAX_QUEUE,
+                 write_timeout: float = DEFAULT_WRITE_TIMEOUT) -> None:
         self.port      = port
         self.host      = host
         self.router_id = router_id
         self.name      = name
+        self.max_queue     = max(1, int(max_queue))
+        self.write_timeout = float(write_timeout)
         # Plugin port: 0 = auto (agent_port + 1), -1 = disabled
         self.plugin_port = plugin_port if plugin_port != 0 else port + 1
 
@@ -497,28 +551,44 @@ class UMMRouter:
         attach_id = self._alloc_attach(writer)
         logger.info("Client connected from %s → attach_id=%d", addr, attach_id)
 
+        conn = _ClientConn(writer, attach_id)
+        self._attaches[attach_id].out_conn = conn
+        conn.task = asyncio.ensure_future(self._writer_loop(conn))
+
         # Send INIT message so the client knows its attach ID
         await self._send_init(attach_id)
 
         try:
-            await self._read_loop(reader, attach_id)
+            await self._read_loop(reader, attach_id, conn)
         except (asyncio.IncompleteReadError, ConnectionResetError):
             pass
         except Exception as exc:
             logger.exception("Error in client %d loop: %s", attach_id, exc)
         finally:
+            # A returning permanent agent is migrated onto its old slot during
+            # ATTACH, so the slot to clean up is wherever the connection is now.
+            attach_id = conn.attach_id
             logger.info("Client %d disconnected", attach_id)
-            # Publish lifecycle notification for unexpected disconnects
-            # (clean detach already published in _svc_detach)
             info = self._attaches.get(attach_id)
-            if info and not (info.status & EAS_DETACHED):
-                await self._publish_lifecycle(UMMSubType.AGENT_DETACHED,
-                                              attach_id)
-            await self._handle_disconnect(attach_id)
+            # If the slot has already been released and handed to a new
+            # connection (clean DETACH, then a fast reconnect), it is no longer
+            # ours to tear down.
+            # A slot already marked UNUSED was cleaned up by _svc_detach.
+            ours = (info is not None and info.status != EAS_UNUSED
+                    and info.out_conn in (conn, None))
+            if ours:
+                # Publish lifecycle notification for unexpected disconnects
+                # (clean detach already published in _svc_detach)
+                if not (info.status & EAS_DETACHED):
+                    await self._publish_lifecycle(UMMSubType.AGENT_DETACHED,
+                                                  attach_id)
+                await self._handle_disconnect(attach_id)
+            conn.close()
             writer.close()
 
     async def _read_loop(self, reader: asyncio.StreamReader,
-                         attach_id: int) -> None:
+                         attach_id: int,
+                         conn: Optional[_ClientConn] = None) -> None:
         """Read and dispatch messages from one client.
 
         Network/framing errors (IncompleteReadError, struct.error on the
@@ -550,6 +620,11 @@ class UMMRouter:
                 logger.error("Client %d: framing error, closing connection: %s",
                              attach_id, exc)
                 return
+
+            # A permanent agent's re-attach moves this connection onto its old
+            # slot; attribute everything after that to the old slot.
+            if conn is not None:
+                attach_id = conn.attach_id
 
             # ── stamp sender ───────────────────────────────────────────────
             info = self._attaches.get(attach_id)
@@ -1374,6 +1449,10 @@ class UMMRouter:
                 # Re-attach: migrate writer onto the old slot, free temp slot.
                 old_info = self._attaches[old_id]
                 old_info.writer       = info.writer
+                old_info.out_conn     = info.out_conn
+                if old_info.out_conn is not None:
+                    old_info.out_conn.attach_id = old_id
+                info.out_conn         = None
                 old_info.attach_flags = info.attach_flags
                 old_info.login        = info.login
                 old_info.agent_mtype  = info.agent_mtype
@@ -1537,53 +1616,145 @@ class UMMRouter:
     # ── delivery ──────────────────────────────────────────────────────────────
 
     async def _deliver(self, attach_id: int, msg: UMMMsg) -> None:
-        """Send *msg* to the client identified by *attach_id*."""
+        """Queue *msg* for the client identified by *attach_id*.
+
+        Never waits on the network: the message is appended to the client's
+        outbound queue and written by that client's own writer task.  (Kept
+        ``async`` so existing ``await self._deliver(...)`` call sites and any
+        subclasses keep working.)
+        """
         info = self._attaches.get(attach_id)
         if info is None:
             return
 
         wire = msg.encode()
+        conn = info.out_conn
 
-        if info.is_online() and info.writer:
-            try:
-                info.writer.write(wire)
-                await info.writer.drain()
+        if info.is_online() and conn is not None and not conn.closed:
+            if self._enqueue(info, conn, wire):
                 self._update_accounts(attach_id, msg.mtype, msg.subtype)
-            except Exception as exc:
-                logger.warning("Delivery to %d failed: %s", attach_id, exc)
-                info.status |= EAS_OFFLINE
-                if info.is_permanent():
-                    info.queue.append(wire)
         elif info.is_permanent() and (info.status & EAS_OFFLINE):
             info.queue.append(wire)
             logger.debug("Queued msg for offline permanent client %d", attach_id)
 
-    async def _flush_queue(self, attach_id: int) -> None:
-        """Send any queued messages to a re-attaching permanent client."""
-        info = self._attaches.get(attach_id)
-        if info is None or not info.queue:
-            # Nothing to flush — still clear status flags so normal operation
-            # resumes even when the queue was empty.
-            if info is not None:
-                info.status &= ~(EAS_OFFLINE | EAS_REATTACH)
-            return
-        logger.info("Flushing %d queued messages to client %d",
-                    len(info.queue), attach_id)
-        for wire in info.queue:
-            if info.writer:
-                try:
-                    info.writer.write(wire)
-                    await info.writer.drain()
-                except Exception:
-                    logger.warning("Queue flush to %d failed mid-way; "
-                                   "remaining messages re-queued", attach_id)
-                    # Re-queue undelivered tail so nothing is lost
-                    delivered_up_to = info.queue.index(wire)
-                    info.queue = info.queue[delivered_up_to:]
-                    info.status |= EAS_OFFLINE
+    def _enqueue(self, info: AttachInfo, conn: _ClientConn,
+                 wire: bytes) -> bool:
+        """Append *wire* to *conn*'s outbound queue, applying the overflow
+        policy.  Returns True if the message was accepted."""
+        if len(conn.queue) >= self.max_queue:
+            name = info.login.process_name if info.login else 'anon'
+            if info.attach_flags & AttachFlag.MONITOR:
+                # Monitors (parser, dashboards) would rather see recent traffic
+                # than be cut off: discard the oldest waiting message.
+                conn.queue.popleft()
+                conn.dropped += 1
+                if conn.dropped == 1 or conn.dropped % 1000 == 0:
+                    logger.warning(
+                        "Client %d (%s) is not keeping up — %d message(s) "
+                        "dropped so far (MONITOR, queue limit %d)",
+                        conn.attach_id, name, conn.dropped, self.max_queue)
+            else:
+                self._abort_conn(
+                    conn, f"outbound queue full ({self.max_queue} messages)")
+                if info.is_permanent():
+                    info.queue.append(wire)   # after the backlog moved by abort
+                    return True
+                return False
+        conn.queue.append(wire)
+        conn.wakeup.set()
+        return True
+
+    async def _writer_loop(self, conn: _ClientConn) -> None:
+        """Drain one connection's outbound queue to its socket.
+
+        This is the only place the router waits for a client to read.  Writes
+        are batched (up to ~64 KB per drain) for throughput.  If a drain does
+        not complete within ``write_timeout`` the client is treated as hung and
+        disconnected.
+        """
+        writer = conn.writer
+        try:
+            while True:
+                while not conn.queue and not conn.closed:
+                    conn.wakeup.clear()
+                    await conn.wakeup.wait()
+                if conn.closed:
                     return
-        info.queue.clear()
-        info.status &= ~(EAS_OFFLINE | EAS_REATTACH)
+
+                batch: List[bytes] = []
+                size = 0
+                while conn.queue and size < _WRITE_BATCH_BYTES:
+                    wire = conn.queue.popleft()
+                    batch.append(wire)
+                    size += len(wire)
+                writer.writelines(batch)
+
+                if self.write_timeout > 0:
+                    await asyncio.wait_for(writer.drain(), self.write_timeout)
+                else:
+                    await writer.drain()
+        except asyncio.CancelledError:
+            raise
+        except asyncio.TimeoutError:
+            self._abort_conn(conn, f"no data read for {self.write_timeout:g}s "
+                                   f"(write timeout)")
+        except Exception as exc:
+            # Peer reset / broken pipe.  The read loop will see the same
+            # failure and run the normal disconnect handling.
+            logger.info("Write to client %d failed: %s", conn.attach_id, exc)
+            self._abort_conn(conn, None)
+
+    def _abort_conn(self, conn: _ClientConn, reason: Optional[str]) -> None:
+        """Drop a client connection from the write side.
+
+        Closing the transport makes the client's read loop end, which runs the
+        usual disconnect path (_handle_client → _handle_disconnect) — lifecycle
+        event, subscription cleanup or offline retention for permanent agents.
+
+        For a permanent agent the unsent backlog moves to its offline queue
+        now, so messages delivered before the read loop notices are queued
+        rather than lost.  Messages already handed to the transport (at most
+        one batch) are lost with the connection.
+        """
+        if conn.closed:
+            return
+        info = self._attaches.get(conn.attach_id)
+        if reason:
+            name = info.login.process_name if info and info.login else 'anon'
+            logger.warning("Disconnecting client %d (%s): %s",
+                           conn.attach_id, name, reason)
+            self._rdebug(int(DebugLevel.WARN),
+                         f"Disconnecting client {conn.attach_id} ({name}): {reason}")
+        if info is not None and info.out_conn is conn and info.is_permanent():
+            info.queue[:0] = list(conn.queue)
+            info.status |= EAS_OFFLINE
+        conn.queue.clear()
+        conn.close()
+        try:
+            conn.writer.transport.abort()
+        except Exception:
+            pass
+
+    async def _flush_queue(self, attach_id: int) -> None:
+        """Hand a re-attaching permanent client its offline backlog.
+
+        Called straight after ATTACH_CONFIRM is queued, with no await in
+        between, so appending keeps the order INIT → ATTACH_CONFIRM → backlog
+        → new traffic.  Bypasses max_queue (the backlog is bounded by what was
+        queued while offline).
+        """
+        info = self._attaches.get(attach_id)
+        if info is None:
+            return
+        conn = info.out_conn
+        if info.queue and conn is not None and not conn.closed:
+            logger.info("Flushing %d queued messages to client %d",
+                        len(info.queue), attach_id)
+            conn.queue.extend(info.queue)
+            conn.wakeup.set()
+            info.queue = []
+        if conn is not None and not conn.closed:
+            info.status &= ~(EAS_OFFLINE | EAS_REATTACH)
 
     # ── router-originated messages ────────────────────────────────────────────
 
@@ -1594,10 +1765,7 @@ class UMMRouter:
         buf.add(TLV(type_id=12,   # TLV_ATTID
                     value=struct.pack("!II", self.router_id, attach_id)))
         msg = self._make_router_msg(attach_id, UMMSubType.INIT, buf)
-        info = self._attaches.get(attach_id)
-        if info and info.writer:
-            info.writer.write(msg.encode())
-            await info.writer.drain()
+        await self._deliver(attach_id, msg)
 
     async def _send_attach_confirm(self, attach_id: int,
                                     flag: AttachConfFlag) -> None:
@@ -2060,8 +2228,10 @@ class UMMRouter:
         for i in range(1, self._next_attach):
             info = self._attaches.get(i)
             if info and info.status == EAS_UNUSED:
-                info.status = EAS_INUSE
-                info.writer = writer
+                # Fresh record: a reused slot must not inherit the previous
+                # client's flags, login, accounts or queues.
+                self._attaches[i] = AttachInfo(attach_id=i, status=EAS_INUSE,
+                                               writer=writer)
                 return i
         # Allocate new slot
         attach_id = self._next_attach
@@ -2126,6 +2296,17 @@ class UMMRouter:
         info = self._attaches.get(attach_id)
         if info is None:
             return
+
+        # Detach the connection's outbound queue.  A permanent agent keeps any
+        # unsent messages in its offline queue for re-attach; for anyone else
+        # they are discarded with the connection.
+        conn = info.out_conn
+        if conn is not None:
+            if info.is_permanent() and conn.queue:
+                info.queue[:0] = list(conn.queue)
+            conn.queue.clear()
+            conn.close()
+            info.out_conn = None
 
         if info.is_permanent():
             # Keep subscriptions, mark offline
@@ -2255,6 +2436,17 @@ def _main() -> None:
                         help='Extra type plugin directories (repeatable)')
     parser.add_argument('--plugin-port', type=int, default=0, dest='plugin_port',
                         help='Plugin port (default: agent port + 1; -1 to disable)')
+    parser.add_argument('--max-queue',   type=int, default=DEFAULT_MAX_QUEUE,
+                        dest='max_queue',
+                        help='Most messages that may wait for one slow client '
+                             f'(default {DEFAULT_MAX_QUEUE}). On overflow a '
+                             'MONITOR agent drops its oldest message; any other '
+                             'agent is disconnected.')
+    parser.add_argument('--write-timeout', type=float,
+                        default=DEFAULT_WRITE_TIMEOUT, dest='write_timeout',
+                        help='Disconnect a client that reads nothing for this '
+                             f'many seconds (default {DEFAULT_WRITE_TIMEOUT:g}; '
+                             '0 = never)')
     parser.add_argument('--debug',       action='store_true')
     args = parser.parse_args()
     if args.version:
@@ -2335,7 +2527,9 @@ def _main() -> None:
         router_id   = router_id,
         name        = args.name,
         type_dirs   = args.typedir,
-        plugin_port = args.plugin_port,
+        plugin_port   = args.plugin_port,
+        max_queue     = args.max_queue,
+        write_timeout = args.write_timeout,
     )
 
     try:
