@@ -24,6 +24,7 @@ import time
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from umm.agent import UMMAgent                     # noqa: E402
 from umm.core.messages import AttachFlag           # noqa: E402
@@ -120,6 +121,9 @@ class _RouterThread:
 
 class SlowSubscriberTest(unittest.TestCase):
 
+    def make_router(self, **kw):
+        return _RouterThread(**kw)
+
     def setUp(self) -> None:
         logging.getLogger('umm').setLevel(logging.CRITICAL)
         self.agents   = []
@@ -185,7 +189,7 @@ class SlowSubscriberTest(unittest.TestCase):
 
     def test_stuck_subscriber_does_not_block_others(self) -> None:
         """A stuck subscriber must not stall the publisher or other subscribers."""
-        self.rt = _RouterThread()
+        self.rt = self.make_router()
         self.rt.start()
 
         self._stuck_subscriber('Stuck')             # registered first
@@ -204,7 +208,7 @@ class SlowSubscriberTest(unittest.TestCase):
 
     def test_overflowing_subscriber_is_disconnected(self) -> None:
         """A normal agent whose outbound queue overflows is disconnected."""
-        self.rt = _RouterThread(max_queue=200)
+        self.rt = self.make_router(max_queue=200)
         self.rt.start()
 
         self._stuck_subscriber('Stuck')
@@ -222,7 +226,7 @@ class SlowSubscriberTest(unittest.TestCase):
 
     def test_overflowing_monitor_drops_oldest_and_stays(self) -> None:
         """A MONITOR agent that falls behind loses old messages but stays attached."""
-        self.rt = _RouterThread(max_queue=200)
+        self.rt = self.make_router(max_queue=200)
         self.rt.start()
 
         self._stuck_subscriber('Monitor', flags=AttachFlag.MONITOR)
@@ -241,7 +245,7 @@ class SlowSubscriberTest(unittest.TestCase):
     def test_permanent_agent_gets_offline_backlog_on_reattach(self) -> None:
         """Messages published while a permanent agent is away are delivered,
         in order, when it re-attaches under the same process name."""
-        self.rt = _RouterThread()
+        self.rt = self.make_router()
         self.rt.start()
 
         perm_flags = AttachFlag.PERM_KEEP_CONN
@@ -286,10 +290,32 @@ class SlowSubscriberTest(unittest.TestCase):
         publisher.send(MTYPE, SUBTYPE, [IntType().make_tlv(99)])
         self.assertTrue(_wait_until(lambda: len(received) == 6, 5.0))
 
+    def test_half_sent_message_does_not_stall_others(self) -> None:
+        """A client that stops part-way through sending a message must not
+        hold up anyone else."""
+        import socket as _socket
+        from umm.core.messages import make_msg
+        self.rt = self.make_router()
+        self.rt.start()
+
+        _, fast = self._counting_subscriber('Fast')
+        publisher = self._agent('Publisher')
+        stuck = _socket.create_connection(('127.0.0.1', self.rt.port))
+        try:
+            stuck.sendall(make_msg(MTYPE, SUBTYPE).encode()[:30])   # half a header
+            time.sleep(0.3)
+            for _ in range(20):
+                publisher.send(MTYPE, SUBTYPE, [PAYLOAD])
+            self.assertTrue(_wait_until(lambda: fast['n'] == 20, 5.0),
+                            f"router stalled behind a half-sent message: "
+                            f"{fast['n']}/20 delivered")
+        finally:
+            stuck.close()
+
     def test_write_timeout_disconnects_hung_subscriber(self) -> None:
         """A subscriber that reads nothing for write_timeout seconds is dropped,
         even when traffic is too light to fill its queue."""
-        self.rt = _RouterThread(write_timeout=1.0)
+        self.rt = self.make_router(write_timeout=1.0)
         self.rt.start()
 
         self._stuck_subscriber('Stuck')
@@ -303,6 +329,18 @@ class SlowSubscriberTest(unittest.TestCase):
         self.assertTrue(
             _wait_until(lambda: 'Stuck' not in self.rt.attached_names(), 5.0),
             "hung subscriber was not disconnected by the write timeout")
+
+
+
+# ── the same tests against the C router ──────────────────────────────────────
+
+from router_procs import C_ROUTER, CRouterProc                     # noqa: E402
+
+
+@unittest.skipUnless(os.path.isfile(C_ROUTER), "C router not built (make -C umm-c)")
+class CRouterSlowSubscriberTest(SlowSubscriberTest):
+    def make_router(self, **kw):
+        return CRouterProc(**kw)
 
 
 if __name__ == '__main__':

@@ -34,6 +34,7 @@
 #include <time.h>
 #include <sys/time.h>
 #include <ctype.h>
+#include <fcntl.h>
 #include <math.h>
 
 /* forward from umm_msg.c */
@@ -483,6 +484,21 @@ static bool tlv_content_match(const uint8_t *msg_payload, size_t msg_len,
 #define MAX_QUEUE_MSGS    256
 #define MAX_QUEUE_MSGSIZE UMM_MAX_BUFF_SIZE
 
+/* Outbound flow control, as the Python router (Volume 2, §5.4). */
+#define DEFAULT_MAX_QUEUE      10000   /* messages waiting for one client */
+#define DEFAULT_WRITE_TIMEOUT  30.0    /* seconds without reading; 0 = off */
+#define READ_BUDGET            (256 * 1024)  /* bytes per client per loop pass */
+#define FRAME_HDR              (UMM_FIXED_HEADER_SIZE + TLV_HEADER_SIZE)
+
+/* One encoded message waiting to be written to a client. */
+typedef struct OutMsg {
+    struct OutMsg *next;
+    size_t         len;
+    uint8_t        data[];
+} OutMsg;
+
+enum { IN_HEADER = 0, IN_BODY, IN_DISCARD };
+
 typedef struct {
     bool     active;
     uint32_t status;           /* EAS_* flags */
@@ -503,6 +519,26 @@ typedef struct {
 
     bool      attached;        /* ATTACH accepted on this connection */
     uint32_t  violations;      /* messages that failed the basic checks */
+
+    /* Input: a message is assembled as bytes arrive (non-blocking socket). */
+    int       in_state;                 /* IN_HEADER / IN_BODY / IN_DISCARD */
+    uint8_t   in_hdr[FRAME_HDR];        /* fixed header + TData TLV header */
+    size_t    in_have;                  /* bytes of in_hdr, body, or discard read */
+    UMMHeader in_msg;                   /* decoded header of the message */
+    uint32_t  in_len;                   /* TData value length */
+    uint32_t  in_padded;                /* bytes to read after the headers */
+    uint8_t  *in_body;                  /* reused body buffer */
+    size_t    in_cap;
+
+    /* Output: this client's own queue, written as the socket accepts it. */
+    OutMsg   *out_head, *out_tail;
+    size_t    out_count;
+    size_t    out_off;                  /* bytes of out_head already written */
+    double    out_progress;             /* last time the queue moved */
+    uint32_t  out_dropped;              /* MONITOR: oldest messages dropped */
+
+    bool      closing;                  /* close at the end of this loop pass */
+    char      close_reason[96];
 } AttachInfo;
 
 static void attach_enqueue(AttachInfo *a, const uint8_t *buf, size_t len) {
@@ -521,19 +557,27 @@ static void attach_enqueue(AttachInfo *a, const uint8_t *buf, size_t len) {
     a->queue_count++;
 }
 
+static void out_push(AttachInfo *a, const uint8_t *wire, size_t len);
+static void flush_out(AttachInfo *a);
+static void client_free_io(AttachInfo *a);
+
 static void attach_flush_queue(AttachInfo *a) {
-    if (!a->queue_msgs) return;
+    if (!a->queue_msgs) {
+        a->status &= ~(EAS_OFFLINE | EAS_REATTACH);
+        return;
+    }
     while (a->queue_count > 0) {
         uint8_t *buf = a->queue_msgs[a->queue_head];
         size_t   len = a->queue_lens[a->queue_head];
         if (a->client && buf)
-            a->client->send(a->client, buf, len);
+            out_push(a, buf, len);            /* the backlog bypasses --max-queue */
         free(buf);
         a->queue_msgs[a->queue_head] = NULL;
         a->queue_head = (a->queue_head + 1) % MAX_QUEUE_MSGS;
         a->queue_count--;
     }
     a->status &= ~(EAS_OFFLINE | EAS_REATTACH);
+    flush_out(a);
 }
 
 static void attach_free_queue(AttachInfo *a) {
@@ -770,6 +814,8 @@ struct UMMRouter {
     volatile bool stopping;
 
     bool       checks_warn;    /* basic checks: false = enforce, true = warn */
+    int        max_queue;      /* messages that may wait for one client */
+    double     write_timeout;  /* seconds a client may read nothing; 0 = off */
 
     /* scratch buffers */
     uint8_t send_buf[UMM_MAX_BUFF_SIZE];
@@ -781,6 +827,8 @@ UMMRouter *umm_router_create(uint32_t router_id, const char *name) {
     r->router_id    = router_id ? router_id : 1;
     r->msg_id       = 1;
     r->next_attach_id = 1;
+    r->max_queue      = DEFAULT_MAX_QUEUE;
+    r->write_timeout  = DEFAULT_WRITE_TIMEOUT;
     snprintf(r->name, sizeof r->name, "%s", name ? name : "UMMRouter");
     sub_table_init(&r->subs);
     return r;
@@ -797,6 +845,7 @@ void umm_router_destroy(UMMRouter *r) {
             if (r->attaches[i].client)
                 r->attaches[i].client->destroy(r->attaches[i].client);
             attach_free_queue(&r->attaches[i]);
+            client_free_io(&r->attaches[i]);
         }
     }
     sub_table_free(&r->subs);
@@ -812,6 +861,11 @@ bool umm_router_add_listener(UMMRouter *r, UMMListener *l) {
 uint32_t umm_router_id(const UMMRouter *r)         { return r->router_id; }
 
 void umm_router_set_checks_warn(UMMRouter *r, bool warn) { r->checks_warn = warn; }
+
+void umm_router_set_limits(UMMRouter *r, int max_queue, double write_timeout) {
+    r->max_queue     = max_queue > 0 ? max_queue : 1;
+    r->write_timeout = write_timeout > 0 ? write_timeout : 0;
+}
 int      umm_router_client_count(const UMMRouter *r) {
     int n = 0;
     for (int i = 0; i < MAX_CLIENTS; i++)
@@ -836,6 +890,90 @@ static int alloc_attach(UMMRouter *r, UMMClient *client) {
     return -1;
 }
 
+/* ── non-blocking client I/O ──────────────────────────────────────────────
+ * Every client socket is non-blocking.  Input is assembled per client as
+ * bytes arrive; output goes to the client's own queue and is written as the
+ * socket accepts it.  So a client that stops reading, or stops part-way
+ * through sending, delays only itself.  As the Python router (§5.4):
+ * --max-queue bounds a client's queue (a MONITOR agent then loses its
+ * oldest message; anyone else is disconnected) and --write-timeout
+ * disconnects a client that reads nothing for that long. */
+
+static double mono_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + ts.tv_nsec / 1e9;
+}
+
+static void set_nonblock(int fd) {
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+}
+
+static void out_push(AttachInfo *a, const uint8_t *wire, size_t len) {
+    OutMsg *m = malloc(sizeof *m + len);
+    if (!m) return;
+    m->next = NULL;
+    m->len  = len;
+    memcpy(m->data, wire, len);
+    if (a->out_tail) a->out_tail->next = m; else a->out_head = m;
+    a->out_tail = m;
+    if (a->out_count++ == 0) a->out_progress = mono_now();
+}
+
+static void out_pop(AttachInfo *a) {
+    OutMsg *m = a->out_head;
+    if (!m) return;
+    a->out_head = m->next;
+    if (!a->out_head) a->out_tail = NULL;
+    a->out_count--;
+    a->out_off = 0;
+    free(m);
+}
+
+static void client_free_io(AttachInfo *a) {
+    while (a->out_head) out_pop(a);
+    free(a->in_body);
+    a->in_body = NULL;
+    a->in_cap = 0;
+    a->in_state = IN_HEADER;
+    a->in_have = 0;
+}
+
+/* Close at the end of this loop pass — never in the middle of delivering a
+ * message, so the subscription table is not changed while it is walked. */
+static void mark_close(AttachInfo *a, const char *reason) {
+    if (a->closing) return;
+    a->closing = true;
+    snprintf(a->close_reason, sizeof a->close_reason, "%s", reason);
+}
+
+/* Write as much of the queue as the socket will take. */
+static void flush_out(AttachInfo *a) {
+    if (!a->client || a->closing) return;
+    int fd = a->client->fd(a->client);
+    while (a->out_head) {
+        OutMsg *m = a->out_head;
+#ifdef MSG_NOSIGNAL
+        ssize_t n = send(fd, m->data + a->out_off, m->len - a->out_off, MSG_NOSIGNAL);
+#else
+        ssize_t n = send(fd, m->data + a->out_off, m->len - a->out_off, 0);
+#endif
+        if (n > 0) {
+            a->out_off += (size_t)n;
+            a->out_progress = mono_now();
+            if (a->out_off == m->len) out_pop(a);
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            return;
+        } else {
+            mark_close(a, "write failed");
+            return;
+        }
+    }
+}
+
 static void router_deliver(UMMRouter *r, int attach_idx,
                             const uint8_t *wire, size_t wlen)
 {
@@ -843,12 +981,36 @@ static void router_deliver(UMMRouter *r, int attach_idx,
     if (!a->active) return;
 
     bool online = (a->status & EAS_INUSE) && !(a->status & EAS_OFFLINE);
-    if (online && a->client) {
-        if (!a->client->send(a->client, wire, wlen)) {
-            a->status |= EAS_OFFLINE;
-            if (a->attach_flags & ATTACH_PERM_KEEP)
-                attach_enqueue(a, wire, wlen);
+    if (online && a->client && !a->closing) {
+        if ((int)a->out_count >= r->max_queue) {
+            if (a->attach_flags & ATTACH_MONITOR) {
+                /* Monitors would rather see recent traffic than be cut off.
+                 * Drop the oldest whole message (not one half written). */
+                if (a->out_off == 0) {
+                    out_pop(a);
+                } else if (a->out_head->next) {
+                    OutMsg *victim = a->out_head->next;
+                    a->out_head->next = victim->next;
+                    if (a->out_tail == victim) a->out_tail = a->out_head;
+                    a->out_count--;
+                    free(victim);
+                }
+                a->out_dropped++;
+                if (a->out_dropped == 1 || a->out_dropped % 1000 == 0)
+                    fprintf(stderr, "[UMMRouter] Client %u (%s) is not keeping up — "
+                                    "%u message(s) dropped so far (MONITOR, queue limit %d)\n",
+                            a->attach_id, a->process_name, a->out_dropped, r->max_queue);
+            } else {
+                char why[96];
+                snprintf(why, sizeof why, "outbound queue full (%d messages)", r->max_queue);
+                mark_close(a, why);
+                out_push(a, wire, wlen);      /* kept with the backlog if permanent */
+                return;
+            }
         }
+        bool was_empty = a->out_count == 0;
+        out_push(a, wire, wlen);
+        if (was_empty) flush_out(a);          /* usually written at once */
     } else if ((a->attach_flags & ATTACH_PERM_KEEP) && (a->status & EAS_OFFLINE)) {
         attach_enqueue(a, wire, wlen);
     }
@@ -1010,6 +1172,17 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
             old->status       = EAS_INUSE | EAS_RUNNING | EAS_REATTACH;
             old->attached     = true;
 
+            /* the connection's queue and input buffer move with it */
+            client_free_io(old);
+            old->out_head = a->out_head;  old->out_tail = a->out_tail;
+            old->out_count = a->out_count; old->out_off = a->out_off;
+            old->out_progress = a->out_progress;
+            old->in_body = a->in_body;    old->in_cap = a->in_cap;
+            old->in_state = IN_HEADER;    old->in_have = 0;
+            old->closing = false;
+            a->out_head = a->out_tail = NULL; a->out_count = 0; a->out_off = 0;
+            a->in_body = NULL; a->in_cap = 0;
+
             /* free the temp slot */
             a->active    = false;
             a->client    = NULL;
@@ -1077,6 +1250,20 @@ static void handle_register(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
         }
     }
 
+    /* An identical subscription from the same agent is ignored, as in the
+     * Python router — a re-attaching permanent agent re-sends its
+     * registrations, and its old ones are still held. */
+    for (RegEntry *q = r->subs.head[CHAN_BUCKET(hdr->channel)][MTYPE_BUCKET(sub_mtype)]
+                                   [SUB_BUCKET(sub_subtype)]; q; q = q->next) {
+        size_t ml = match_len < sizeof q->match_tlvs ? match_len : sizeof q->match_tlvs;
+        if (q->attach_idx == attach_idx && q->channel == hdr->channel &&
+            q->mtype == sub_mtype && q->subtype == sub_subtype &&
+            q->match_len == ml && (ml == 0 || memcmp(q->match_tlvs, match_bytes, ml) == 0)) {
+            if (hdr->flags & REQ_LAST_REQUEST) attach_flush_queue(a);
+            return;
+        }
+    }
+
     /* build and store the reg entry */
     RegEntry *e = calloc(1, sizeof *e);
     if (!e) return;
@@ -1122,6 +1309,7 @@ static void handle_detach(UMMRouter *r, int attach_idx) {
     sub_table_remove_all(&r->subs, attach_idx);
     if (a->client) { a->client->destroy(a->client); a->client = NULL; }
     attach_free_queue(a);
+    client_free_io(a);
     a->active = false;
     fprintf(stderr, "[UMMRouter] Detached: id=%u name='%s'\n",
             a->attach_id, a->process_name);
@@ -1406,11 +1594,13 @@ static void handle_capability_query(UMMRouter *r, const uint8_t *payload, size_t
         "\"notes\": \"C router. Basic message checks: %s (only Attach/Detach before "
         "Attach; router-only messages refused on the app bus; refusals answered with "
         "SysError). Largest payload %u bytes; a message larger than %u bytes is "
-        "discarded whole. No per-client queues: a stalled receiver delays the router. "
+        "discarded whole. A receiver may fall %d messages or %gs behind before it is "
+        "disconnected (MONITOR agents drop the oldest instead). "
         "Text and coordinate matching built in; no plugin port.\"}",
         name, UMM_VERSION_STR, name, r->router_id, subs,
         r->checks_warn ? "warn" : "enforce",
-        (unsigned)UMM_MAX_MSG_SIZE, (unsigned)UMM_MAX_BUFF_SIZE);
+        (unsigned)UMM_MAX_MSG_SIZE, (unsigned)UMM_MAX_BUFF_SIZE,
+        r->max_queue, r->write_timeout);
 
     size_t plen = 0;
     if (len > 0 && len < CAP &&
@@ -1586,73 +1776,6 @@ static void router_send_confirm(UMMRouter *r, int origin_idx,
 
 /* ── read one complete message from a client ──────────────────────────────── */
 
-/* Returns false if the connection must be closed (EOF, error, or a declared
- * length over UMM_MAX_MSG_SIZE).  Returns true with *skipped set if the
- * message was valid but too big for payload_buf: it has been read and
- * discarded whole, and must not be dispatched. */
-static bool read_message(UMMClient *client,
-                          UMMHeader *hdr_out,
-                          uint8_t *payload_buf, size_t payload_buf_size,
-                          size_t *pay_len_out, bool *skipped)
-{
-    *skipped = false;
-    *pay_len_out = 0;
-    uint8_t hdr_bytes[UMM_FIXED_HEADER_SIZE];
-    if (!client->recv(client, hdr_bytes, UMM_FIXED_HEADER_SIZE))
-        return false;
-    if (!umm_msg_decode_header(hdr_bytes, UMM_FIXED_HEADER_SIZE, hdr_out))
-        return false;
-    if (hdr_out->umm_ident != UMM_IDENT || hdr_out->msg_version != UMM_MSG_VERSION) {
-        /* Not a UMM peer (or out of step): nothing after this can be trusted
-         * to be framed correctly. */
-        fprintf(stderr, "[UMMRouter] bad version bytes 0x%02x 0x%02x — "
-                        "not a UMM message, closing connection\n",
-                hdr_out->umm_ident, hdr_out->msg_version);
-        return false;
-    }
-
-    /* read TLV header */
-    uint8_t tlv_hdr[TLV_HEADER_SIZE];
-    if (!client->recv(client, tlv_hdr, TLV_HEADER_SIZE))
-        return false;
-
-    uint32_t tlv_len;
-    memcpy(&tlv_len, tlv_hdr + 12, 4); tlv_len = ntohl(tlv_len);
-
-    /* Check the raw length first: padding a length near 4 GB wraps to 0. */
-    if (tlv_len > UMM_MAX_MSG_SIZE) {
-        fprintf(stderr, "[UMMRouter] message declares %u bytes (limit %u) "
-                        "— closing connection\n",
-                tlv_len, (unsigned)UMM_MAX_MSG_SIZE);
-        return false;
-    }
-    uint32_t padded = tlv_padded_len(tlv_len);
-
-    if (padded > payload_buf_size) {
-        /* valid but bigger than our buffer: read and discard it whole */
-        uint8_t discard[4096];
-        size_t rem = padded;
-        while (rem > 0) {
-            size_t chunk = rem < sizeof discard ? rem : sizeof discard;
-            if (!client->recv(client, discard, chunk))
-                return false;
-            rem -= chunk;
-        }
-        fprintf(stderr, "[UMMRouter] dropped %u-byte message mtype=%d "
-                        "subtype=%d (buffer is %zu bytes)\n",
-                tlv_len, hdr_out->mtype, hdr_out->subtype, payload_buf_size);
-        *skipped = true;
-        return true;
-    }
-
-    if (padded > 0) {
-        if (!client->recv(client, payload_buf, padded))
-            return false;
-    }
-    *pay_len_out = tlv_len;
-    return true;
-}
-
 /* ── basic checks ─────────────────────────────────────────────────────────
  * Not authentication — any agent may attach and leave freely.  These refuse
  * messages only a confused tool or a spoofing client would send.  Kept in
@@ -1794,95 +1917,216 @@ void umm_router_accept_client(UMMRouter *r, UMMClient *client) {
         client->destroy(client);
         return;
     }
+    int fd = client->fd(client);
+    if (fd >= 0) set_nonblock(fd);
     fprintf(stderr, "[UMMRouter] Client connected from %s → attach_id=%u\n",
             client->peer_addr ? client->peer_addr(client) : "?",
             r->attaches[idx].attach_id);
     send_init(r, idx);
 }
 
+/* Close a client: on EOF, a write error, a full queue, a write timeout, or a
+ * framing error.  A permanent agent keeps its slot, its subscriptions and
+ * its unsent messages (moved to its offline queue) for when it returns. */
+static void close_client(UMMRouter *r, int idx) {
+    AttachInfo *a = &r->attaches[idx];
+    if (!a->active) return;
+    a->closing = false;
+    if (strcmp(a->close_reason, "disconnected") == 0)
+        fprintf(stderr, "[UMMRouter] Client %u disconnected\n", a->attach_id);
+    else
+        fprintf(stderr, "[UMMRouter] Disconnecting client %u (%s): %s\n", a->attach_id,
+                a->process_name[0] ? a->process_name : "anon", a->close_reason);
+    a->close_reason[0] = '\0';
+
+    bool permanent = (a->attach_flags & ATTACH_PERM_KEEP) && !(a->status & EAS_DETACHED);
+    if (a->client) { a->client->destroy(a->client); a->client = NULL; }
+    if (permanent) {
+        /* Unsent messages — including one half written — go to the offline
+         * queue whole, so they are delivered in full on re-attach. */
+        for (OutMsg *m = a->out_head; m; m = m->next) attach_enqueue(a, m->data, m->len);
+        client_free_io(a);
+        a->status |= EAS_OFFLINE;
+        a->status &= ~EAS_INUSE;
+        if (!(a->status & EAS_DETACHED))
+            publish_lifecycle(r, ST_AGENT_DETACHED, idx);
+    } else {
+        if (!(a->status & EAS_DETACHED))
+            publish_lifecycle(r, ST_AGENT_DETACHED, idx);
+        sub_table_remove_all(&r->subs, idx);
+        attach_free_queue(a);
+        client_free_io(a);
+        a->active = false;
+    }
+}
+
+static void process_closes(UMMRouter *r) {
+    /* Closing one client publishes a lifecycle event, which can overflow
+     * another; repeat until nothing is left to close. */
+    bool again = true;
+    while (again) {
+        again = false;
+        for (int i = 0; i < MAX_CLIENTS; i++)
+            if (r->attaches[i].active && r->attaches[i].closing) {
+                close_client(r, i);
+                again = true;
+            }
+    }
+}
+
+/* Read what has arrived for one client and dispatch every complete message.
+ * Reads never go past the end of the current message, so the connection can
+ * move to another slot (permanent re-attach) between messages. */
+static void read_client(UMMRouter *r, int idx) {
+    AttachInfo *a = &r->attaches[idx];
+    UMMClient *c = a->client;
+    if (!c) return;
+    int fd = c->fd(c);
+    size_t budget = READ_BUDGET;
+    uint8_t discard[4096];
+
+    while (budget > 0 && a->active && a->client == c && !a->closing) {
+        uint8_t *dst;
+        size_t want;
+        switch (a->in_state) {
+        case IN_HEADER:
+            dst = a->in_hdr + a->in_have; want = FRAME_HDR - a->in_have; break;
+        case IN_BODY:
+            dst = a->in_body + a->in_have; want = a->in_padded - a->in_have; break;
+        default:
+            dst = discard;
+            want = a->in_padded - a->in_have;
+            if (want > sizeof discard) want = sizeof discard;
+            break;
+        }
+        ssize_t n = read(fd, dst, want);
+        if (n == 0) { mark_close(a, "disconnected"); return; }
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) return;
+            mark_close(a, "disconnected");
+            return;
+        }
+        budget = (size_t)n >= budget ? 0 : budget - (size_t)n;
+        a->in_have += (size_t)n;
+
+        if (a->in_state == IN_HEADER) {
+            if (a->in_have < FRAME_HDR) continue;
+            if (!umm_msg_decode_header(a->in_hdr, UMM_FIXED_HEADER_SIZE, &a->in_msg)) {
+                mark_close(a, "unreadable message header");
+                return;
+            }
+            if (a->in_msg.umm_ident != UMM_IDENT || a->in_msg.msg_version != UMM_MSG_VERSION) {
+                /* Not a UMM peer (or out of step): nothing after this can be
+                 * trusted to be framed correctly. */
+                mark_close(a, "bad version bytes — not a UMM message");
+                return;
+            }
+            uint32_t len;
+            memcpy(&len, a->in_hdr + UMM_FIXED_HEADER_SIZE + 12, 4);
+            len = ntohl(len);
+            /* Check the raw length first: padding a length near 4 GB wraps to 0. */
+            if (len > UMM_MAX_MSG_SIZE) {
+                char why[96];
+                snprintf(why, sizeof why, "message declares %u bytes (limit %u)",
+                         len, (unsigned)UMM_MAX_MSG_SIZE);
+                mark_close(a, why);
+                return;
+            }
+            a->in_len = len;
+            a->in_padded = tlv_padded_len(len);
+            a->in_have = 0;
+            if (a->in_padded > UMM_MAX_BUFF_SIZE) {
+                /* valid but bigger than our buffer: read and discard it whole */
+                fprintf(stderr, "[UMMRouter] dropped %u-byte message mtype=%d "
+                                "subtype=%d (buffer is %d bytes)\n",
+                        len, a->in_msg.mtype, a->in_msg.subtype, UMM_MAX_BUFF_SIZE);
+                a->in_state = IN_DISCARD;
+                continue;
+            }
+            if (a->in_padded > a->in_cap) {
+                uint8_t *nb = realloc(a->in_body, a->in_padded);
+                if (!nb) { mark_close(a, "out of memory"); return; }
+                a->in_body = nb;
+                a->in_cap = a->in_padded;
+            }
+            a->in_state = IN_BODY;
+            if (a->in_padded > 0) continue;
+        } else if (a->in_have < a->in_padded) {
+            continue;
+        }
+
+        /* A whole message has arrived (or been discarded). */
+        bool deliver = a->in_state == IN_BODY;
+        a->in_state = IN_HEADER;
+        a->in_have = 0;
+        if (deliver)
+            dispatch(r, idx, &a->in_msg, a->in_body, a->in_len);
+    }
+}
+
 void umm_router_step(UMMRouter *r, int timeout_ms) {
     struct pollfd fds[MAX_POLL_FDS];
-    int          idx_map[MAX_POLL_FDS]; /* fds[i] → attach index (-1 = listener) */
+    int          idx_map[MAX_POLL_FDS]; /* fds[i] → attach index (negative = listener) */
     int          nfds = 0;
 
-    /* add listener fds */
+    /* Clients that have read nothing for too long are hung: let them go. */
+    if (r->write_timeout > 0) {
+        double now = mono_now();
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            AttachInfo *a = &r->attaches[i];
+            if (a->active && a->client && a->out_count &&
+                now - a->out_progress > r->write_timeout) {
+                char why[96];
+                snprintf(why, sizeof why, "no data read for %gs (write timeout)", r->write_timeout);
+                mark_close(a, why);
+            }
+        }
+    }
+    process_closes(r);
+
     for (int i = 0; i < r->listener_count; i++) {
         int fd = r->listeners[i]->accept_fd(r->listeners[i]);
         if (fd < 0) continue;
         fds[nfds].fd      = fd;
         fds[nfds].events  = POLLIN;
-        idx_map[nfds]     = -(i + 1);   /* negative → listener index */
+        idx_map[nfds]     = -(i + 1);
         nfds++;
     }
-
-    /* add client fds */
     for (int i = 0; i < MAX_CLIENTS; i++) {
         AttachInfo *a = &r->attaches[i];
         if (!a->active || !a->client) continue;
-        if (a->status & EAS_OFFLINE)   continue;  /* don't poll offline */
+        if (a->status & EAS_OFFLINE) continue;
         int fd = a->client->fd(a->client);
         if (fd < 0) continue;
         fds[nfds].fd      = fd;
-        fds[nfds].events  = POLLIN;
+        fds[nfds].events  = POLLIN | (a->out_count ? POLLOUT : 0);
         idx_map[nfds]     = i;
         nfds++;
     }
-
     if (nfds == 0) return;
 
     int ret = poll(fds, nfds, timeout_ms);
     if (ret <= 0) return;
 
-    static uint8_t payload_buf[UMM_MAX_BUFF_SIZE];
-
     for (int i = 0; i < nfds; i++) {
-        if (!(fds[i].revents & POLLIN)) continue;
-
+        short ev = fds[i].revents;
+        if (!ev) continue;
         int map = idx_map[i];
-
         if (map < 0) {
-            /* listener — accept new connection */
-            int li = -(map + 1);
-            UMMClient *c = r->listeners[li]->accept(r->listeners[li], r);
-            if (c) umm_router_accept_client(r, c);
-            continue;
-        }
-
-        /* existing client — read one message */
-        AttachInfo *a = &r->attaches[map];
-        if (!a->active || !a->client) continue;
-
-        UMMHeader hdr;
-        size_t    pay_len = 0;
-        bool      skipped = false;
-
-        bool ok = read_message(a->client, &hdr, payload_buf, sizeof payload_buf,
-                               &pay_len, &skipped);
-        if (!ok) {
-            /* connection lost */
-            fprintf(stderr, "[UMMRouter] Client %u disconnected\n", a->attach_id);
-            if (!(a->status & EAS_DETACHED))
-                publish_lifecycle(r, ST_AGENT_DETACHED, map);
-            sub_table_remove_all(&r->subs, map);
-
-            if ((a->attach_flags & ATTACH_PERM_KEEP) && !(a->status & EAS_DETACHED)) {
-                /* keep the slot alive for re-attach */
-                a->client->destroy(a->client);
-                a->client = NULL;
-                a->status |= EAS_OFFLINE;
-                a->status &= ~EAS_INUSE;
-            } else {
-                a->client->destroy(a->client);
-                a->client = NULL;
-                attach_free_queue(a);
-                a->active = false;
+            if (ev & POLLIN) {
+                int li = -(map + 1);
+                UMMClient *c = r->listeners[li]->accept(r->listeners[li], r);
+                if (c) umm_router_accept_client(r, c);
             }
             continue;
         }
-
-        if (skipped) continue;
-        dispatch(r, map, &hdr, payload_buf, pay_len);
+        AttachInfo *a = &r->attaches[map];
+        if (!a->active || !a->client || a->client->fd(a->client) != fds[i].fd) continue;
+        if (ev & POLLOUT) flush_out(a);
+        if (ev & (POLLIN | POLLHUP | POLLERR)) read_client(r, map);
     }
+    process_closes(r);
 }
 
 void umm_router_run(UMMRouter *r) {

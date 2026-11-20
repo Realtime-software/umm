@@ -194,6 +194,15 @@ int umm_router_client_count(const UMMRouter *r);
  */
 void umm_router_set_checks_warn(UMMRouter *r, bool warn);
 
+/**
+ * Outbound flow control (Volume 2, §5.4).  Each client has its own queue.
+ * max_queue: messages that may wait for one client (default 10000) — on
+ * overflow a MONITOR agent loses its oldest message, anyone else is
+ * disconnected.  write_timeout: seconds a client may read nothing before it
+ * is disconnected (default 30; 0 = never).
+ */
+void umm_router_set_limits(UMMRouter *r, int max_queue, double write_timeout);
+
 /* ── advanced: programmatic attach for embedded modules ──────────────────── */
 
 /**

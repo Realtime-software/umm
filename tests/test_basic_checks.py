@@ -189,30 +189,7 @@ from test_size_limits import C_ROUTER                              # noqa: E402
 from test_slow_subscriber import _free_port                        # noqa: E402
 
 
-class _CRouterProc:
-    """Stands in for _RouterThread, running umm-c's router binary."""
-
-    def __init__(self, checks: str = 'enforce', port: int = 0,
-                 router_id: str = '') -> None:
-        self.port = port or _free_port()
-        extra = ['--id', router_id] if router_id else []
-        self.proc = subprocess.Popen(
-            [C_ROUTER, '--port', str(self.port), '--host', '127.0.0.1',
-             '--checks', checks] + extra,
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-
-    def start(self) -> None:
-        def listening():
-            try:
-                with socket.create_connection(('127.0.0.1', self.port), 0.2):
-                    return True
-            except OSError:
-                return False
-        assert _wait_until(listening, 5.0), "C router did not start"
-
-    def stop(self) -> None:
-        self.proc.kill()
-        self.proc.wait()
+from router_procs import CRouterProc as _CRouterProc                # noqa: E402
 
 
 @unittest.skipUnless(os.path.isfile(C_ROUTER), "C router not built (make -C umm-c)")

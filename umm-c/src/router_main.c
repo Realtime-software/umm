@@ -63,6 +63,9 @@ static void print_usage(const char *prog) {
         "  --name NAME       Router name (default: UMMRouter)\n"
         "  --unix PATH       Also listen on a UNIX domain socket\n"
         "  --checks MODE     Basic message checks: enforce (default) or warn\n"
+        "  --max-queue N     Messages that may wait for one client (default 10000)\n"
+        "  --write-timeout S Disconnect a client that reads nothing for S seconds\n"
+        "                    (default 30; 0 = never)\n"
         "  --debug           Enable verbose logging\n"
         "  --version         Print version and exit\n"
         "\n"
@@ -79,6 +82,8 @@ int main(int argc, char *argv[]) {
     const char *name      = "UMMRouter";
     const char *unix_path = NULL;
     bool        checks_warn = false;
+    int         max_queue   = 10000;
+    double      write_timeout = 30.0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
@@ -105,6 +110,10 @@ int main(int argc, char *argv[]) {
                 fprintf(stderr, "--checks must be 'enforce' or 'warn'\n");
                 return 1;
             }
+        } else if (strcmp(argv[i], "--max-queue") == 0 && i + 1 < argc) {
+            max_queue = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--write-timeout") == 0 && i + 1 < argc) {
+            write_timeout = atof(argv[++i]);
         } else if (strcmp(argv[i], "--debug") == 0) {
             /* future: set debug flag */
         } else if (strcmp(argv[i], "--version") == 0) {
@@ -137,6 +146,7 @@ int main(int argc, char *argv[]) {
     }
 
     umm_router_set_checks_warn(g_router, checks_warn);
+    umm_router_set_limits(g_router, max_queue, write_timeout);
 
     /* TCP listener (always) */
     UMMListener *tcp_l = umm_listener_tcp(host, port);
