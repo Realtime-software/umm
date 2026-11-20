@@ -322,6 +322,8 @@ The C router implements the same dispatch and the same content-matching rules as
 
 The two routers also behave the same at the edges. Both apply the basic message checks of Volume 2, §5.6 — the C router takes the same `--checks enforce|warn` option — and both answer `ListSubs`, with the same JSON and the same per-agent filter, so the bridge works with either. RouterId matching, including the `0.0` wildcard, is the same. The C router uses 32 KiB buffers: a message larger than that but within the 1 MiB wire limit is discarded whole and logged, and anything declaring more than 1 MiB closes the connection (Volume 2, §5.5). One difference remains: the C router does not yet have per-client outbound queues (Volume 2, §5.4), so a stalled receiver holds up its dispatch loop.
 
+Both routers answer a capability query for mtype 1 with the same descriptor format; the C router lists the messages it implements, with wording taken from the Python router by `umm-c/gen_capability.py`. Run that script after changing either router's message set — the tests check the two stay identical.
+
 The tests in `tests/` run against both routers; build the C router first (`make -C umm-c`) or its tests are skipped.
 
 # 9 Writing a Match Plugin

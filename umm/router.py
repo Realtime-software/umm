@@ -430,6 +430,110 @@ class _PendingPluginReq:
     dry_run_q_subtype:     int  = 0
 
 
+def router_subtypes() -> List[dict]:
+    """
+    The router's own messages (mtype 1), as advertised in its capability reply.
+
+    Built with the same SubtypeSpec/TLVSpec classes agents use.  Every request
+    listed here is one the router handles, and every reply one it sends —
+    tests/test_router_capability.py checks this.  The C router advertises the
+    subset it implements with identical wording (umm-c/src/umm_router.c,
+    ROUTER_SUBTYPES); keep the two in step.
+    """
+    from dataclasses import asdict
+    from .capability import SubtypeSpec as S, TLVSpec as T
+
+    INT, CHAR, ATTID, LOGID, MSGREF, JSON, SUBSPEC = 2, 8, 12, 15, 16, 18, 19
+    lifecycle = [T(ATTID, 'attach_id', "The agent's attach id."),
+                 T(INT, 'agent_mtype', "The agent's primary mtype (0 if unknown)."),
+                 T(CHAR, 'process_name', "The agent's process name.", required=False)]
+    specs = [
+        S(0, 'Init', 'Sent once when a connection opens, before Attach.', 'out',
+          output_tlvs=[T(ATTID, 'attach_id', 'The attach id assigned to this connection.')]),
+        S(1, 'Attach', 'Join the bus. Must be the first message on a connection; header flags '
+                       'carry the attach flags. A repeat on the same connection is ignored.', 'in',
+          input_tlvs=[T(LOGID, 'login', 'Process name, login and password, null-separated.'),
+                      T(INT, 'agent_mtype', "The agent's primary mtype.", required=False)],
+          response_subtype=2),
+        S(2, 'AttachConfirm', 'Attach accepted.', 'out',
+          output_tlvs=[T(ATTID, 'attach_id', 'The attach id assigned.'),
+                       T(INT, 'confirm_flag', 'Attach-confirm flag (also in the header flags).')],
+          responds_to=1),
+        S(3, 'Detach', 'Leave the bus; the router releases the subscriptions.', 'in'),
+        S(4, 'Register', 'Add a subscription. The header channel is the subscription channel '
+                         '(0 = all) and the header reg_id names it. Recognised on any channel.', 'in',
+          input_tlvs=[T(SUBSPEC, 'subscription', 'mtype, subtype and optional match criteria.')]),
+        S(5, 'Unregister', 'Remove the subscription named by the header reg_id. '
+                           'Recognised on any channel.', 'in'),
+        S(7, 'AgentAttached', 'Published on the app bus when an agent joins.', 'out',
+          output_tlvs=lifecycle),
+        S(8, 'AgentDetached', 'Published on the app bus when an agent leaves.', 'out',
+          output_tlvs=lifecycle),
+        S(9, 'AgentReattached', 'Published on the app bus when a permanent agent reconnects.', 'out',
+          output_tlvs=lifecycle),
+        S(12, 'SetLogLevel', "Set the router's log level and the threshold for its debug output "
+                             "on the DEBUG channel.", 'in',
+          input_tlvs=[T(INT, 'level', 'DebugLevel: 0 debug, 1 info, 2 warn, 3 error.')]),
+        S(51, 'CapabilityQuery', 'Ask for capability descriptors: Int(mtype) for one agent type, '
+                                 'no payload for every agent.', 'in',
+          input_tlvs=[T(INT, 'mtype', 'Target mtype (omit to ask every agent).', required=False)],
+          response_subtype=52),
+        S(52, 'CapabilityResponse', 'A capability descriptor, on the META channel.', 'out',
+          output_tlvs=[T(INT, 'mtype', 'The responding agent type.'),
+                       T(CHAR, 'capability', 'JSON capability descriptor.')],
+          responds_to=51),
+        S(53, 'VersionRequest', "Ask for the router's version.", 'in', response_subtype=54),
+        S(54, 'VersionResponse', "The router's version.", 'out',
+          output_tlvs=[T(INT, 'mtype', 'Always 1 (the router).'),
+                       T(MSGREF, 'request', 'Correlates the reply with the request.'),
+                       T(CHAR, 'version', 'JSON version document.')],
+          responds_to=53),
+        S(55, 'StatusRequest', "Ask for the router's subscription table.", 'in',
+          response_subtype=56),
+        S(56, 'StatusResponse', 'The subscription table.', 'out',
+          output_tlvs=[T(CHAR, 'status', 'JSON subscription table.')], responds_to=55),
+        S(57, 'MatchQuery', 'Ask who would receive a hypothetical message; nothing is delivered.',
+          'in', input_tlvs=[T(SUBSPEC, 'message', 'mtype, subtype and payload to test.')],
+          response_subtype=58),
+        S(58, 'MatchResult', 'The subscriptions the hypothetical message would match.', 'out',
+          output_tlvs=[T(CHAR, 'matches', 'JSON list of matching subscriptions.')],
+          responds_to=57),
+        S(59, 'SystemShutdown', 'Shut the system down. Trusted agents only; others receive '
+                                'SysDenied.', 'in',
+          input_tlvs=[T(INT, 'delay', 'Seconds before shutdown.'),
+                      T(CHAR, 'message', 'Reason, broadcast to agents.', required=False)]),
+        S(100, 'SysError', 'An error sent to one client — including why one of its messages '
+                           'was refused by the basic checks.', 'out',
+          output_tlvs=[T(CHAR, 'text', 'The error.')]),
+        S(103, 'SysDenied', 'A request refused, e.g. SystemShutdown from an untrusted agent.', 'out',
+          output_tlvs=[T(CHAR, 'text', 'Why.')]),
+        S(110, 'ListAgents', 'Ask for the attached agents.', 'in', response_subtype=111),
+        S(111, 'ListAgentsResponse', 'The attached agents.', 'out',
+          output_tlvs=[T(CHAR, 'agents', 'JSON list of attached agents.')], responds_to=110),
+        S(112, 'ListTypes', 'Ask for the registered TLV types.', 'in', response_subtype=113),
+        S(113, 'ListTypesResponse', 'The registered TLV types and their operators.', 'out',
+          output_tlvs=[T(CHAR, 'types', 'JSON type list.')], responds_to=112),
+        S(114, 'ListSubs', 'Ask for the subscription table, or one agent\'s subscriptions.', 'in',
+          input_tlvs=[T(INT, 'attach_id', 'Only this agent\'s subscriptions; echoed in the reply.',
+                        required=False)],
+          response_subtype=115),
+        S(115, 'ListSubsResponse', 'Subscriptions: reg_id, attach_id, agent_name, agent_mtype, '
+                                   'channel, mtype, subtype, match_hex.', 'out',
+          output_tlvs=[T(JSON, 'subscriptions', 'JSON subscription table.')], responds_to=114),
+    ]
+    return [asdict(s) for s in specs]
+
+
+def router_notes(max_queue: int, write_timeout: float, max_msg_size: int,
+                 checks: str) -> str:
+    """Router behaviour a client may want to know, for the capability notes."""
+    return (f"Basic message checks: {checks} (only Attach/Detach before Attach; "
+            f"router-only messages refused on the app bus; refusals answered with SysError). "
+            f"Largest payload {max_msg_size} bytes. A receiver may fall {max_queue} messages "
+            f"or {write_timeout:g}s behind before it is disconnected (MONITOR agents drop the "
+            f"oldest instead). Router debug output, when enabled, is (UMM, 1) on the DEBUG channel.")
+
+
 class _ClientConn:
     """
     Outbound side of one client TCP connection.
@@ -936,50 +1040,10 @@ class UMMRouter:
                 "responds to system queries."
             ),
             "attach_id":   f"{self.router_id}.0",
-            "subtypes": [
-                {"subtype":  1, "name": "Attach",           "direction": "in",
-                 "description": "Agent connect and authenticate."},
-                {"subtype":  2, "name": "AttachConfirm",    "direction": "out",
-                 "description": "Router confirms attach, assigns attach_id."},
-                {"subtype":  3, "name": "Detach",           "direction": "in",
-                 "description": "Agent graceful disconnect."},
-                {"subtype":  4, "name": "Register",         "direction": "in",
-                 "description": "Register a subscription with optional content match."},
-                {"subtype":  5, "name": "Unregister",       "direction": "in",
-                 "description": "Remove a subscription by reg_id."},
-                {"subtype":  6, "name": "Shutdown",         "direction": "in",
-                 "description": "Request router shutdown."},
-                {"subtype":  7, "name": "AgentAttached",    "direction": "out",
-                 "description": "Published when an agent joins the bus."},
-                {"subtype":  8, "name": "AgentDetached",    "direction": "out",
-                 "description": "Published when an agent leaves the bus."},
-                {"subtype":  9, "name": "AgentReattached",  "direction": "out",
-                 "description": "Published when a permanent agent reconnects."},
-                {"subtype": 51, "name": "CapabilityQuery",  "direction": "in",
-                 "description": "Query agent capabilities. Int(mtype) for targeted, no payload for broadcast."},
-                {"subtype": 52, "name": "CapabilityResponse","direction": "out",
-                 "description": "Capability descriptor response. Int(mtype) Char(json)."},
-                {"subtype": 53, "name": "VersionRequest",   "direction": "in",
-                 "description": "Request router version. Response on (UMM, VersionResponse=13)."},
-                {"subtype": 54, "name": "VersionResponse",   "direction": "out",
-                 "description": "Router version: Int(mtype=1) Char(json with version info)."},
-                {"subtype": 55, "name": "StatusRequest",    "direction": "in",
-                 "description": "Request full subscription table."},
-                {"subtype": 56, "name": "StatusResponse",   "direction": "out",
-                 "description": "Full subscription table as JSON."},
-                {"subtype": 59, "name": "SystemShutdown",  "direction": "in",
-                 "description": "Trusted agents only. Int(delay_secs) [Char(reason)]. Broadcasts shutdown then exits."},
-                {"subtype": 100,"name": "SysError",         "direction": "out",
-                 "description": "Router error message directed to one client."},
-                {"subtype": 101,"name": "SysInfo",          "direction": "out",
-                 "description": "Router informational message to one client."},
-                {"subtype": 110,"name": "ListAgents",       "direction": "in",
-                 "description": "Request list of all attached agents."},
-                {"subtype": 111,"name": "ListAgentsResponse","direction": "out",
-                 "description": "List of attached agents as JSON."},
-            ],
-            "author": "Realtime Software Pty Ltd",
-            "notes":  "",
+            "subtypes":    router_subtypes(),
+            "author":      "Realtime Software Pty Ltd",
+            "notes":       router_notes(self.max_queue, self.write_timeout,
+                                        self.max_msg_size, self.checks),
         }
 
         json_bytes = _json.dumps(cap).encode('utf-8') + b'\x00'
@@ -1031,7 +1095,7 @@ class UMMRouter:
                                      channel=int(Channel.APP))
         await self._process_msg(resp, 0)
 
-
+    async def _svc_status(self, from_attach: int, reg_id: int = 0) -> None:
         """
         Respond to a STATUS_REQUEST with the full subscription table as JSON.
 

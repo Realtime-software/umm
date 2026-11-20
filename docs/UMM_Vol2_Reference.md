@@ -360,6 +360,8 @@ Any agent can be asked to describe or manage itself through a small set of reser
 
 *Table 7.3 — Reserved agent-control subtypes.*
 
+The router describes itself the same way. A `CapabilityQuery` (UMM, 51) with `Int(1)` — or with no payload, which asks every agent — is answered by the router with its own descriptor on the META channel: every router message it handles or sends, with request/reply pairs marked, and notes on its message checks and limits. The C router lists the subset it implements, in the same words. The descriptor is the authoritative, machine-readable form of Appendix F.2; `tests/test_router_capability.py` checks that each router does what it advertises.
+
 ## 7.4 Confirmations and Errors
 
 A sender may request confirmation of delivery via a message flag. Responses arrive on the CONFIRM channel, each carrying the source mtype and a `MsgRef` correlating the response to the original message:
@@ -1067,11 +1069,12 @@ Shutdown and the router's own messages to a client:
 
 | **Subtype** | **Name** | **Dir** | **Payload** |
 |---|---|---|---|
-| 6 | Shutdown | C→R | initiate router/agent shutdown |
+| 6 | Shutdown | C→R | logged by the router but not acted on — use SystemShutdown (59) |
 | 59 | SystemShutdown | C→R | Int (2) delay seconds · Char (8) message (optional) |
 | 100 | SysError | R→C | Char (8) error message to one client |
-| 101 | SysInfo | R→C | Char (8) information message to one client |
-| 102 | SysWarn | R→* | Char (8) broadcast warning |
+| 101 | SysInfo | R→C | Char (8) information message to one client (reserved; not currently sent) |
+| 102 | SysWarn | R→* | Char (8) broadcast warning (reserved; not currently sent) |
+| 12 | SetLogLevel | C→R | Int (2) level 0–3: the router's log level and the threshold for its debug output, (UMM, 1) on the DEBUG channel (Python router) |
 | 103 | SysDenied | R→C | Char (8) request denied (e.g. not a trusted agent) |
 
 ## F.3 Supplied-Service Messages
