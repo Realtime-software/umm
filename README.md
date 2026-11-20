@@ -249,6 +249,16 @@ runumm start tank                    # starts the tank group
 # open http://localhost:8765/tank_gui.html
 ```
 
+Agents can be written in any language. To see one that isn't Python, swap
+the tank's pump for the same agent written in plain Ruby (needs Ruby 2.6+):
+
+```bash
+runumm stop PumpAgent
+runumm start pump-ruby               # examples/tankLevel/pump.rb
+```
+
+Volume 3, Chapter 11 explains how to write an agent in another language.
+
 The Startup Guide §4 covers all the demos (including chess and the
 COBOL currency service); Volume 3's appendices explain how each one works.
 
