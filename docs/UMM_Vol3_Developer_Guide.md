@@ -73,6 +73,23 @@ By default `send()` publishes on the application channel; pass `channel=` to use
 
 **Shutting down cleanly.** Call `disconnect()` to detach from the router so it can release your subscriptions and tell other agents you have left (Volume 2, §1.2). `run()` handles keyboard interruption gracefully and disconnects for you; an agent that manages its own loop should disconnect in a `finally` block.
 
+## 1.6 Standard Command-Line Options
+
+`umm/cli.py` gives an agent the standard options — `--router HOST[:PORT]` (default `UMM_ROUTER`, else localhost), `--port`, `--name`, `--type` (the agent's own mtype, which `runumm` passes for `type =` in `umm.conf`), `--debug` and `--version` — long-only and not abbreviable:
+
+```python
+from umm.agent import UMMAgent
+from umm.cli import standard_parser, parse_standard
+
+p = standard_parser('My sensor', default_type=1234, default_name='MySensor')
+p.add_argument('--interval', type=float, default=1.0)
+args = parse_standard(p)          # adds args.host, fills in args.port
+agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
+                 agent_mtype=args.type)
+```
+
+Use `args.type` wherever the agent would use its fixed mtype, so it can be moved like any other service. `umm/tools/ms.py` is a complete small example.
+
 # 2 Capabilities: Self-Describing Agents
 
 An agent can publish a **capability** — a structured description of the messages it sends and receives. Other agents and tools can then query it at runtime (Volume 2, §7.3) and discover how to talk to it without external documentation.

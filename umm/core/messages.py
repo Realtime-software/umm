@@ -205,7 +205,9 @@ class MType(IntEnum):
     GUI         = 13   # GUI console server
     FEED        = 14   # Feed agent — lifecycle events (source added/removed/error)
     FEED_ITEM   = 15   # Feed agent — one message per new RSS/Atom item
-    # 16–19 reserved for future system use
+    MS          = 16   # umm_ms  — standard input (or a pipe) as messages
+    CMD         = 17   # umm_cmd — runs command lines, reports start/exit/errors
+    # 18–19 reserved for future system use
     UTILITY     = 20   # Miscellaneous utility / information messages
 
     # Manufacturing block

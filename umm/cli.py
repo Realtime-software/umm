@@ -1,0 +1,91 @@
+"""
+umm.cli
+=======
+Standard command-line options for UMM agents.
+
+Every agent built with this helper accepts the same long options:
+
+    --router HOST[:PORT]   router to connect to (default: UMM_ROUTER, else localhost)
+    --port N               router port (default: UMM_ROUTER, umm.conf, else 5300)
+    --name NAME            process name on the bus
+    --type N               the agent's own mtype (default: the agent's built-in one)
+    --debug                verbose logging
+    --version              print the UMM version and exit
+
+Options are long-only (``-h`` for help is the one short form) and may not be
+abbreviated, so ``--ty 5`` is an error rather than silently meaning
+``--type 5``.  ``--type`` is what ``runumm`` passes for an agent's ``type =``
+key in umm.conf.
+
+    from umm.cli import standard_parser, parse_standard
+
+    p = standard_parser('My agent', default_type=1234, default_name='MyAgent')
+    p.add_argument('--my-option', ...)
+    args = parse_standard(p)
+    agent = UMMAgent(host=args.host, port=args.port, process_name=args.name)
+"""
+
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+from typing import List, Optional
+
+from .core.messages import DEFAULT_PORT, UMM_VERSION_STR
+
+
+def _env_router_host() -> str:
+    env = os.environ.get('UMM_ROUTER', '').strip()
+    if not env:
+        return 'localhost'
+    host = env.rpartition(':')[0] if ':' in env else env
+    return host.strip() or 'localhost'
+
+
+def standard_parser(description: str, default_type: int,
+                    default_name: str, **kwargs) -> argparse.ArgumentParser:
+    """An ArgumentParser with the standard UMM agent options."""
+    kwargs.setdefault('allow_abbrev', False)
+    p = argparse.ArgumentParser(description=description, **kwargs)
+    g = p.add_argument_group('standard UMM options')
+    g.add_argument('--router', default=_env_router_host(), metavar='HOST[:PORT]',
+                   help='Router to connect to (default: UMM_ROUTER, else localhost)')
+    g.add_argument('--port', type=int, default=None,
+                   help=f'Router port (default: from UMM_ROUTER or umm.conf, else {DEFAULT_PORT})')
+    g.add_argument('--name', default=default_name,
+                   help=f'Process name on the bus (default: {default_name})')
+    g.add_argument('--type', type=int, default=default_type, metavar='MTYPE',
+                   help=f"This agent's mtype (default: {default_type})")
+    g.add_argument('--debug', action='store_true', help='Verbose logging')
+    g.add_argument('--version', action='store_true', help='Show version and exit')
+    return p
+
+
+def parse_standard(parser: argparse.ArgumentParser,
+                   argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Parse, handle --version and --debug, and resolve the router address.
+
+    Adds ``args.host`` and fills in ``args.port``.
+    """
+    args = parser.parse_args(argv)
+    if args.version:
+        print(UMM_VERSION_STR)
+        sys.exit(0)
+
+    host, port = args.router, args.port
+    if ':' in host and not host.startswith('['):
+        h, _, p = host.rpartition(':')
+        if p.isdigit():
+            host = h
+            if port is None:
+                port = int(p)
+    args.host = host
+    args.port = port if port is not None else DEFAULT_PORT
+
+    logging.basicConfig(
+        level=logging.DEBUG if args.debug else logging.WARNING,
+        format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
+    )
+    return args

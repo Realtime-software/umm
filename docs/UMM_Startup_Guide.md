@@ -165,6 +165,7 @@ Agents are organised into **groups** in `umm.conf`. `./runumm start <group>` sta
 | `dev` | Development tools: `parser`, `parser-verbose`, `send`, `send-trusted`. |
 | `feed` | The RSS/Atom feed agent. |
 | `bridge` | Every configured bridge (§6.3). |
+| `cmd` | `umm_cmd`, the remote-command agent (§6.5). |
 
 ## 2.5 Passing Options to an Agent
 
@@ -463,6 +464,27 @@ singleton = true
 
 The C router does not have the Python router's per-client queues or the match plugins (text and coordinate matching), so prefer the Python router where receivers may stall or those operators are needed (Volume 2, §5.4).
 
+## 6.5 Running Commands on Other Machines
+
+`umm_cmd` runs command lines sent to it as messages; piping a command into `umm_ms` returns its output as messages (Volume 2, §8.12). Start `umm_cmd` on each machine that should take commands:
+
+```console
+$ ./runumm start umm-cmd
+```
+
+The supplied section runs it with `--allow-file cmd.allow`, which permits a few read-only commands. Add the command lines you need to `cmd.allow` (a `*` matches any argument text but not shell syntax), or change the section's `options` to `--allow-any` to allow anything — UMM has no authentication, so only do that on a closed network. umm_cmd will not run as root unless given `--allow-root`.
+
+Send it a command from the console, the send tool or an agent — `(17, 101)` with `Int` request id and `Char` command line:
+
+```console
+$ ./runumm start send -- 17,101 Int 1 Char "df -h | umm_ms"
+$ ./runumm start parser -- --mtype 16 --mtype 17     # watch the output and the replies
+```
+
+Each machine running umm_cmd on mtype 17 runs every command. To address one machine, start its umm_cmd with its own mtype (`--type 9300`) and send to that. On a machine attached to another router, add `--from-router SITE.NODE` (the controlling router's id) so it takes commands through the bridge; collect its replies and output with remote subscriptions (Volume 3, Chapter 10).
+
+`umm_ms` is useful on its own too — `tail -f app.log | bin/umm_ms` puts a log on the bus. The launchers `bin/umm_ms` and `bin/umm_cmd` work from any directory; with the package installed (`pip install -e .`) they are also on your `PATH`.
+
 # 7 Running the Tests
 
 The test suite needs only the standard library:
@@ -488,6 +510,9 @@ It starts its own routers on spare ports, so it does not disturb a running syste
 | `message … declares N bytes, limit is 1048576` | Something sent a message over 1 MiB, or is not speaking UMM. Messages are limited to 1 MiB (Volume 2, §5.5). |
 | `Bridge … router_b not set` | Set `UMM_BRIDGE_<NAME>`, or `--router-b` in the bridge's `options` (§6.3). |
 | A remote subscription receives nothing | Subscribe on channel 7 with the `RouterId` first, naming the router directly across the bridge (or `0.0`) — Volume 3, Chapter 10. Check the bridge's status: both sides connected, and a mirror on the far side. |
+| `umm_cmd: choose exactly one of --allow-any or --allow-file` | umm_cmd needs to be told what it may run (§6.5). |
+| A command gets `Error: command not allowed by the allow-file` | Add the command line to `cmd.allow` (§6.5). |
+| A command runs but no output arrives | Pipe it into `umm_ms` — standard output not piped there is discarded. |
 | Agents on another machine cannot connect | Check `UMM_ROUTER` on that machine, the firewall (port 5300), and that `router` in `umm.conf` is not restricted to one interface (§5.2). |
 
 # Appendix A — `runumm` Commands

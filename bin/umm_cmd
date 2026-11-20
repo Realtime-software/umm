@@ -1,0 +1,4 @@
+#!/bin/sh
+# umm_cmd — run command lines received as UMM messages.  See umm/modules/cmd.py.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "${UMM_PYTHON:-python3}" -m umm.modules.cmd "$@"

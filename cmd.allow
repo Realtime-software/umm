@@ -1,0 +1,17 @@
+# cmd.allow — command lines umm_cmd may run (used by [agent.umm-cmd] in umm.conf)
+#
+# One pattern per line.  A pattern matches a whole command line.  '*' matches
+# any text except shell syntax ( ; & | $ ` < > ( ) { } \ ' " and newlines ),
+# so a wildcard cannot be used to chain on another command.  Shell syntax you
+# write in the pattern itself (such as "| umm_ms") is allowed.
+#
+# These examples only read information.  Add your own; or run umm_cmd with
+# --allow-any instead (options in umm.conf) to allow any command line.
+
+uptime | umm_ms *
+df -h | umm_ms *
+free -m | umm_ms *
+hostname | umm_ms *
+ps aux | umm_ms *
+tail -n * /var/log/* | umm_ms *
+systemctl status * | umm_ms *

@@ -162,6 +162,9 @@ typedef enum {
     MTYPE_GUI        = 13,
     MTYPE_FEED       = 14,
     MTYPE_FEED_ITEM  = 15,
+    MTYPE_MS         = 16,   /* umm_ms  — standard input as messages */
+    MTYPE_CMD        = 17,   /* umm_cmd — runs command lines */
+    /* 18–19 reserved for future system use */
     /* user start */
     MTYPE_USER_START = 1000,
 } UMMMType;

@@ -1,0 +1,333 @@
+"""
+umm_ms (standard input as messages) and umm_cmd (run command lines).
+
+    python3 -m unittest discover -s tests -v
+
+umm_ms, mtype 16 by default:
+    101 Line   Int request_id · Int seq · Char text
+    102 End    Int request_id · Int count
+
+umm_cmd, mtype 17 by default:
+    101 Run      Int request_id · Char command · [Int timeout]
+    102 Started  Int request_id · MsgRef · Int pid
+    103 Exit     Int request_id · MsgRef · Int exit_code · Char stderr_tail
+    104 Error    Int request_id · MsgRef · Char reason
+    105 Kill     Int request_id
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, ROOT)
+sys.path.insert(0, HERE)
+
+from umm.agent import UMMAgent                                    # noqa: E402
+from umm.core.messages import Channel                             # noqa: E402
+from umm.core.tlv import decode_all, TLV_INT, TLV_STRING          # noqa: E402
+from umm.modules.bridge import BridgeModule                       # noqa: E402
+from umm.modules.cmd import AllowList                             # noqa: E402
+from umm.types.builtin import IntType, RouterIdType               # noqa: E402
+
+from test_slow_subscriber import _RouterThread, _wait_until       # noqa: E402
+
+MS, CMD = 16, 17
+BIN = os.path.join(ROOT, 'bin')
+
+
+def fields(msg) -> list:
+    """Payload as Python values (Int → int, Char → str, others → bytes)."""
+    out = []
+    for t in decode_all(msg.tdata.value):
+        if t.type_id == TLV_INT:
+            out.append(IntType().unpack(t.value))
+        elif t.type_id == TLV_STRING:
+            out.append(t.value.rstrip(b'\x00').decode('utf-8'))
+        else:
+            out.append(t.value)
+    return out
+
+
+class _Base(unittest.TestCase):
+
+    def setUp(self):
+        import logging
+        logging.getLogger('umm').setLevel(logging.CRITICAL)
+        self.procs, self.agents, self.extra = [], [], []
+        self.rt = _RouterThread()
+        self.rt.start()
+        self.env = dict(os.environ, UMM_ROUTER=f'127.0.0.1:{self.rt.port}',
+                        PYTHONPATH=ROOT)
+
+    def tearDown(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.terminate()
+                try:
+                    p.wait(5)
+                except subprocess.TimeoutExpired:
+                    p.kill()
+        for a in self.agents:
+            try:
+                a.disconnect()
+            except Exception:
+                pass
+        for x in self.extra:
+            x.stop()
+        self.rt.stop()
+
+    def agent(self, name='Watcher', router=None):
+        r = router or self.rt
+        a = UMMAgent(host='127.0.0.1', port=r.port, process_name=name)
+        self.assertTrue(a.connect())
+        self.agents.append(a)
+        return a
+
+    def watch(self, agent, mtype, subtype, channel=1):
+        got = []
+        agent.register(mtype, subtype, lambda m: got.append(m), channel=channel)
+        return got
+
+    def ms(self, data: bytes, *args, env=None):
+        p = subprocess.run([os.path.join(BIN, 'umm_ms')] + list(args), input=data,
+                           env=env or self.env, timeout=20, capture_output=True)
+        self.assertEqual(p.returncode, 0, p.stderr.decode())
+        return p
+
+
+class UmmMsTest(_Base):
+
+    def test_lines_then_end(self):
+        w = self.agent()
+        lines, ends = self.watch(w, MS, 101), self.watch(w, MS, 102)
+        time.sleep(0.2)
+        self.ms(b'alpha\nbeta\ngamma\n')
+        self.assertTrue(_wait_until(lambda: len(ends) == 1, 3))
+        self.assertEqual([fields(m) for m in lines],
+                         [[0, 1, 'alpha'], [0, 2, 'beta'], [0, 3, 'gamma']])
+        self.assertEqual(fields(ends[0]), [0, 3])
+
+    def test_type_option(self):
+        w = self.agent()
+        got = self.watch(w, 9300, 101)
+        time.sleep(0.2)
+        self.ms(b'x\n', '--type', '9300')
+        self.assertTrue(_wait_until(lambda: len(got) == 1, 3))
+
+    def test_abbreviated_option_is_an_error(self):
+        p = subprocess.run([os.path.join(BIN, 'umm_ms'), '--ty', '9300'], input=b'',
+                           env=self.env, timeout=20, capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+
+    def test_chunks(self):
+        w = self.agent()
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.2)
+        self.ms(b'abcdefghij', '--chunk', '4')
+        self.assertTrue(_wait_until(lambda: len(lines) == 3, 3))
+        self.assertEqual([fields(m)[2] for m in lines], ['abcd', 'efgh', 'ij'])
+
+    def test_request_id_from_environment(self):
+        w = self.agent()
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.2)
+        self.ms(b'hello\n', env=dict(self.env, UMM_REQUEST_ID='42'))
+        self.assertTrue(_wait_until(lambda: len(lines) == 1, 3))
+        self.assertEqual(fields(lines[0])[0], 42)
+
+    def test_unicode_and_last_line_without_newline(self):
+        w = self.agent()
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.2)
+        self.ms('Größe 12°C\nend'.encode())
+        self.assertTrue(_wait_until(lambda: len(lines) == 2, 3))
+        self.assertEqual([fields(m)[2] for m in lines], ['Größe 12°C', 'end'])
+
+
+class AllowListTest(unittest.TestCase):
+
+    def allow(self, text):
+        f = tempfile.NamedTemporaryFile('w', suffix='.allow', delete=False)
+        f.write(text)
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        return AllowList.load(f.name)
+
+    def test_exact_and_wildcards(self):
+        a = self.allow("# comment\ndf -h | umm_ms\nsystemctl status *\n"
+                       "tail -n * /var/log/syslog | umm_ms *\n")
+        self.assertTrue(a.permits('df -h | umm_ms'))
+        self.assertTrue(a.permits('systemctl status pump.service'))
+        self.assertTrue(a.permits('tail -n 50 /var/log/syslog | umm_ms --type 9300'))
+        self.assertTrue(a.permits('tail -n 50 /var/log/syslog | umm_ms'))   # trailing ' *' optional
+        self.assertFalse(a.permits('tail -n 50 /var/log/syslog | umm_ms; reboot'))
+        self.assertFalse(a.permits('df -h'))
+        self.assertFalse(a.permits('uptime'))
+
+    def test_wildcard_cannot_smuggle_shell_syntax(self):
+        a = self.allow("systemctl status *\n")
+        for bad in ('systemctl status x; rm -rf /', 'systemctl status $(reboot)',
+                    'systemctl status `reboot`', 'systemctl status x && reboot',
+                    'systemctl status x | sh', "systemctl status 'x'; reboot",
+                    'systemctl status x > /etc/passwd', 'systemctl status x\nreboot'):
+            self.assertFalse(a.permits(bad), bad)
+
+
+class UmmCmdTest(_Base):
+
+    def start_cmd(self, *args, router=None, name='Cmd'):
+        r = router or self.rt
+        env = dict(self.env, UMM_ROUTER=f'127.0.0.1:{r.port}')
+        p = subprocess.Popen([os.path.join(BIN, 'umm_cmd'), '--name', name] + list(args),
+                             env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.procs.append(p)
+        self.assertTrue(_wait_until(lambda: name in r.attached_names() or p.poll() is not None, 10),
+                        "umm_cmd did not attach")
+        if p.poll() is not None:
+            self.fail("umm_cmd exited: " + p.stderr.read().decode())
+        return p
+
+    def run_cmd(self, agent, request_id, command, timeout=None, mtype=CMD):
+        from umm.core.tlv import TLV
+        tlvs = [IntType().make_tlv(request_id)]
+        tlvs.append(TLV(type_id=TLV_STRING, value=command.encode() + b'\x00'))
+        if timeout is not None:
+            tlvs.append(IntType().make_tlv(timeout))
+        agent.send(mtype, 101, tlvs)
+
+    def replies(self, agent, mtype=CMD, channel=1):
+        return {st: self.watch(agent, mtype, st, channel) for st in (102, 103, 104)}
+
+    # ── starting ──────────────────────────────────────────────────────────────
+
+    def test_refuses_to_start_without_a_safety_choice(self):
+        p = subprocess.run([os.path.join(BIN, 'umm_cmd')], env=self.env,
+                           timeout=20, capture_output=True)
+        self.assertNotEqual(p.returncode, 0)
+        self.assertIn(b'--allow', p.stderr)
+
+    # ── running ───────────────────────────────────────────────────────────────
+
+    def test_run_pipe_into_umm_ms(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.3)
+        self.run_cmd(w, 7, "printf 'one\\ntwo\\n' | umm_ms")
+        self.assertTrue(_wait_until(lambda: r[103], 10), "no Exit")
+        self.assertEqual(fields(r[102][0])[0], 7)
+        rid, _ref, code, _err = fields(r[103][0])
+        self.assertEqual((rid, code), (7, 0))
+        self.assertTrue(_wait_until(lambda: len(lines) == 2, 3))
+        self.assertEqual([fields(m) for m in lines], [[7, 1, 'one'], [7, 2, 'two']])
+
+    def test_exit_code_and_stderr(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 1, 'echo oops >&2; exit 3')
+        self.assertTrue(_wait_until(lambda: r[103], 10))
+        _rid, _ref, code, err = fields(r[103][0])
+        self.assertEqual(code, 3)
+        self.assertIn('oops', err)
+
+    def test_pipeline_failure_is_reported(self):
+        """pipefail: a failing first command is not hidden by umm_ms succeeding."""
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 2, 'false | umm_ms')
+        self.assertTrue(_wait_until(lambda: r[103], 10))
+        self.assertNotEqual(fields(r[103][0])[2], 0)
+
+    def test_kill(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 9, 'sleep 30')
+        self.assertTrue(_wait_until(lambda: r[102], 10))
+        w.send(CMD, 105, [IntType().make_tlv(9)])
+        self.assertTrue(_wait_until(lambda: r[103], 10), "Kill did not end the command")
+        self.assertLess(fields(r[103][0])[2], 0)              # ended by a signal
+
+    def test_timeout(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 4, 'sleep 30', timeout=1)
+        self.assertTrue(_wait_until(lambda: r[104], 10), "no timeout Error")
+        self.assertIn('timed out', fields(r[104][0])[2])
+        self.assertTrue(_wait_until(lambda: r[103], 10))
+
+    def test_allow_file_refusal(self):
+        f = tempfile.NamedTemporaryFile('w', suffix='.allow', delete=False)
+        f.write('uptime\n')
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        self.start_cmd('--allow-file', f.name)
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 5, 'uptime; touch /tmp/umm_cmd_should_not_exist')
+        self.assertTrue(_wait_until(lambda: r[104], 10))
+        self.assertIn('not allowed', fields(r[104][0])[2])
+        self.assertEqual(r[102], [])
+        self.assertFalse(os.path.exists('/tmp/umm_cmd_should_not_exist'))
+
+    def test_type_option_and_two_nodes_on_one_mtype(self):
+        """Two umm_cmd agents on the same mtype both run the command."""
+        self.start_cmd('--allow-any', '--type', '9400', name='CmdA')
+        self.start_cmd('--allow-any', '--type', '9400', name='CmdB')
+        w = self.agent()
+        r = self.replies(w, mtype=9400)
+        time.sleep(0.3)
+        self.run_cmd(w, 3, 'true', mtype=9400)
+        self.assertTrue(_wait_until(lambda: len(r[103]) == 2, 10))
+
+    def test_across_a_bridge(self):
+        """Controller on router A; umm_cmd on router B takes commands from A
+        (--from-router) and its output comes back via remote subscriptions."""
+        rb = _RouterThread(router_id=(1 << 16) | 2)
+        rb.start()
+        self.extra.append(rb)
+        ra_id = (1 << 16) | 1
+        # restart router A with a known id
+        self.rt.stop()
+        self.rt = _RouterThread(router_id=ra_id)
+        self.rt.start()
+        br = BridgeModule(host_a='127.0.0.1', port_a=self.rt.port,
+                          host_b='127.0.0.1', port_b=rb.port, reconnect_delay=0.5)
+        br.start()
+        self.extra.append(br)
+        self.assertTrue(_wait_until(lambda: br.status()['sides']['B']['connected'], 5))
+
+        self.start_cmd('--allow-any', '--from-router', '1.1', router=rb, name='RemoteCmd')
+        w = self.agent(router=self.rt)
+        exits, lines = [], []
+        w.register(CMD, 103, lambda m: exits.append(m), channel=int(Channel.BRIDGE),
+                   match_tlvs=[RouterIdType.make_tlv(1, 2)])
+        w.register(MS, 101, lambda m: lines.append(m), channel=int(Channel.BRIDGE),
+                   match_tlvs=[RouterIdType.make_tlv(1, 2)])
+        time.sleep(2.0)                                  # let the bridge mirror both ways
+        self.run_cmd(w, 11, 'echo from-b | umm_ms')
+        self.assertTrue(_wait_until(lambda: exits and lines, 10),
+                        f"exits={len(exits)} lines={len(lines)}")
+        self.assertEqual(fields(lines[0])[1:], [11, 1, 'from-b'])   # after the RouterId tag
+        self.assertEqual(fields(exits[0])[1], 11)
+
+
+if __name__ == '__main__':
+    unittest.main()

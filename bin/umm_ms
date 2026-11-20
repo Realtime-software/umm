@@ -1,0 +1,5 @@
+#!/bin/sh
+# umm_ms — publish standard input as UMM messages.  See umm/tools/ms.py.
+# Works from any directory; uses $UMM_PYTHON (set by umm_cmd) or python3.
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" exec "${UMM_PYTHON:-python3}" -m umm.tools.ms "$@"

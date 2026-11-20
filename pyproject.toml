@@ -66,6 +66,8 @@ umm-database   = "umm.modules.database:_main"
 umm-feed       = "umm.modules.feed:_main"
 umm-watchdog   = "umm.modules.watchdog:_main"
 umm-send       = "umm.tools.send:_main"
+umm_ms         = "umm.tools.ms:_main"
+umm_cmd        = "umm.modules.cmd:_main"
 
 [project.urls]
 

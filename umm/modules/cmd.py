@@ -1,0 +1,433 @@
+"""
+umm.modules.cmd — umm_cmd
+=========================
+Run command lines received as UMM messages, and report what happened.
+
+A command runs through a shell, so it can be a pipeline — and its output is
+returned by piping it into umm_ms::
+
+    Run:  "df -h | umm_ms"
+    Run:  "tail -f /var/log/syslog | umm_ms --type 9300"
+    Run:  "systemctl restart pump-controller"
+
+Messages (mtype 17 by default; ``--type`` moves it):
+
+    101 Run      in   Int request_id · Char command · [Int timeout seconds]
+    102 Started  out  Int request_id · MsgRef · Int pid
+    103 Exit     out  Int request_id · MsgRef · Int exit_code · Char stderr_tail
+    104 Error    out  Int request_id · MsgRef · Char reason
+    105 Kill     in   Int request_id
+
+``request_id`` is chosen by the sender; ``MsgRef`` names the Run message
+(sender's router, attach id, message id), so replies can be matched even if
+two senders pick the same request id.  ``exit_code`` is negative when the
+command was ended by a signal (Kill, timeout).  ``stderr_tail`` is the last
+2 KB the command wrote to standard error.  Standard output is not returned
+unless the command pipes it into umm_ms — which finds the router, and tags
+its messages with the request id, through ``UMM_ROUTER`` and
+``UMM_REQUEST_ID`` set by umm_cmd.
+
+Several umm_cmd agents on one mtype all run every command — a broadcast to
+those nodes.  Give a node its own mtype with ``--type`` to address it alone.
+
+Safety
+------
+UMM has no authentication: anything that can reach the router can send a
+Run.  umm_cmd therefore will not start without an explicit choice:
+
+    --allow-any          run whatever arrives
+    --allow-file FILE    run only command lines matching FILE
+
+An allow-file has one pattern per line (``#`` comments).  A pattern matches
+a whole command line (a trailing `` *`` also allows nothing after it);
+``*`` matches any text *except* shell syntax —
+``; & | $ ` < > ( ) { } \\ ' "`` and newlines — so a wildcard cannot be used
+to chain on another command.  Shell syntax written in the pattern itself is
+fine::
+
+    df -h | umm_ms
+    systemctl status *
+    tail -n * /var/log/syslog | umm_ms *
+
+umm_cmd refuses to run as root unless ``--allow-root`` is given, applies a
+timeout (``--timeout``, default 600 s; a Run may set its own), and logs every
+command with its sender.
+
+Across a bridge
+---------------
+``--from-router SITE.NODE`` also takes Run and Kill from that router through
+a bridge (a remote subscription on channel 7).  Replies and umm_ms output are
+published on this router; the controller receives them with remote
+subscriptions of its own.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import shutil
+import signal
+import struct
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from typing import Dict, List, Optional, Tuple
+
+from ..agent import UMMAgent, UMMConnectionError
+from ..capability import (make_capability, register_capability_handler,
+                          SubtypeSpec, TLVSpec)
+from ..cli import standard_parser, parse_standard
+from ..core.messages import Channel, MType, UMMMsg, UMMSubType
+from ..core.tlv import TLV, TLV_INT, TLV_STRING, TLV_ROUTER_ID, TLV_ATTID, decode_all
+from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
+from ..types.builtin import RouterIdType
+
+logger = logging.getLogger(__name__)
+
+ST_RUN, ST_STARTED, ST_EXIT, ST_ERROR, ST_KILL = 101, 102, 103, 104, 105
+TLV_MSGREF = 16
+
+STDERR_TAIL = 2048
+KILL_GRACE  = 3.0        # seconds between SIGTERM and SIGKILL
+BIN_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'bin'))
+
+# What a '*' in an allow-file pattern may match: anything but shell syntax.
+_WILD = r"[^;&|$`<>(){}\\'\"\n\r]*"
+
+
+class AllowList:
+    """Command-line patterns from an allow-file."""
+
+    def __init__(self, patterns: List[str]) -> None:
+        self.patterns = patterns
+        self._res = [self._compile(p) for p in patterns]
+
+    @staticmethod
+    def _compile(pattern: str):
+        # A trailing " *" means "optionally followed by arguments", so
+        # "df -h | umm_ms *" also permits plain "df -h | umm_ms".
+        tail = ''
+        if pattern.endswith(' *'):
+            pattern, tail = pattern[:-2], '(?: ' + _WILD + ')?'
+        body = _WILD.join(re.escape(part) for part in pattern.split('*'))
+        return re.compile(body + tail)
+
+    @classmethod
+    def load(cls, path: str) -> 'AllowList':
+        with open(path, encoding='utf-8') as f:
+            pats = [ln.strip() for ln in f
+                    if ln.strip() and not ln.lstrip().startswith('#')]
+        return cls(pats)
+
+    def permits(self, command: str) -> bool:
+        return any(r.fullmatch(command) for r in self._res)
+
+
+def capability(mtype: int, name: str):
+    rid = TLVSpec(TLV_INT, 'request_id', 'Chosen by the sender; returned in every reply.')
+    ref = TLVSpec(TLV_MSGREF, 'run', 'The Run message: router, attach id, message id.')
+    return make_capability(
+        what='CommandRunner', instance=name, mtype=mtype,
+        description='Runs command lines through a shell and reports start, exit and '
+                    'errors. Pipe output into umm_ms to receive it as messages.',
+        subtypes=[
+            SubtypeSpec(ST_RUN, 'Run', 'Run a command line (a shell pipeline).', 'in',
+                        input_tlvs=[rid,
+                                    TLVSpec(TLV_STRING, 'command', 'The command line.'),
+                                    TLVSpec(TLV_INT, 'timeout', 'Seconds; 0 = none.',
+                                            required=False)],
+                        response_subtype=ST_STARTED),
+            SubtypeSpec(ST_STARTED, 'Started', 'The command has started.', 'out',
+                        output_tlvs=[rid, ref, TLVSpec(TLV_INT, 'pid', 'Process id.')],
+                        responds_to=ST_RUN),
+            SubtypeSpec(ST_EXIT, 'Exit', 'The command has finished.', 'out',
+                        output_tlvs=[rid, ref,
+                                     TLVSpec(TLV_INT, 'exit_code', 'Negative if ended by a signal.'),
+                                     TLVSpec(TLV_STRING, 'stderr_tail', 'Last 2 KB of standard error.')]),
+            SubtypeSpec(ST_ERROR, 'Error', 'The command was refused, could not start, '
+                                           'or timed out.', 'out',
+                        output_tlvs=[rid, ref, TLVSpec(TLV_STRING, 'reason', 'Why.')]),
+            SubtypeSpec(ST_KILL, 'Kill', 'Stop a running command (the whole pipeline).', 'in',
+                        input_tlvs=[rid]),
+        ],
+        author='Realtime Software Pty Ltd',
+    )
+
+
+def _int(v: int) -> TLV:
+    return TLV(type_id=TLV_INT, value=struct.pack('!i', v))
+
+
+def _text(s: str) -> TLV:
+    return TLV(type_id=TLV_STRING, value=s.encode('utf-8', 'replace') + b'\x00')
+
+
+class _Running:
+    def __init__(self, proc: subprocess.Popen, rid: int, ref: bytes) -> None:
+        self.proc = proc
+        self.rid = rid
+        self.ref = ref
+        self.stderr = deque()
+        self.stderr_len = 0
+
+
+class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
+
+    def __init__(self, args) -> None:
+        self.args = args
+        self.mtype = args.type
+        self.allow: Optional[AllowList] = (AllowList.load(args.allow_file)
+                                           if args.allow_file else None)
+        self.shell = self._pick_shell(args.shell)
+        self.agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
+                              agent_mtype=self.mtype, reconnect=True)
+        self.running: Dict[Tuple[int, int, int], _Running] = {}
+        self.lock = threading.Lock()
+        self.names: Dict[int, str] = {}
+
+    @staticmethod
+    def _pick_shell(choice: Optional[str]) -> List[str]:
+        if choice:
+            return [choice, '-c']
+        bash = shutil.which('bash')
+        # pipefail: a pipeline fails if any part fails, not just its last
+        # command — otherwise "false | umm_ms" would report success.
+        return [bash, '-o', 'pipefail', '-c'] if bash else ['/bin/sh', '-c']
+
+    # ── start-up ──────────────────────────────────────────────────────────────
+
+    def start(self) -> None:
+        a = self.agent
+        a.connect()
+        a.register(self.mtype, ST_RUN, self._on_run)
+        a.register(self.mtype, ST_KILL, self._on_kill)
+        if self.args.from_router:
+            site, node = self.args.from_router
+            for st, cb in ((ST_RUN, self._on_run), (ST_KILL, self._on_kill)):
+                a.register(self.mtype, st, cb, channel=int(Channel.BRIDGE),
+                           match_tlvs=[RouterIdType.make_tlv(site, node)])
+        # sender names for the log
+        a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents)
+        a.register(int(MType.UMM), int(UMMSubType.AGENT_ATTACHED), self._on_attached)
+        a.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS))
+
+        register_capability_handler(a, capability(self.mtype, self.args.name))
+        self.register_version_handler(a, self.mtype)
+        self.register_shutdown_handler(a, self.mtype)
+        self.register_heartbeat_handler(a, self.mtype)
+        mode = 'any command' if self.allow is None else f'{len(self.allow.patterns)} allowed pattern(s)'
+        logger.info("umm_cmd ready on mtype %d — %s, shell %s", self.mtype, mode, self.shell[0])
+
+    def _on_agents(self, msg: UMMMsg) -> None:
+        try:
+            for t in decode_all(msg.tdata.value):
+                if t.type_id == TLV_STRING:
+                    for ag in json.loads(t.value.rstrip(b'\x00')).get('agents', []):
+                        self.names[int(ag['attach_id'])] = ag.get('name', '')
+        except Exception:
+            pass
+
+    def _on_attached(self, msg: UMMMsg) -> None:
+        aid, name = None, ''
+        for t in decode_all(msg.tdata.value):
+            if t.type_id == TLV_ATTID and len(t.value) >= 8:
+                aid = struct.unpack('!II', t.value[:8])[1]
+            elif t.type_id == TLV_STRING:
+                name = t.value.rstrip(b'\x00').decode('utf-8', 'replace')
+        if aid is not None:
+            self.names[aid] = name
+
+    # ── requests ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _payload(msg: UMMMsg):
+        """(fields, source router) — a bridged copy starts with a RouterId tag."""
+        tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
+        via = None
+        if tlvs and tlvs[0].type_id == TLV_ROUTER_ID:
+            via = '%d.%d' % RouterIdType().unpack(tlvs[0].value)
+            tlvs = tlvs[1:]
+        out = []
+        for t in tlvs:
+            if t.type_id == TLV_INT and len(t.value) >= 4:
+                out.append(struct.unpack('!i', t.value[:4])[0])
+            elif t.type_id == TLV_STRING:
+                out.append(t.value.rstrip(b'\x00').decode('utf-8', 'replace'))
+        return out, via
+
+    def _sender(self, msg: UMMMsg, via: Optional[str]) -> str:
+        name = self.names.get(msg.origin.id, '?')
+        who = f"attach {msg.origin.id} ({name})"
+        return f"{who} via bridge from router {via}" if via else who
+
+    def _reply(self, subtype: int, rid: int, ref: bytes, *rest: TLV) -> None:
+        self.agent.send(self.mtype, subtype,
+                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref)] + list(rest))
+
+    def _on_run(self, msg: UMMMsg) -> None:
+        fields, via = self._payload(msg)
+        ref = struct.pack('!III', msg.origin.router, msg.origin.id, msg.msg_id)
+        if len(fields) < 2 or not isinstance(fields[0], int) or not isinstance(fields[1], str):
+            self._reply(ST_ERROR, fields[0] if fields and isinstance(fields[0], int) else 0,
+                        ref, _text('malformed Run: expected Int request_id, Char command'))
+            return
+        rid, command = fields[0], fields[1]
+        timeout = fields[2] if len(fields) > 2 and isinstance(fields[2], int) else self.args.timeout
+        sender = self._sender(msg, via)
+
+        if self.allow is not None and not self.allow.permits(command):
+            logger.warning("REFUSED request %d from %s: %r", rid, sender, command)
+            self._reply(ST_ERROR, rid, ref, _text('command not allowed by the allow-file'))
+            return
+        with self.lock:
+            if len(self.running) >= self.args.max_running:
+                self._reply(ST_ERROR, rid, ref,
+                            _text(f'busy: {self.args.max_running} commands already running'))
+                return
+
+        env = dict(os.environ,
+                   UMM_ROUTER=f'{self.args.host}:{self.args.port}',
+                   UMM_REQUEST_ID=str(rid),
+                   UMM_PYTHON=sys.executable,
+                   PATH=BIN_DIR + os.pathsep + os.environ.get('PATH', ''))
+        try:
+            proc = subprocess.Popen(self.shell + [command], env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.PIPE, start_new_session=True)
+        except OSError as exc:
+            self._reply(ST_ERROR, rid, ref, _text(f'could not start: {exc}'))
+            return
+
+        logger.info("RUN request %d from %s (pid %d): %r", rid, sender, proc.pid, command)
+        run = _Running(proc, rid, ref)
+        key = (msg.origin.router, msg.origin.id, rid)
+        with self.lock:
+            self.running[key] = run
+        self._reply(ST_STARTED, rid, ref, _int(proc.pid))
+        threading.Thread(target=self._read_stderr, args=(run,), daemon=True).start()
+        threading.Thread(target=self._wait, args=(key, run, timeout), daemon=True).start()
+
+    def _on_kill(self, msg: UMMMsg) -> None:
+        fields, via = self._payload(msg)
+        if not fields or not isinstance(fields[0], int):
+            return
+        with self.lock:
+            run = self.running.get((msg.origin.router, msg.origin.id, fields[0]))
+        if run is not None:
+            logger.info("KILL request %d from %s", run.rid, self._sender(msg, via))
+            threading.Thread(target=self._stop, args=(run,), daemon=True).start()
+
+    # ── running ───────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _read_stderr(run: _Running) -> None:
+        for chunk in iter(lambda: run.proc.stderr.read(1024), b''):
+            run.stderr.append(chunk)
+            run.stderr_len += len(chunk)
+            while run.stderr_len - len(run.stderr[0]) >= STDERR_TAIL:
+                run.stderr_len -= len(run.stderr.popleft())
+
+    @staticmethod
+    def _stop(run: _Running) -> None:
+        """End the whole pipeline: SIGTERM to its process group, then SIGKILL."""
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            try:
+                os.killpg(run.proc.pid, sig)
+            except (ProcessLookupError, PermissionError):
+                return
+            try:
+                run.proc.wait(KILL_GRACE)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+
+    def _wait(self, key, run: _Running, timeout: int) -> None:
+        try:
+            run.proc.wait(timeout if timeout and timeout > 0 else None)
+        except subprocess.TimeoutExpired:
+            logger.warning("Request %d timed out after %ds — stopping it", run.rid, timeout)
+            self._reply(ST_ERROR, run.rid, run.ref, _text(f'timed out after {timeout}s'))
+            self._stop(run)
+            run.proc.wait()
+        time.sleep(0.05)                                 # let the stderr reader finish
+        tail = b''.join(run.stderr)[-STDERR_TAIL:].decode('utf-8', 'replace')
+        with self.lock:
+            self.running.pop(key, None)
+        logger.info("EXIT request %d: %d", run.rid, run.proc.returncode)
+        try:
+            self._reply(ST_EXIT, run.rid, run.ref, _int(run.proc.returncode), _text(tail))
+        except Exception as exc:
+            logger.warning("Could not report exit of request %d: %s", run.rid, exc)
+
+    def _on_shutdown_request(self) -> None:
+        with self.lock:
+            runs = list(self.running.values())
+        for run in runs:
+            self._stop(run)
+        super()._on_shutdown_request()
+
+    def run(self) -> None:
+        self.agent.run()
+
+
+def _router_id(text: str) -> Tuple[int, int]:
+    site, _, node = text.partition('.')
+    return int(site), int(node)
+
+
+def main(argv=None) -> int:
+    p = standard_parser('Run command lines received as UMM messages (umm_cmd).',
+                        default_type=int(MType.CMD), default_name='umm_cmd')
+    safety = p.add_argument_group('safety (one of --allow-any / --allow-file is required)')
+    safety.add_argument('--allow-any', action='store_true',
+                        help='Run any command line that arrives')
+    safety.add_argument('--allow-file', metavar='FILE',
+                        help='Run only command lines matching the patterns in FILE')
+    safety.add_argument('--allow-root', action='store_true',
+                        help='Allow running as root')
+    p.add_argument('--timeout', type=int, default=600, metavar='SECONDS',
+                   help='Default time limit per command; 0 = none (default: 600)')
+    p.add_argument('--shell', metavar='PATH',
+                   help='Shell to run commands with (default: bash -o pipefail, else /bin/sh)')
+    p.add_argument('--max-running', type=int, default=16, metavar='N',
+                   help='Most commands running at once (default: 16)')
+    p.add_argument('--from-router', type=_router_id, metavar='SITE.NODE',
+                   help='Also take commands from this router through a bridge')
+    args = parse_standard(p, argv)
+    logger.setLevel(logging.INFO)            # every command is logged
+
+    if args.allow_any == bool(args.allow_file):
+        print("umm_cmd: choose exactly one of --allow-any or --allow-file FILE "
+              "(see --help)", file=sys.stderr)
+        return 2
+    if hasattr(os, 'geteuid') and os.geteuid() == 0 and not args.allow_root:
+        print("umm_cmd: refusing to run as root (use --allow-root to override)",
+              file=sys.stderr)
+        return 2
+    try:
+        agent = CommandAgent(args)
+    except OSError as exc:
+        print(f"umm_cmd: cannot read allow-file: {exc}", file=sys.stderr)
+        return 2
+    try:
+        agent.start()
+    except UMMConnectionError as exc:
+        print(f"umm_cmd: {exc}", file=sys.stderr)
+        return 1
+    try:
+        agent.run()
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+def _main() -> None:
+    sys.exit(main())
+
+
+if __name__ == '__main__':
+    _main()

@@ -326,9 +326,11 @@ Message types 1–99 are reserved for UMM itself. Within that range, the router-
 | 13 | GUI | GUI console server |
 | 14 | FEED | RSS/Atom feed service — source lifecycle (added / removed / error / status) |
 | 15 | FEED_ITEM | RSS/Atom feed service — one message per new feed item |
+| 16 | MS | umm_ms — standard input as messages (§8.12) |
+| 17 | CMD | umm_cmd — runs command lines (§8.12) |
 | 20 | UTILITY | Used for miscellaneous information messages |
 
-*Table 7.1 — Standard system message types. 16–19 and 21–99 remain reserved for future additions.*
+*Table 7.1 — Standard system message types. 18–19 and 21–99 remain reserved for future additions.*
 
 Reserving a type does not mean every system runs it. The router and the control protocol (§7.2–§7.5) are always present, but most of the numbered services are **optional** — the database logger, the inter-router bridge, the RSS/Atom feed agent and the rest are started only when a system needs them. Chapter 8 describes what each does on the bus.
 
@@ -394,6 +396,8 @@ Beyond the router and the control protocol, UMM ships a set of ready-made agents
 | **Feed** | 14 / 15 | Polls RSS/Atom feeds and publishes each new item as a message (mtype 15); source lifecycle events go on mtype 14. |
 | **Parser** | — | A diagnostic subscriber: decodes and prints bus traffic in human-readable form, resolving type, subtype, and meta names. Its display names and colours are configured per project in a project file (Volume 1, Appendix F). |
 | **Send** | — | A client that publishes messages on demand — interactively, from a scripted file, or by replaying a recorded session; the scriptable counterpart to the console’s Send tab. |
+| **umm_ms** | 16 | Publishes its standard input — typically a command's output piped into it — one message per line (§8.12). |
+| **umm_cmd** | 17 | Runs command lines it receives and reports start, exit and errors; with umm_ms, runs a command on any node and returns the output (§8.12). |
 | **String / coord match** | — | External match plugins that handle text and coordinate comparison for the router (§5.3). |
 
 *Table 8.1 — The standard service modules.*
@@ -651,14 +655,47 @@ runumm start send --help                               # display send options
 
 A few conveniences are built in. `--timer SECS` with `--timer-mtype`/`--timer-subtype` issues a timer request rather than making you assemble one by hand; `--trusted --shutdown` (optionally `--delay N` and a message) asks the system to shut down; and `--replay FILE` replays a session captured by the parser's `--record` option, at the original timing or scaled with `--speed`. The message-script format the tool shares with `init.conf` is given in Appendix E.8.
 
+## 8.12 umm_ms and umm_cmd — Remote Commands
+
+Two small agents work together to run a command on any node and return its results as messages. **umm_ms** (mtype 16) publishes its standard input; **umm_cmd** (mtype 17) runs command lines it receives. A command is run through a shell, so it can be a pipeline — and piping it into umm_ms is how its output comes back:
+
+```
+Run:  "df -h | umm_ms"
+Run:  "tail -f /var/log/syslog | umm_ms --type 9300"
+Run:  "systemctl restart pump-controller"
+```
+
+**umm_ms** reads standard input and publishes one `Line` (101) per line — or per *N* characters with `--chunk N` — then `End` (102) when the input closes. Each Line carries a request id, a sequence number from 1 (so a gap is visible) and the text without its newline. It is equally useful by hand: `tail -f app.log | umm_ms` puts a log on the bus.
+
+**umm_cmd** answers `Run` (101) — `Int` request id, `Char` command line, optional `Int` timeout — with `Started` (102, the process id), then `Exit` (103, the exit code and the last 2 KB of standard error) or `Error` (104: refused, could not start, timed out). `Kill` (105) stops a running command's whole pipeline. Every reply carries the request id and a reference to the Run message. Inside a command umm_cmd sets `UMM_ROUTER` (so umm_ms finds the same router), `UMM_REQUEST_ID` (so umm_ms tags its Lines with the request id), and puts umm_ms on the `PATH`. Commands run under `bash -o pipefail` where available, so a failing first command is not hidden by umm_ms succeeding. Standard output that is not piped into umm_ms is discarded.
+
+Several umm_cmd agents on one mtype all run every command — a broadcast to those nodes. Give a node its own mtype with `--type` to address it alone. With `--from-router SITE.NODE` umm_cmd also takes commands from that router through a bridge (§8.10); replies and umm_ms output are published on its own router, and the controller receives them with remote subscriptions.
+
+**Safety.** UMM has no authentication, so umm_cmd will not start without an explicit choice: `--allow-any` runs whatever arrives; `--allow-file FILE` runs only command lines matching the patterns in FILE. A pattern matches a whole command line; `*` matches any text except shell syntax (`; & | $ ` < > ( ) { } \ ' "` and newlines), so a wildcard cannot chain on another command, and a trailing ` *` also matches nothing. umm_cmd refuses to run as root unless `--allow-root`, applies a time limit (`--timeout`, default 600 s; a Run may set its own, 0 = none), runs at most `--max-running` commands at once (16), and logs every command with its sender. The supplied `cmd.allow` permits a few read-only commands.
+
+| **Option** | **Meaning** |
+|---|---|
+| `--allow-any` / `--allow-file FILE` | What may run (one is required). |
+| `--allow-root` | Permit running as root. |
+| `--timeout S` | Default time limit per command (600; 0 = none). |
+| `--shell PATH` | Shell to use (default `bash -o pipefail`, else `/bin/sh`). |
+| `--max-running N` | Commands at once (16). |
+| `--from-router SITE.NODE` | Also take commands from that router through a bridge. |
+| `--chunk N` (umm_ms) | N characters per message instead of one line. |
+| `--channel N` (umm_ms) | Channel to publish on (1). |
+
+## 8.13 Standard Agent Options
+
+Agents built with `umm/cli.py` — umm_ms and umm_cmd so far — share one set of long options: `--router HOST[:PORT]` (default: `UMM_ROUTER`, else localhost), `--port N`, `--name NAME`, `--type MTYPE` (the agent's own mtype; this is what `runumm` passes for `type =` in `umm.conf`), `--debug` and `--version`. Options are long-only (`-h` for help is the one short form) and cannot be abbreviated.
+
 # Appendix A — mtype Namespace
 
 | **Range** | **Use** |
 |---|---|
 | 0 | Null / unused. |
-| 1 – 15 | Standard UMM services (Table 7.1). |
+| 1 – 17 | Standard UMM services (Table 7.1). |
 | 20 | Used for utility and information messages |
-| 16 – 99 | Reserved for future system use (5–20 system-wide; 21–99 domain/group by convention). |
+| 18 – 99 | Reserved for future system use (5–20 system-wide; 21–99 domain/group by convention). |
 | 100 – 999 | Application types (the distribution uses 100–104 for sample classes: Sensor, Actuator, Alarm, Process, Console). |
 | 1000 + | Free for users. The tank demo uses 5000–5001; the sorting demo uses 1001–1006; the chess demo uses 2000–2003. |
 
@@ -1168,3 +1205,21 @@ New items are published on mtype 15, one message per RSS or Atom item.
 **Forwarded copies** (remote subscriptions and ForwardRequests) keep the original mtype and subtype, travel on channel 7 (or as given in §8.10), and carry `RouterId (17) [source router site.node]` followed by the original payload TLVs.
 
 **Remote subscription** — a normal `Register` whose criteria begin with `RouterId (17) [site.node; 0.0 = the router across the bridge]`, followed by any ordinary criteria; made on channel 7.
+
+
+### umm_ms — mtype 16 (default)
+
+| **Subtype** | **Name** | **Dir** | **Payload** |
+|---|---|---|---|
+| 101 | Line | M→* | Int [request id; 0 unless run by umm_cmd] · Int [sequence, from 1] · Char [text] |
+| 102 | End | M→* | Int [request id] · Int [lines sent] |
+
+### umm_cmd — mtype 17 (default)
+
+| **Subtype** | **Name** | **Dir** | **Payload** |
+|---|---|---|---|
+| 101 | Run | C→X | Int [request id] · Char [command line] · Int [timeout seconds, optional; 0 = none] |
+| 102 | Started | X→* | Int [request id] · MsgRef [the Run] · Int [process id] |
+| 103 | Exit | X→* | Int [request id] · MsgRef [the Run] · Int [exit code; negative = ended by a signal] · Char [last 2 KB of stderr] |
+| 104 | Error | X→* | Int [request id] · MsgRef [the Run] · Char [reason] |
+| 105 | Kill | C→X | Int [request id] — must come from the agent that sent the Run |

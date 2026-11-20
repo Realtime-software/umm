@@ -1,0 +1,142 @@
+"""
+umm.tools.ms — umm_ms
+=====================
+Publish standard input as UMM messages, one per line (or per fixed-size
+chunk).  Made to sit at the end of a pipe::
+
+    df -h | umm_ms
+    tail -f /var/log/syslog | umm_ms --type 9300
+    some_tool | umm_ms --chunk 512
+
+Messages (mtype 16 by default; ``--type`` moves it):
+
+    101 Line   Int request_id · Int seq · Char text
+    102 End    Int request_id · Int count       — when input closes
+
+``seq`` counts from 1, so a receiver can spot a gap.  ``request_id`` is 0,
+unless umm_ms is running inside a command started by umm_cmd, which sets
+``UMM_REQUEST_ID`` so the output can be matched to its command.  A line is
+published without its newline; text is UTF-8 (undecodable bytes are
+replaced).  A line longer than the UMM message limit is split.
+
+The router comes from ``--router``/``--port`` or, as inside umm_cmd,
+the ``UMM_ROUTER`` environment variable.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+from typing import Iterator
+
+from ..agent import UMMAgent, UMMConnectionError
+from ..capability import (make_capability, register_capability_handler,
+                          SubtypeSpec, TLVSpec)
+from ..cli import standard_parser, parse_standard
+from ..core.messages import MType, MAX_MSG_SIZE
+from ..core.tlv import TLV, TLV_INT, TLV_STRING
+
+ST_LINE = 101
+ST_END  = 102
+
+# Leave room for the other TLVs and headers inside one message.
+_MAX_TEXT_BYTES = MAX_MSG_SIZE - 1024
+
+
+def capability(mtype: int, name: str):
+    return make_capability(
+        what='StdinMessages', instance=name, mtype=mtype,
+        description='Publishes its standard input as messages, one per line '
+                    '(or fixed-size chunk), then End when the input closes.',
+        subtypes=[
+            SubtypeSpec(ST_LINE, 'Line', 'One line (or chunk) of input.', 'out',
+                        output_tlvs=[
+                            TLVSpec(TLV_INT, 'request_id', 'From UMM_REQUEST_ID when run '
+                                    'by umm_cmd; otherwise 0.'),
+                            TLVSpec(TLV_INT, 'seq', 'Line number, from 1.'),
+                            TLVSpec(TLV_STRING, 'text', 'The line, without its newline.')]),
+            SubtypeSpec(ST_END, 'End', 'Input has closed.', 'out',
+                        output_tlvs=[
+                            TLVSpec(TLV_INT, 'request_id', 'As for Line.'),
+                            TLVSpec(TLV_INT, 'count', 'Lines (or chunks) sent.')]),
+        ],
+        author='Realtime Software Pty Ltd',
+    )
+
+
+def _int(v: int) -> TLV:
+    import struct
+    return TLV(type_id=TLV_INT, value=struct.pack('!i', v))
+
+
+def _text(s: str) -> TLV:
+    return TLV(type_id=TLV_STRING, value=s.encode('utf-8') + b'\x00')
+
+
+def _pieces(stream: io.TextIOBase, chunk: int) -> Iterator[str]:
+    """Lines (without newline) or fixed-size chunks; long ones are split."""
+    if chunk > 0:
+        while True:
+            data = stream.read(chunk)
+            if not data:
+                return
+            yield data
+    for line in stream:
+        line = line[:-1] if line.endswith('\n') else line
+        if line.endswith('\r'):
+            line = line[:-1]
+        while len(line.encode('utf-8')) > _MAX_TEXT_BYTES:
+            cut = _MAX_TEXT_BYTES // 4          # safe for any UTF-8 character
+            yield line[:cut]
+            line = line[cut:]
+        yield line
+
+
+def main(argv=None) -> int:
+    p = standard_parser('Publish standard input as UMM messages (umm_ms).',
+                        default_type=int(MType.MS), default_name='umm_ms')
+    p.add_argument('--chunk', type=int, default=0, metavar='N',
+                   help='Send N characters per message instead of one line')
+    p.add_argument('--channel', type=int, default=1,
+                   help='Channel to publish on (default: 1, the app bus)')
+    args = parse_standard(p, argv)
+
+    try:
+        request_id = int(os.environ.get('UMM_REQUEST_ID', '0') or 0)
+    except ValueError:
+        request_id = 0
+
+    agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
+                     agent_mtype=args.type)
+    try:
+        agent.connect()
+    except UMMConnectionError as exc:
+        print(f"umm_ms: {exc}", file=sys.stderr)
+        return 1
+    register_capability_handler(agent, capability(args.type, args.name))
+
+    stream = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8',
+                              errors='replace', newline='')
+    count = 0
+    try:
+        for piece in _pieces(stream, args.chunk):
+            count += 1
+            agent.send(args.type, ST_LINE,
+                       [_int(request_id), _int(count), _text(piece)],
+                       channel=args.channel)
+        agent.send(args.type, ST_END, [_int(request_id), _int(count)],
+                   channel=args.channel)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        agent.disconnect()
+    return 0
+
+
+def _main() -> None:
+    sys.exit(main())
+
+
+if __name__ == '__main__':
+    _main()
