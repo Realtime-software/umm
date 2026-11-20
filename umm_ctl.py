@@ -1446,7 +1446,9 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
 
     # Full stack start (no specific target): kill stale processes and roll logs
     if target is None:
-        cmd_killall(cfg, quiet=True)
+        # Other UMM systems are only worth a mention if they hold our port,
+        # and the router start reports that itself.
+        cmd_killall(cfg, quiet=True, report=False)
         _roll_logs(cfg)
         time.sleep(0.5)
 
@@ -1882,7 +1884,8 @@ def _report_others(cfg: Config, others: Optional[List[tuple]] = None,
         info(f"Another UMM system is running — {place}: {names}{more}")
 
 
-def cmd_killall(cfg: Config, quiet: bool = False, everything: bool = False) -> None:
+def cmd_killall(cfg: Config, quiet: bool = False, everything: bool = False,
+                report: bool = True) -> None:
     """Kill this installation's UMM processes, whatever the PID files say.
 
     Only processes started from this project folder for this configuration's
@@ -1939,7 +1942,7 @@ def cmd_killall(cfg: Config, quiet: bool = False, everything: bool = False) -> N
     elif not quiet:
         info("No UMM processes of this system found")
 
-    if others:
+    if others and report:
         _report_others(cfg, others)
         if not quiet:
             info("Left running.  'runumm killall all' stops every UMM process "
