@@ -143,6 +143,15 @@ class UmmMsTest(_Base):
         self.assertTrue(_wait_until(lambda: len(lines) == 1, 3))
         self.assertEqual(fields(lines[0])[0], 42)
 
+    def test_request_id_option_overrides_environment(self):
+        w = self.agent()
+        lines, ends = self.watch(w, MS, 101), self.watch(w, MS, 102)
+        time.sleep(0.2)
+        self.ms(b'hello\n', '--request-id', '7', env=dict(self.env, UMM_REQUEST_ID='42'))
+        self.assertTrue(_wait_until(lambda: len(ends) == 1, 3))
+        self.assertEqual(fields(lines[0])[0], 7)
+        self.assertEqual(fields(ends[0])[0], 7)
+
     def test_unicode_and_last_line_without_newline(self):
         w = self.agent()
         lines = self.watch(w, MS, 101)

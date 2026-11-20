@@ -13,9 +13,10 @@ Messages (mtype 16 by default; ``--type`` moves it):
     101 Line   Int request_id · Int seq · Char text
     102 End    Int request_id · Int count       — when input closes
 
-``seq`` counts from 1, so a receiver can spot a gap.  ``request_id`` is 0,
-unless umm_ms is running inside a command started by umm_cmd, which sets
-``UMM_REQUEST_ID`` so the output can be matched to its command.  A line is
+``seq`` counts from 1, so a receiver can spot a gap.  ``request_id`` comes
+from ``--request-id N``, else from ``UMM_REQUEST_ID`` — which umm_cmd sets
+for the commands it runs, so their output can be matched to the command —
+else 0.  A line is
 published without its newline; text is UTF-8 (undecodable bytes are
 replaced).  A line longer than the UMM message limit is split.
 
@@ -52,8 +53,8 @@ def capability(mtype: int, name: str):
         subtypes=[
             SubtypeSpec(ST_LINE, 'Line', 'One line (or chunk) of input.', 'out',
                         output_tlvs=[
-                            TLVSpec(TLV_INT, 'request_id', 'From UMM_REQUEST_ID when run '
-                                    'by umm_cmd; otherwise 0.'),
+                            TLVSpec(TLV_INT, 'request_id', 'From --request-id, else '
+                                    'UMM_REQUEST_ID (set by umm_cmd), else 0.'),
                             TLVSpec(TLV_INT, 'seq', 'Line number, from 1.'),
                             TLVSpec(TLV_STRING, 'text', 'The line, without its newline.')]),
             SubtypeSpec(ST_END, 'End', 'Input has closed.', 'out',
@@ -100,12 +101,18 @@ def main(argv=None) -> int:
                    help='Send N characters per message instead of one line')
     p.add_argument('--channel', type=int, default=1,
                    help='Channel to publish on (default: 1, the app bus)')
+    p.add_argument('--request-id', type=int, default=None, metavar='N',
+                   help='Request id carried by every message '
+                        '(default: UMM_REQUEST_ID, else 0)')
     args = parse_standard(p, argv)
 
-    try:
-        request_id = int(os.environ.get('UMM_REQUEST_ID', '0') or 0)
-    except ValueError:
-        request_id = 0
+    if args.request_id is not None:
+        request_id = args.request_id
+    else:
+        try:
+            request_id = int(os.environ.get('UMM_REQUEST_ID', '0') or 0)
+        except ValueError:
+            request_id = 0
 
     agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                      agent_mtype=args.type)
