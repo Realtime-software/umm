@@ -1165,13 +1165,9 @@ def _main() -> None:
         level=logging.WARNING,   # quiet by default; parser output is the display
         format='%(levelname)s %(name)s: %(message)s',
     )
-    p = argparse.ArgumentParser(description='UMM Parser / Bus Monitor')
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    p.add_argument('--router',   default='localhost', dest='host')
-    p.add_argument('--port',     type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',     default='Parser',
-                   help='Process name shown in the agents list (default: Parser)')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Parser / Bus Monitor', default_type=None,
+                        default_name='Parser', type_option=False)
     p.add_argument('--mtype',    type=int, default=[], action='append',
                    dest='mtypes',
                    help='Filter: only show this mtype (repeat for multiple; '
@@ -1241,8 +1237,7 @@ def _main() -> None:
                         'adds more files on top and may be repeated (e.g. '
                         '--project examples/sorting/sorting.conf). The last file '
                         'loaded wins on any overlap.')
-    p.add_argument('--debug',    action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -1272,6 +1267,7 @@ def _main() -> None:
         color            = args.color,
         config_file      = args.config_file,
     )
+    apply_permanent(parser._client, args)
     if args.names:
         parser._formatter.names.load_file(args.names)
     # Project files. The top-level project.conf (alongside umm.conf at the

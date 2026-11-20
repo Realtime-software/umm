@@ -799,25 +799,16 @@ def _main() -> None:
         level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    p = argparse.ArgumentParser(description='UMM Database agent')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Database agent', default_type=None, default_name='Database')
     p.add_argument('--config',  default='database.conf',
                    help='Config file (default: database.conf)')
-    p.add_argument('--router',  default='localhost', dest='host')
-    p.add_argument('--port',    type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',    default='Database')
-    p.add_argument('--type',    type=int, default=None, dest='agent_type',
-                   help='Override agent mtype for a project-scoped instance (default: 8)')
     p.add_argument('--create-tables', action='store_true', dest='create_tables',
                    help='CREATE TABLE IF NOT EXISTS on startup (safe for new installs)')
     p.add_argument('--notify', action='store_true', default=False,
                    help='Publish RecordSaved(101) to the bus after each successful INSERT. '
                         'Off by default — can also be toggled at runtime via SetNotify(103).')
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    p.add_argument('--debug',     action='store_true')
-    p.add_argument('--permanent', action='store_true',
-                   help='Attach with PERM_KEEP_CONN (set automatically by supervisor for C agents)')
-    args = p.parse_args()
+    args = parse_standard(p)
 
     if args.version:
         print(UMM_VERSION_STR)
@@ -830,12 +821,11 @@ def _main() -> None:
         process_name  = args.name,
         create_tables = args.create_tables,
         notify        = args.notify,
-        agent_type    = args.agent_type,
+        agent_type    = args.type,
     )
     svc._debug_flag = args.debug
     if args.permanent:
-        svc._client.attach_flags = AttachFlag.PERM_KEEP_CONN
-        svc._client.reconnect    = True
+        apply_permanent(svc._client, args)
         svc._client.on_reconnect = svc._on_reconnect
     try:
         svc.run()

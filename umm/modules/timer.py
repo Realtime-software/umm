@@ -512,28 +512,17 @@ def _main() -> None:
         level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    parser = argparse.ArgumentParser(description='UMM Timer service')
-    parser.add_argument('--router', default='localhost', dest='host')
-    parser.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    parser.add_argument('--port',   type=int, default=DEFAULT_PORT)
-    parser.add_argument('--name',   default='Timer')
-    parser.add_argument('--type',   type=int, default=None, dest='agent_type',
-                        help='Override mtype this timer listens on (default: 2)')
-    parser.add_argument('--debug',    action='store_true')
-    parser.add_argument('--permanent', action='store_true',
-                        help='Attach with PERM_KEEP_CONN (set automatically by supervisor for C agents)')
-    args = parser.parse_args()
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    parser = standard_parser('UMM Timer service', default_type=None, default_name='Timer')
+    args = parse_standard(parser)
     if args.version:
         print(UMM_VERSION_STR)
         return
 
     svc = TimerModule(host=args.host, port=args.port, process_name=args.name,
-                      agent_type=args.agent_type)
+                      agent_type=args.type)
     svc._debug_flag = args.debug
-    if args.permanent:
-        svc._client.attach_flags = AttachFlag.PERM_KEEP_CONN
-        svc._client.reconnect = True   # picked up by register_debug_handler
+    apply_permanent(svc._client, args)   # picked up by register_debug_handler
     try:
         svc.run()
     except KeyboardInterrupt:

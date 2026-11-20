@@ -80,7 +80,7 @@ from typing import Dict, List, Optional, Tuple
 from ..agent import UMMAgent, UMMConnectionError
 from ..capability import (make_capability, register_capability_handler,
                           SubtypeSpec, TLVSpec)
-from ..cli import standard_parser, parse_standard
+from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import Channel, MType, UMMMsg, UMMSubType
 from ..core.tlv import TLV, TLV_INT, TLV_STRING, TLV_ROUTER_ID, TLV_ATTID, decode_all
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
@@ -185,6 +185,7 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.shell = self._pick_shell(args.shell)
         self.agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                               agent_mtype=self.mtype, reconnect=True)
+        apply_permanent(self.agent, args)
         self.running: Dict[Tuple[int, int, int], _Running] = {}
         self.lock = threading.Lock()
         self.names: Dict[int, str] = {}

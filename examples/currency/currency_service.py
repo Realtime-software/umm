@@ -183,18 +183,16 @@ def _make_raw(data: bytes, meta: int = 0):
 
 def _main() -> int:
     import argparse
-    ap = argparse.ArgumentParser(description="UMM CurrencyService (Python)")
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    ap = standard_parser('UMM CurrencyService (Python)', default_type=CUR_MTYPE,
+                         default_name='CurrencyService')
     ap.add_argument("host_pos", nargs="?", default=None)
     ap.add_argument("port_pos", nargs="?", type=int, default=None)
-    ap.add_argument("--router", dest="host", default=None)
-    ap.add_argument("--port", type=int, default=None)
-    ap.add_argument("--name", default="CurrencyService")
-    ap.add_argument("--type", type=int, default=CUR_MTYPE, dest="agent_type")
-    ap.add_argument("--debug", action="store_true")
-    a, _ = ap.parse_known_args()
-    host = a.host or a.host_pos or "localhost"
-    port = a.port or a.port_pos or 5300
-    return CurrencyService(host, port, a.name, a.agent_type).run()
+    a = parse_standard(ap)
+    # "currency_service.py HOST PORT" still works
+    host = a.host_pos or a.host
+    port = a.port_pos or a.port
+    return CurrencyService(host, port, a.name, a.type).run()
 
 
 if __name__ == "__main__":

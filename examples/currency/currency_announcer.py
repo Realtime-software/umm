@@ -38,14 +38,15 @@ def announce(cap, host="localhost", port=5300, process_name=None):
 
 if __name__ == "__main__":
     import argparse
-    ap = argparse.ArgumentParser()
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    ap = standard_parser('Announce the currency service capability', default_type=CAPABILITY.mtype,
+                         default_name=f'{CAPABILITY.what}-announcer')
     ap.add_argument("host_pos", nargs="?", default=None)
     ap.add_argument("port_pos", nargs="?", type=int, default=None)
-    ap.add_argument("--router", default=None)
-    ap.add_argument("--port", type=int, default=None)
-    ap.add_argument("--name", default=None)
-    ap.add_argument("--type", type=int, default=None)
-    a, _ = ap.parse_known_args()
-    host = a.router or a.host_pos or "localhost"
-    port = a.port or a.port_pos or 5300
-    sys.exit(announce(CAPABILITY, host, port, process_name=a.name))
+    a = parse_standard(ap)
+    # "...announcer.py HOST PORT" still works; --type moves the advertised mtype
+    from dataclasses import replace
+    host = a.host_pos or a.host
+    port = a.port_pos or a.port
+    sys.exit(announce(replace(CAPABILITY, mtype=a.type), host, port,
+                      process_name=a.name))

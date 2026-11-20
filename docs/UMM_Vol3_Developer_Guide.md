@@ -75,17 +75,18 @@ By default `send()` publishes on the application channel; pass `channel=` to use
 
 ## 1.6 Standard Command-Line Options
 
-`umm/cli.py` gives an agent the standard options — `--router HOST[:PORT]` (default `UMM_ROUTER`, else localhost), `--port`, `--name`, `--type` (the agent's own mtype, which `runumm` passes for `type =` in `umm.conf`), `--debug` and `--version` — long-only and not abbreviable:
+`umm/cli.py` gives an agent the standard options — `--router HOST[:PORT]` (default `UMM_ROUTER`, else localhost), `--port`, `--name`, `--type` (the agent's own mtype, which `runumm` passes for `type =` in `umm.conf`), `--permanent`, `--debug` and `--version` — long-only and not abbreviable. Every supplied agent uses it (Volume 2, §8.13):
 
 ```python
 from umm.agent import UMMAgent
-from umm.cli import standard_parser, parse_standard
+from umm.cli import standard_parser, parse_standard, apply_permanent
 
 p = standard_parser('My sensor', default_type=1234, default_name='MySensor')
 p.add_argument('--interval', type=float, default=1.0)
 args = parse_standard(p)          # adds args.host, fills in args.port
 agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                  agent_mtype=args.type)
+apply_permanent(agent, args)       # honour --permanent
 ```
 
 Use `args.type` wherever the agent would use its fixed mtype, so it can be moved like any other service. `umm/tools/ms.py` is a complete small example.

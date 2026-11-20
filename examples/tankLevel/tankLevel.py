@@ -323,21 +323,17 @@ async def force_empty(msg):
     await _check_errors(ts)
 
 # ── main ──────────────────────────────────────────────────────────────────────
-parser_args = argparse.ArgumentParser(description='UMM Tank Level Agent')
+from umm.cli import standard_parser, parse_standard, apply_permanent
+parser_args = standard_parser('UMM Tank Level Agent', default_type=MT_TANK,
+                              default_name='TankLevelAgent')
 parser_args.add_argument('--tanks',  type=int, default=1,
                          help='Number of tanks to simulate (default 1, numbered 0..N-1)')
-parser_args.add_argument('--router', default='localhost')
-parser_args.add_argument('--port',   type=int, default=DEFAULT_PORT)
-parser_args.add_argument('--name',   default='TankLevelAgent',
-                         help='Agent name shown in GUI and parser (passed by umm_ctl)')
-parser_args.add_argument('--type',   type=int, default=MT_TANK,
-                         help='Agent mtype override (passed by umm_ctl)')
-args = parser_args.parse_args()
+args = parse_standard(parser_args)
 
 tanks: dict[int, TankState] = {n: TankState(n) for n in range(args.tanks)}
 print(f'[TANK] Starting with {args.tanks} tank(s): {list(tanks.keys())}')
 
-agent = UMMAgent(host=args.router, port=args.port,
+agent = UMMAgent(host=args.host, port=args.port,
                  process_name=args.name, agent_mtype=args.type)
 agent.connect()
 register_capability_handler(agent, TANK_CAPABILITY)

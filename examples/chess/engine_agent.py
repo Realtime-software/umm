@@ -315,13 +315,9 @@ def _guard(fn):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description='UMM Chess Engine Agent')
-    p.add_argument('--router',   default='localhost')
-    p.add_argument('--port',     type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',     default='ChessEngine',
-                   help='Agent name shown in GUI and parser (passed by umm_ctl)')
-    p.add_argument('--type',     type=int, default=MT_CHESS_ENGINE,
-                   help='Agent mtype override (passed by umm_ctl)')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Chess Engine Agent', default_type=MT_CHESS_ENGINE,
+                        default_name='ChessEngine')
     p.add_argument('--colour',   default='black',
                    choices=['white', 'black', 'both'],
                    help='side to play (default black; both = self-play)')
@@ -335,8 +331,7 @@ def main() -> None:
     p.add_argument('--game',     type=int, default=1, help='game id (default 1)')
     p.add_argument('--hold',     action='store_true',
                    help='start passive; send EngineGo (2002,101) to begin')
-    p.add_argument('--debug',    action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
 
     # Log to stdout so the runumm per-agent log wrapper captures everything.
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
@@ -346,7 +341,7 @@ def main() -> None:
 
     colour = {'white': WHITE, 'black': BLACK, 'both': BOTH}[args.colour]
 
-    agent = UMMAgent(host=args.router, port=args.port,
+    agent = UMMAgent(host=args.host, port=args.port,
                      process_name=args.name, agent_mtype=args.type)
     agent.connect()
     register_capability_handler(agent, ENGINE_CAPABILITY)

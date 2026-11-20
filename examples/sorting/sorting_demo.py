@@ -828,19 +828,16 @@ def main() -> None:
         level   = logging.INFO,
         format  = '%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    p = argparse.ArgumentParser(description='Sorting machine simulation agents')
-    p.add_argument('--router', default='localhost')
-    p.add_argument('--port',   type=int, default=5000)
-    p.add_argument('--name',   default='SortingAgents',
-                   help='Process name shown on the bus')
-    p.add_argument('--debug',  action='store_true')
-    args = p.parse_args()
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('Sorting machine simulation agents', default_type=None,
+                        default_name='SortingAgents', type_option=False)
+    args = parse_standard(p)
 
     agents = [
-        ConveyorSim(args.router, args.port),
-        BarcodeSimulator(args.router, args.port),
-        BinMonitor(args.router, args.port),
-        DiverterSim(args.router, args.port),
+        ConveyorSim(args.host, args.port),
+        BarcodeSimulator(args.host, args.port),
+        BinMonitor(args.host, args.port),
+        DiverterSim(args.host, args.port),
     ]
     for agent in agents:
         agent._debug_flag = args.debug
@@ -865,7 +862,7 @@ def main() -> None:
         threads.append(t)
         time.sleep(0.1)   # stagger connections
 
-    print(f"\nSorting machine simulation running on {args.router}:{args.port}")
+    print(f"\nSorting machine simulation running on {args.host}:{args.port}")
     print("Agents:", ", ".join(type(a).__name__ for a in agents))
     print()
     print("To drive the simulation, in another terminal:")

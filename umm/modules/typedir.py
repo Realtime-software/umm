@@ -69,9 +69,14 @@ class TypeDirModule(DebugMixin, VersionMixin, ShutdownMixin):
     client on the network can discover and register types.
     """
 
-    def __init__(self, host: str = 'localhost', port: int = 5000,
+    def __init__(self, host: str = 'localhost', port: int = DEFAULT_PORT,
                  process_name: str = 'TypeDirectory',
-                 min_user_id: int = 100) -> None:
+                 min_user_id: int = 100,
+                 agent_type: Optional[int] = None) -> None:
+        # One type directory per process: --type moves this module's mtype.
+        global MT_TYPEDIR
+        if agent_type is not None:
+            MT_TYPEDIR = agent_type
         self.host         = host
         self.port         = port
         self.process_name = process_name
@@ -213,19 +218,13 @@ def _main() -> None:
         level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    parser = argparse.ArgumentParser(description='UMM Type Directory service')
-    parser.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    parser.add_argument('--router',   default='localhost', dest='host')
-    parser.add_argument('--port',     type=int, default=5000)
-    parser.add_argument('--name',     default='TypeDirectory')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    parser = standard_parser('UMM Type Directory service', default_type=int(MT_TYPEDIR),
+                             default_name='TypeDirectory')
     parser.add_argument('--min-id',   type=int, default=100, dest='min_user_id')
     parser.add_argument('--typedir',  action='append', default=[],
                         help='Extra type plugin directories')
-    parser.add_argument('--debug',    action='store_true')
-    parser.add_argument('--permanent', action='store_true',
-                        help='Attach with PERM_KEEP_CONN (set automatically by supervisor for C agents)')
-    args = parser.parse_args()
+    args = parse_standard(parser)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -234,11 +233,10 @@ def _main() -> None:
         _global_registry.add_search_dir(d)
 
     svc = TypeDirModule(host=args.host, port=args.port,
-                        process_name=args.name, min_user_id=args.min_user_id)
+                        process_name=args.name, min_user_id=args.min_user_id,
+                        agent_type=args.type)
     svc._debug_flag = args.debug
-    if args.permanent:
-        svc._client.attach_flags = AttachFlag.PERM_KEEP_CONN
-        svc._client.reconnect = True
+    apply_permanent(svc._client, args)
     try:
         svc.run()
     except KeyboardInterrupt:

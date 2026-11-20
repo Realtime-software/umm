@@ -33,7 +33,7 @@ from typing import Iterator
 from ..agent import UMMAgent, UMMConnectionError
 from ..capability import (make_capability, register_capability_handler,
                           SubtypeSpec, TLVSpec)
-from ..cli import standard_parser, parse_standard
+from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import MType, MAX_MSG_SIZE
 from ..core.tlv import TLV, TLV_INT, TLV_STRING
 
@@ -109,6 +109,7 @@ def main(argv=None) -> int:
 
     agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                      agent_mtype=args.type)
+    apply_permanent(agent, args)
     try:
         agent.connect()
     except UMMConnectionError as exc:

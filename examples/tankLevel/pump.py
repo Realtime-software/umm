@@ -125,16 +125,11 @@ async def on_command(msg):
     )
 
 # ── main ──────────────────────────────────────────────────────────────────────
-p = argparse.ArgumentParser(description='UMM Pump Agent')
-p.add_argument('--router', default='localhost')
-p.add_argument('--port',   type=int, default=DEFAULT_PORT)
-p.add_argument('--name',   default='PumpAgent',
-               help='Agent name shown in GUI and parser (passed by umm_ctl)')
-p.add_argument('--type',   type=int, default=MT_PUMP,
-               help='Agent mtype override (passed by umm_ctl)')
-args = p.parse_args()
+from umm.cli import standard_parser, parse_standard, apply_permanent
+p = standard_parser('UMM Pump Agent', default_type=MT_PUMP, default_name='PumpAgent')
+args = parse_standard(p)
 
-agent = UMMAgent(host=args.router, port=args.port,
+agent = UMMAgent(host=args.host, port=args.port,
                  process_name=args.name, agent_mtype=args.type)
 agent.connect()
 register_capability_handler(agent, PUMP_CAPABILITY)

@@ -179,6 +179,8 @@ $ ./runumm help parser                     # the agent's own options
 
 `--debug` and `--config` are `runumm`'s own options; put them before the command (`./runumm --debug start`), or after `--` if you mean the agent's.
 
+Every agent takes the same standard options — `--router`, `--port`, `--name`, `--type` (its mtype), `--permanent`, `--debug`, `--version` — in full; abbreviations such as `--deb` are refused (Volume 2, §8.13). Run outside `runumm`, an agent finds the router from `UMM_ROUTER`.
+
 # 3 Watching and Talking to the Bus
 
 ## 3.1 The Console

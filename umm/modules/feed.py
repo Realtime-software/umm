@@ -382,7 +382,13 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         port:           int = DEFAULT_PORT,
         process_name:   str = 'Feed',
         debug:          bool = False,
+        agent_type:     Optional[int] = None,
     ) -> None:
+        # One feed agent per process: --type moves its control mtype; items
+        # follow on the next mtype up.
+        global MT_FEED, MT_FEED_ITEM
+        if agent_type is not None:
+            MT_FEED, MT_FEED_ITEM = agent_type, agent_type + 1
         if not _FEEDPARSER_OK:
             raise ImportError(
                 "The 'feedparser' package is required.\n"
@@ -475,7 +481,7 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             sys.exit(1)
 
         # Standard mixin handlers
-        self.register_capability_handler(self._client)
+        self.register_capability_handler(self._client, mtype_override=MT_FEED)
         self.register_version_handler(self._client, MT_FEED)
         self.register_debug_handler(self._client, MT_FEED, debug=self._debug_flag)
         self.register_shutdown_handler(self._client, MT_FEED)
@@ -806,16 +812,13 @@ def _main() -> None:
         level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    p = argparse.ArgumentParser(description='UMM Feed agent — RSS/Atom to UMM bridge')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Feed agent — RSS/Atom to UMM bridge',
+                        default_type=MT_FEED, default_name='Feed')
+    p.epilog = 'With --type N, control messages use mtype N and items N + 1.'
     p.add_argument('--config', default='feed.conf',
                    help='Config file (default: feed.conf)')
-    p.add_argument('--router', default='localhost', dest='host')
-    p.add_argument('--port',   type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',   default='Feed')
-    p.add_argument('--debug',  action='store_true', default=False)
-    p.add_argument('--version', action='store_true',
-                   help='Print version and exit')
-    args = p.parse_args()
+    args = parse_standard(p)
 
     if args.version:
         print(f"UMM Feed agent {FEED_CAPABILITY.version}  (UMM {UMM_VERSION_STR})")
@@ -832,7 +835,9 @@ def _main() -> None:
         port         = args.port,
         process_name = args.name,
         debug        = args.debug,
+        agent_type   = args.type,
     )
+    apply_permanent(feed._client, args)
     try:
         feed.run()
     except UMMConnectionError as exc:

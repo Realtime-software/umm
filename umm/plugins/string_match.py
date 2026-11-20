@@ -108,21 +108,17 @@ class StringMatchPlugin(MatchPluginBase):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description='UMM string match plugin')
-    p.add_argument('--router',      default='localhost')
-    p.add_argument('--port',        type=int, default=5000)
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM string match plugin', default_type=None,
+                        default_name='StringMatch', type_option=False)
     p.add_argument('--plugin-port', type=int, default=0, dest='plugin_port')
-    p.add_argument('--name',        default='StringMatch')
-    p.add_argument('--debug',       action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.debug else logging.INFO,
-        format='%(asctime)s %(levelname)s [%(name)s] %(message)s',
-    )
+    if not args.debug:          # plugins have always logged at INFO
+        logging.getLogger().setLevel(logging.INFO)
 
     plugin_port = args.plugin_port or (args.port + 1)
-    plugin = StringMatchPlugin(host=args.router, plugin_port=plugin_port)
+    plugin = StringMatchPlugin(host=args.host, plugin_port=plugin_port)
     plugin.NAME = args.name
     try:
         asyncio.run(plugin.run())

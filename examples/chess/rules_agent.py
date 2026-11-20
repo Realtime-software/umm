@@ -337,15 +337,10 @@ def _guard(fn):
 
 
 def main() -> None:
-    p = argparse.ArgumentParser(description='UMM Chess Rules Agent')
-    p.add_argument('--router', default='localhost')
-    p.add_argument('--port',   type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',   default='ChessRules',
-                   help='Agent name shown in GUI and parser (passed by umm_ctl)')
-    p.add_argument('--type',   type=int, default=MT_CHESS_GAME,
-                   help='Agent mtype override (passed by umm_ctl)')
-    p.add_argument('--debug',  action='store_true')
-    args = p.parse_args()
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Chess Rules Agent', default_type=MT_CHESS_GAME,
+                        default_name='ChessRules')
+    args = parse_standard(p)
 
     # Log to stdout so the runumm per-agent log wrapper captures everything
     # (the Session-33 tank lesson: stderr output is lost under supervision).
@@ -354,7 +349,7 @@ def main() -> None:
                         format='%(asctime)s %(name)s %(levelname)s %(message)s')
     register_chess_metas()
 
-    agent = UMMAgent(host=args.router, port=args.port,
+    agent = UMMAgent(host=args.host, port=args.port,
                      process_name=args.name, agent_mtype=args.type)
     agent.connect()
     register_capability_handler(agent, RULES_CAPABILITY)

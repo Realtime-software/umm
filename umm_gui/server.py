@@ -45,7 +45,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 from umm.agent import UMMAgent
 from umm.core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING
 from umm.core.meta import meta_registry
-from umm.core.messages import MType, Channel, UMM_VERSION_STR, DEFAULT_PORT
+from umm.core.messages import MType, Channel, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from umm.core.registry import registry
 from umm.types.builtin import BUILTIN_TYPES       # Bool, Int, Char, UTime etc.
 from umm.types.manufacturing import MANUFACTURING_TYPES
@@ -324,7 +324,8 @@ class ClientSession:
         self.agent = UMMAgent(
             host=srv.umm_host, port=srv.umm_port,
             process_name=self.name,
-            agent_mtype=int(MType.GUI),
+            agent_mtype=srv.mtype,
+            flags=int(AttachFlag.PERM_KEEP_CONN) if srv.permanent else 0,
             reconnect=True,
             on_reconnect=_on_reconnect)
         ok = self.agent.connect()
@@ -340,7 +341,7 @@ class ClientSession:
 
         cap = make_capability(
             what        = 'UMMGui',
-            mtype       = int(MType.GUI),
+            mtype       = self.server.mtype,
             description = 'UMM GUI console server — WebSocket bridge and HTTP file server.',
             version     = '1.0.0',
             author      = 'Realtime Software Pty Ltd',
@@ -349,15 +350,15 @@ class ClientSession:
         register_capability_handler(self.agent, cap)
 
         dbg = DebugMixin()
-        dbg.register_debug_handler(self.agent, int(MType.GUI))
+        dbg.register_debug_handler(self.agent, self.server.mtype)
 
         ver = VersionMixin()
         ver.AGENT_VERSION = '1.0.0'
         ver.GROUP_VERSION = '1.0.0'
-        ver.register_version_handler(self.agent, int(MType.GUI))
+        ver.register_version_handler(self.agent, self.server.mtype)
 
         sdn = ShutdownMixin()
-        sdn.register_shutdown_handler(self.agent, int(MType.GUI))
+        sdn.register_shutdown_handler(self.agent, self.server.mtype)
 
     async def register_permanent_subs(self) -> None:
         """Register this session's capability/list/version response handlers.
@@ -405,10 +406,13 @@ class ClientSession:
 
 
 class GUIServer:
-    def __init__(self, umm_host: str, umm_port: int, gui_port: int) -> None:
+    def __init__(self, umm_host: str, umm_port: int, gui_port: int,
+                 mtype: int = int(MType.GUI), permanent: bool = False) -> None:
         self.umm_host  = umm_host
         self.umm_port  = umm_port
         self.gui_port  = gui_port
+        self.mtype     = mtype        # each browser session's agent uses this
+        self.permanent = permanent
         # One ClientSession per connected WebSocket.
         self._clients: Dict[Any, ClientSession] = {}
         self._loop: Optional[asyncio.AbstractEventLoop] = None
@@ -1058,11 +1062,9 @@ def main() -> None:
     import argparse
     logging.basicConfig(level=logging.WARNING,
                         format='%(levelname)s %(name)s: %(message)s')
-    p = argparse.ArgumentParser(description='UMM GUI Server')
-    p.add_argument('--router',   default='localhost', dest='umm_host')
-    p.add_argument('--port',     type=int, default=DEFAULT_PORT, dest='umm_port')
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM GUI Server', default_type=int(MType.GUI),
+                        default_name='UMMGui')
     p.add_argument('--gui-port', type=int, default=8765)
     p.add_argument('--names',    default=None,
                    help='Extra names file to load (in addition to umm_names.conf)')
@@ -1071,8 +1073,7 @@ def main() -> None:
                         'to the GUI message display (project.conf at the '
                         'project root is always loaded first; last file wins). '
                         'e.g. --project examples/chess/chess.conf')
-    p.add_argument('--debug',    action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -1086,7 +1087,8 @@ def main() -> None:
                 logger.warning('project %s: %s', pf, w)
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
-    server = GUIServer(args.umm_host, args.umm_port, args.gui_port)
+    server = GUIServer(args.host, args.port, args.gui_port,
+                       mtype=args.type, permanent=args.permanent)
     try:
         asyncio.run(server.serve())
     except KeyboardInterrupt:

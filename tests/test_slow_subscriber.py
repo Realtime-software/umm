@@ -56,8 +56,8 @@ class _RouterThread:
 
     def __init__(self, port: int = 0, **router_kwargs) -> None:
         self.port   = port or _free_port()
-        self.router = UMMRouter(port=self.port, host='127.0.0.1',
-                                plugin_port=-1, **router_kwargs)
+        router_kwargs.setdefault('plugin_port', -1)      # no plugins unless asked
+        self.router = UMMRouter(port=self.port, host='127.0.0.1', **router_kwargs)
         self.loop   = asyncio.new_event_loop()
         self._task  = None
         self.thread = threading.Thread(target=self._run, daemon=True)

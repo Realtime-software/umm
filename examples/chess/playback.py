@@ -647,7 +647,9 @@ def _guard(fn):
 # ── wiring ─────────────────────────────────────────────────────────────────────
 
 def main() -> None:
-    p = argparse.ArgumentParser(description='UMM Chess Playback Agent')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Chess Playback Agent', default_type=MT_CHESS_PLAYBACK,
+                        default_name='ChessPlayback')
     p.add_argument('--file',     default=None, metavar='REC',
                    help='parser --record JSON-lines file to play')
     p.add_argument('--game',     type=int, default=None,
@@ -665,21 +667,14 @@ def main() -> None:
     p.add_argument('--hold',     action='store_true',
                    help='load but wait for a PlaybackPlay message '
                         '(default: start playing immediately)')
-    p.add_argument('--router',   default='localhost')
-    p.add_argument('--port',     type=int, default=DEFAULT_PORT)
-    p.add_argument('--name',     default='ChessPlayback',
-                   help='Agent name shown in GUI and parser (passed by umm_ctl)')
-    p.add_argument('--type',     type=int, default=MT_CHESS_PLAYBACK,
-                   help='Agent mtype override (passed by umm_ctl)')
-    p.add_argument('--debug',    action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
 
     logging.basicConfig(level=logging.DEBUG if args.debug else logging.INFO,
                         stream=sys.stdout,
                         format='%(asctime)s %(name)s %(levelname)s %(message)s')
     register_chess_metas()
 
-    agent = UMMAgent(host=args.router, port=args.port,
+    agent = UMMAgent(host=args.host, port=args.port,
                      process_name=args.name, agent_mtype=args.type)
     agent.connect()
     register_capability_handler(agent, PLAYBACK_CAPABILITY)

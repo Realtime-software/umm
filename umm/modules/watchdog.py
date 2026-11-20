@@ -313,14 +313,9 @@ def _main() -> None:
         level  = logging.WARNING,
         format = '%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    p = argparse.ArgumentParser(
-        description='UMM Watchdog — monitors critical agent liveness')
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    p.add_argument('--router',        default='localhost', dest='host')
-    p.add_argument('--port',          type=int, default=5000)
-    p.add_argument('--name',          default='Watchdog',
-                   help='Agent process name')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Watchdog — monitors critical agent liveness',
+                        default_type=None, default_name='Watchdog', type_option=False)
     p.add_argument('--watch',         action='append', nargs='+',
                    metavar=('MTYPE', 'RESTART_CMD'),
                    help='Watch mtype [restart_cmd]. '
@@ -329,10 +324,7 @@ def _main() -> None:
                    help='mtype to send alert messages on (0=disabled)')
     p.add_argument('--alert-subtype', type=int, default=199,
                    help='subtype for alert messages (default 199=OperatorMessage)')
-    p.add_argument('--debug',         action='store_true')
-    p.add_argument('--permanent',     action='store_true',
-                   help='Attach with PERM_KEEP_CONN (set automatically by supervisor for C agents)')
-    args = p.parse_args()
+    args = parse_standard(p)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -345,9 +337,7 @@ def _main() -> None:
         name          = args.name,
     )
     watcher._debug_flag = args.debug
-    if args.permanent:
-        watcher._client.attach_flags = AttachFlag.PERM_KEEP_CONN
-        watcher._client.reconnect = True
+    apply_permanent(watcher._client, args)
 
     if args.watch:
         for spec in args.watch:

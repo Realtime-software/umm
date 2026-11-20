@@ -374,7 +374,12 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                  port:         int   = DEFAULT_PORT,
                  config:       str   = 'supervisor.conf',
                  max_restarts: int   = DEFAULT_MAX_RESTARTS,
-                 name:         str   = 'Supervisor') -> None:
+                 name:         str   = 'Supervisor',
+                 agent_type:   Optional[int] = None) -> None:
+        # One supervisor per process: --type moves this module's mtype.
+        global MT_SUPERVISOR
+        if agent_type is not None:
+            MT_SUPERVISOR = agent_type
         self.host         = host
         self.port         = port
         self.config_path  = config
@@ -419,7 +424,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             return
 
         # Register standard handlers
-        self.register_capability_handler(self._client)
+        self.register_capability_handler(self._client, mtype_override=MT_SUPERVISOR)
         self.register_debug_handler(self._client, MT_SUPERVISOR,
                                     debug=getattr(self, '_debug_flag', False))
         self.register_version_handler(self._client, MT_SUPERVISOR)
@@ -960,23 +965,16 @@ def _main() -> None:
         level  = logging.WARNING,
         format = '%(asctime)s %(levelname)-7s [%(name)s] %(message)s',
     )
-    p = argparse.ArgumentParser(description='UMM Supervisor')
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    p.add_argument('--router',       default='localhost', dest='host',
-                   help='Router hostname (default: localhost)')
-    p.add_argument('--port',         type=int, default=DEFAULT_PORT,
-                   help=f'Router port (default: {DEFAULT_PORT})')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser('UMM Supervisor', default_type=MT_SUPERVISOR,
+                        default_name='Supervisor')
     p.add_argument('--config',       default='supervisor.conf',
                    help='Path to supervisor.conf (default: supervisor.conf)')
     p.add_argument('--max-restarts', type=int, default=DEFAULT_MAX_RESTARTS,
                    dest='max_restarts',
                    help=f'Max restart attempts per agent '
                         f'(default: {DEFAULT_MAX_RESTARTS})')
-    p.add_argument('--name',         default='Supervisor',
-                   help='Agent name on the bus')
-    p.add_argument('--debug',        action='store_true')
-    args = p.parse_args()
+    args = parse_standard(p)
 
     if args.version:
         print(UMM_VERSION_STR)
@@ -991,7 +989,9 @@ def _main() -> None:
         config       = args.config,
         max_restarts = args.max_restarts,
         name         = args.name,
+        agent_type   = args.type,
     )
+    apply_permanent(sup._client, args)
     sup._debug_flag = args.debug
 
     try:

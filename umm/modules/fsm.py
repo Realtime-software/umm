@@ -924,25 +924,16 @@ def _main() -> None:
         level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
-    parser = argparse.ArgumentParser(description='UMM Finite State Machine')
-    parser.add_argument('--version', action='store_true',
-                   help='Show version and exit')
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    parser = standard_parser('UMM Finite State Machine', default_type=None, default_name='FSM')
     parser.add_argument('--config',  required=True, help='FSM config file (.fsm)')
-    parser.add_argument('--router',  default='localhost', dest='host')
-    parser.add_argument('--port',    type=int, default=5000)
-    parser.add_argument('--name',    default='FSM')
-    parser.add_argument('--type',    type=int, default=None, dest='agent_type',
-                        help='Override agent mtype for a project-scoped instance (default: 5)')
-    parser.add_argument('--debug',     action='store_true')
-    parser.add_argument('--permanent', action='store_true',
-                        help='Attach with PERM_KEEP_CONN (set automatically by supervisor for C agents)')
     parser.add_argument('--subscriptions', choices=['all', 'per-state'], default='all',
                         help="Subscription strategy: 'all' (default) registers every "
                              "trigger once and filters by state in the FSM; 'per-state' "
                              "subscribes only to the current state's triggers (router-side "
                              "content filtering) and re-syncs on each transition. A "
                              "SUBSCRIPTIONS directive in the .fsm file overrides this.")
-    args = parser.parse_args()
+    args = parse_standard(parser)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -950,11 +941,9 @@ def _main() -> None:
     fsm = FSMModule(config_file=args.config, host=args.host,
                     port=args.port, process_name=args.name,
                     per_state_subs=(args.subscriptions == 'per-state'),
-                    agent_type=args.agent_type)
+                    agent_type=args.type)
     fsm._debug_flag = args.debug
-    if args.permanent:
-        fsm._client.attach_flags = AttachFlag.PERM_KEEP_CONN
-        fsm._client.reconnect = True
+    apply_permanent(fsm._client, args)
     try:
         fsm.run()
     except KeyboardInterrupt:

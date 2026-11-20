@@ -686,7 +686,21 @@ Several umm_cmd agents on one mtype all run every command — a broadcast to tho
 
 ## 8.13 Standard Agent Options
 
-Agents built with `umm/cli.py` — umm_ms and umm_cmd so far — share one set of long options: `--router HOST[:PORT]` (default: `UMM_ROUTER`, else localhost), `--port N`, `--name NAME`, `--type MTYPE` (the agent's own mtype; this is what `runumm` passes for `type =` in `umm.conf`), `--debug` and `--version`. Options are long-only (`-h` for help is the one short form) and cannot be abbreviated.
+Every supplied agent and example takes the same standard options, from `umm/cli.py`:
+
+| **Option** | **Meaning** |
+|---|---|
+| `--router HOST[:PORT]` | Router to connect to. Default: `UMM_ROUTER`, else `localhost`. |
+| `--port N` | Router port. Default: from `UMM_ROUTER` or `umm.conf`, else 5300. |
+| `--name NAME` | Process name on the bus. |
+| `--type MTYPE` | The agent's own mtype — this is what `runumm` passes for `type =` in `umm.conf`. |
+| `--permanent` | Attach as a permanent agent: the router keeps its messages while it is away, and it reconnects. The supervisor adds this for agents marked `C`. |
+| `--debug` | Verbose logging. |
+| `--version` | Print the UMM version and exit. |
+
+Options are long-only (`-h` for help is the one short form) and cannot be abbreviated, so a mistyped option is an error rather than a guess. Agent-specific options are unchanged.
+
+`--type` moves every service with an mtype of its own: timer (2), FSM (5), database (8), type directory (10), supervisor (12), GUI server (13 — used by each browser session's agent), feed (14; its items move to the next mtype up), umm_ms (16), umm_cmd (17), the send tool (its attach mtype; `--attach-mtype` still works), and the example agents. The parser, the watchdog, the match plugins and the sorting simulation have no mtype of their own and so no `--type`.
 
 # Appendix A — mtype Namespace
 

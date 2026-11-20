@@ -9,8 +9,14 @@ Every agent built with this helper accepts the same long options:
     --port N               router port (default: UMM_ROUTER, umm.conf, else 5300)
     --name NAME            process name on the bus
     --type N               the agent's own mtype (default: the agent's built-in one)
+    --permanent            attach as a permanent agent: the router keeps its
+                           messages while it is away; reconnect automatically
+                           (the supervisor adds this for agents marked C)
     --debug                verbose logging
     --version              print the UMM version and exit
+
+Agents with no mtype of their own (the parser, the match plugins) omit
+``--type``.
 
 Options are long-only (``-h`` for help is the one short form) and may not be
 abbreviated, so ``--ty 5`` is an error rather than silently meaning
@@ -22,7 +28,9 @@ key in umm.conf.
     p = standard_parser('My agent', default_type=1234, default_name='MyAgent')
     p.add_argument('--my-option', ...)
     args = parse_standard(p)
-    agent = UMMAgent(host=args.host, port=args.port, process_name=args.name)
+    agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
+                     agent_mtype=args.type)
+    apply_permanent(agent, args)
 """
 
 from __future__ import annotations
@@ -44,9 +52,15 @@ def _env_router_host() -> str:
     return host.strip() or 'localhost'
 
 
-def standard_parser(description: str, default_type: int,
-                    default_name: str, **kwargs) -> argparse.ArgumentParser:
-    """An ArgumentParser with the standard UMM agent options."""
+def standard_parser(description: str, default_type: Optional[int],
+                    default_name: str, type_option: bool = True,
+                    **kwargs) -> argparse.ArgumentParser:
+    """An ArgumentParser with the standard UMM agent options.
+
+    ``default_type=None`` means the agent picks its own default mtype
+    (``args.type`` is then None unless given).  ``type_option=False`` leaves
+    ``--type`` out, for agents with no mtype of their own.
+    """
     kwargs.setdefault('allow_abbrev', False)
     p = argparse.ArgumentParser(description=description, **kwargs)
     g = p.add_argument_group('standard UMM options')
@@ -56,8 +70,13 @@ def standard_parser(description: str, default_type: int,
                    help=f'Router port (default: from UMM_ROUTER or umm.conf, else {DEFAULT_PORT})')
     g.add_argument('--name', default=default_name,
                    help=f'Process name on the bus (default: {default_name})')
-    g.add_argument('--type', type=int, default=default_type, metavar='MTYPE',
-                   help=f"This agent's mtype (default: {default_type})")
+    if type_option:
+        shown = default_type if default_type is not None else "the agent's built-in mtype"
+        g.add_argument('--type', type=int, default=default_type, metavar='MTYPE',
+                       help=f"This agent's mtype (default: {shown})")
+    g.add_argument('--permanent', action='store_true',
+                   help='Attach as a permanent agent (messages kept while away; '
+                        'reconnects). Added by the supervisor for agents marked C.')
     g.add_argument('--debug', action='store_true', help='Verbose logging')
     g.add_argument('--version', action='store_true', help='Show version and exit')
     return p
@@ -85,7 +104,17 @@ def parse_standard(parser: argparse.ArgumentParser,
     args.port = port if port is not None else DEFAULT_PORT
 
     logging.basicConfig(
-        level=logging.DEBUG if args.debug else logging.WARNING,
+        level=logging.WARNING,
         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s',
     )
+    if args.debug:                 # also when the agent configured logging first
+        logging.getLogger().setLevel(logging.DEBUG)
     return args
+
+
+def apply_permanent(agent, args: argparse.Namespace) -> None:
+    """Honour ``--permanent`` on a (not yet connected) UMMAgent."""
+    if getattr(args, 'permanent', False):
+        from .core.messages import AttachFlag
+        agent.attach_flags = int(agent.attach_flags) | int(AttachFlag.PERM_KEEP_CONN)
+        agent.reconnect = True

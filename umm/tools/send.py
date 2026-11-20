@@ -730,8 +730,9 @@ def _main() -> None:
         format='%(levelname)s %(name)s: %(message)s',
     )
 
-    p = argparse.ArgumentParser(
-        description='UMM Send — inject messages into a UMM system',
+    from umm.cli import standard_parser, parse_standard, apply_permanent
+    p = standard_parser(
+        'UMM Send — inject messages into a UMM system', None, 'UMMSend',
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
@@ -751,21 +752,13 @@ Examples:
   python3 -m umm.tools.send --port 5100 --file scenario.umm
 """)
 
-    p.add_argument('--version', action='store_true',
-                   help='Show version and exit')
-    p.add_argument('--router',  default='localhost', dest='host')
-    p.add_argument('--port',    type=int, default=DEFAULT_PORT)
     p.add_argument('--mtype',   type=int, default=None,
                    help='Message type (can also be first positional arg)')
     p.add_argument('--subtype', type=int, default=None,
                    help='Message sub-type (can also be second positional arg)')
-    p.add_argument('--name',    default='UMMSend')
     p.add_argument('--trusted', action='store_true',
                    help='Attach as a trusted agent (AttachFlag.TRUSTED) — '
                         'required to send privileged commands such as system shutdown')
-    p.add_argument('--attach-mtype', type=int, default=None, metavar='MTYPE',
-                   help='Advertise a specific agent mtype on attach '
-                        '(default: let router assign)')
 
     # Modes
     p.add_argument('--interactive', '-i', action='store_true',
@@ -806,13 +799,14 @@ Examples:
                         '(default: 0.5) — increase if subscribers miss messages')
     p.add_argument('--typedir', action='append', default=[],
                    help='Extra type plugin directories')
-    p.add_argument('--debug', action='store_true')
 
     # Positional: mtype,subtype TLV TLV ...
     p.add_argument('args', nargs='*',
                    help='mtype,subtype [TypeName [op] value ...]')
 
-    args = p.parse_args()
+    p.add_argument('--attach-mtype', type=int, dest='type', metavar='MTYPE',
+                   help='Same as --type (kept for older scripts)')
+    args = parse_standard(p)
     if args.version:
         print(UMM_VERSION_STR)
         return
@@ -828,7 +822,9 @@ Examples:
     attach_flags = int(AttachFlag.TRUSTED) if args.trusted else 0
     agent = UMMAgent(host=args.host, port=args.port,
                      process_name=args.name,
-                     flags=attach_flags)
+                     flags=attach_flags,
+                     agent_mtype=args.type or 0)
+    apply_permanent(agent, args)
     if not agent.connect():
         print("ERROR: Could not connect to router")
         sys.exit(1)
