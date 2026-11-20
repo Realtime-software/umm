@@ -14,7 +14,7 @@
  *   ./sensor --host localhost --port 5300 --mode publish
  *   ./sensor --host localhost --port 5300 --mode subscribe --threshold 80.0
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_agent.h"

@@ -34,7 +34,7 @@ def build_capability(instance: str = "currency") -> "object":
         description = "Currency arithmetic on integer minor units: exact "
                       "fixed-point, ISO-4217 scale, selectable rounding, and "
                       "no-remainder allocation. Results include packed COMP-3 (BCD).",
-        author      = "Realtime Software",
+        author      = "Philip Braham",
         version     = "1.0",
         subtypes    = [
             SubtypeSpec(

@@ -81,7 +81,7 @@ FSM_CAPABILITY = make_capability(
         "restart from config, or query the current state."
     ),
     version  = "1.0.1",
-    author   = "Realtime Software Pty Ltd",
+    author   = "Philip Braham",
     subtypes = [
         SubtypeSpec(
             subtype     = ST_FSM_FORCE,           # 101

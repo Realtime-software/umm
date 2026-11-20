@@ -344,7 +344,7 @@ class ClientSession:
             mtype       = self.server.mtype,
             description = 'UMM GUI console server — WebSocket bridge and HTTP file server.',
             version     = '1.0.0',
-            author      = 'Realtime Software Pty Ltd',
+            author      = 'Philip Braham',
             subtypes    = [],
         )
         register_capability_handler(self.agent, cap)

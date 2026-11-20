@@ -419,6 +419,16 @@ UMMProject/
 
 ---
 
+## Licence
+
+UMM is © Philip Braham and published under the **Business Source Licence 1.1**
+(see `LICENSE`). It is free for development, testing, evaluation, education,
+personal and hobby use, and open source projects. Production use that
+generates commercial revenue needs a commercial licence — contact
+realtime@gmail.com. On 1 July 2030 the licence changes to the Apache Licence 2.0.
+
+---
+
 ## Where to read next
 
 - **Setting up or running a system?** The Startup Guide.

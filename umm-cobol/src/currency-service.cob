@@ -21,7 +21,7 @@
       *> pulls decoded native values by position and builds replies field
       *> by field.
       *>
-      *> (c) Realtime Software Pty Ltd.  MIT licence.
+      *> (c) Philip Braham.  Business Source Licence 1.1 - see LICENSE.
       *>****************************************************************
        IDENTIFICATION DIVISION.
        PROGRAM-ID. CURRENCY-SERVICE.

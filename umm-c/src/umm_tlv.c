@@ -1,7 +1,7 @@
 /**
  * umm_tlv.c  —  TLV encode / decode implementation.
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_tlv.h"

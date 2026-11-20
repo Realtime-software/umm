@@ -62,7 +62,7 @@ def capability(mtype: int, name: str):
                             TLVSpec(TLV_INT, 'request_id', 'As for Line.'),
                             TLVSpec(TLV_INT, 'count', 'Lines (or chunks) sent.')]),
         ],
-        author='Realtime Software Pty Ltd',
+        author='Philip Braham',
     )
 
 

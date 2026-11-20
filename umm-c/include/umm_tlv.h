@@ -4,7 +4,7 @@
  * All encode functions write into a caller-supplied buffer.
  * All decode functions read from a const byte buffer.
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #pragma once

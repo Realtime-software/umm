@@ -10,7 +10,7 @@
  * or implement the UMMListener vtable for other transports (Bluetooth,
  * UNIX sockets, shared memory).
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #pragma once

@@ -725,7 +725,7 @@ TIMER_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author = "Realtime Software Pty Ltd",
+    author = "Philip Braham",
 )
 
 FSM_CAPABILITY = make_capability(
@@ -744,7 +744,7 @@ FSM_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author = "Realtime Software Pty Ltd",
+    author = "Philip Braham",
 )
 
 TYPEDIR_CAPABILITY = make_capability(
@@ -775,7 +775,7 @@ TYPEDIR_CAPABILITY = make_capability(
                     output_tlvs=[TLVSpec(type_id=8, name="Char",
                                           description="JSON descriptor of new type.")]),
     ],
-    author = "Realtime Software Pty Ltd",
+    author = "Philip Braham",
 )
 
 BRIDGE_CAPABILITY = make_capability(
@@ -796,7 +796,7 @@ BRIDGE_CAPABILITY = make_capability(
                     output_tlvs=[TLVSpec(type_id=8, name="Char",
                                           description="JSON: router addresses, subscription counts.")]),
     ],
-    author = "Realtime Software Pty Ltd",
+    author = "Philip Braham",
 )
 
 SUPERVISOR_CAPABILITY = make_capability(
@@ -857,7 +857,7 @@ SUPERVISOR_CAPABILITY = make_capability(
                         TLVSpec(type_id=2, name="Int",  description="Attempt count."),
                     ]),
     ],
-    author = "Realtime Software Pty Ltd",
+    author = "Philip Braham",
 )
 
 BUILTIN_CAPABILITIES: Dict[int, AgentCapability] = {

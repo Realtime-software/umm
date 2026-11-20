@@ -12,7 +12,7 @@
  *     positionally; conditions with a non-zero meta match by (type_id, meta)
  *     key, so several conditions on one key AND together (e.g. a range).
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_router.h"
@@ -1590,7 +1590,7 @@ static void handle_capability_query(UMMRouter *r, const uint8_t *payload, size_t
         "subscription registration, and message delivery. Publishes lifecycle events "
         "and responds to system queries.\", "
         "\"attach_id\": \"%u.0\", \"subtypes\": %s, "
-        "\"author\": \"Realtime Software Pty Ltd\", "
+        "\"author\": \"Philip Braham\", "
         "\"notes\": \"C router. Basic message checks: %s (only Attach/Detach before "
         "Attach; router-only messages refused on the app bus; refusals answered with "
         "SysError). Largest payload %u bytes; a message larger than %u bytes is "

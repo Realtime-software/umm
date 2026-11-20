@@ -154,7 +154,7 @@ def capability(mtype: int, name: str):
             SubtypeSpec(ST_KILL, 'Kill', 'Stop a running command (the whole pipeline).', 'in',
                         input_tlvs=[rid]),
         ],
-        author='Realtime Software Pty Ltd',
+        author='Philip Braham',
     )
 
 

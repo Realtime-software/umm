@@ -1,7 +1,7 @@
 /**
  * umm_cbl.c  —  COBOL-callable veneer over the umm-c agent library.
  *
- * (c) Realtime Software Pty Ltd.  MIT licence.
+ * (c) Philip Braham.  Business Source Licence 1.1 - see LICENSE.
  */
 #include "umm_cbl.h"
 #include "umm_agent.h"

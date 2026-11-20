@@ -10,7 +10,7 @@
  * receives already-decoded native values (C double / int) and hands
  * back a formatted string plus packed-decimal (COMP-3 / BCD) bytes.
  *
- * (c) Realtime Software Pty Ltd.  MIT licence.
+ * (c) Philip Braham.  Business Source Licence 1.1 - see LICENSE.
  */
 #ifndef UMM_CBL_H
 #define UMM_CBL_H

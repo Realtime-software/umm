@@ -1,5 +1,5 @@
 # UMM C Router and Library
-# © Realtime Software Pty Ltd.  MIT licence.
+# © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
 
 CC      = gcc
 CFLAGS  = -std=c11 -Wall -Wextra -Wpedantic -O2 -I include -D_POSIX_C_SOURCE=200112L -D_DEFAULT_SOURCE
@@ -58,7 +58,7 @@ $(OBJS_DIR)/umm_bench: bench/umm_bench.c $(LIB)
 	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
 
 $(OBJS_DIR)/example_sensor: examples/example_sensor.c $(LIB)
-	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS) -lm
+	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
 
 # ── clean ─────────────────────────────────────────────────────────────────────
 

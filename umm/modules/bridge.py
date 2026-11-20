@@ -165,7 +165,7 @@ BRIDGE_CAPABILITY = make_capability(
                                 'bridge. Matches arrive on channel 7 prefixed with the '
                                 'source RouterId.'),
     ],
-    author = 'Realtime Software Pty Ltd',
+    author = 'Philip Braham',
 )
 
 

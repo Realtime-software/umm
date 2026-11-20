@@ -1,7 +1,7 @@
 /**
  * umm_msg.c  —  UMM message encode / decode, and built-in transport implementations.
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_types.h"

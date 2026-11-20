@@ -18,7 +18,7 @@
       *> All wire encoding lives in the C shim (umm_cbl.c); this program
       *> only sees decoded native values and does business logic.
       *>
-      *> (c) Realtime Software Pty Ltd.  MIT licence.
+      *> (c) Philip Braham.  Business Source Licence 1.1 - see LICENSE.
       *>****************************************************************
        IDENTIFICATION DIVISION.
        PROGRAM-ID. DECIMAL-SERVICE.

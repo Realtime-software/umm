@@ -531,7 +531,7 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
                                     'Bool(1=enable, 0=disable). '
                                     'Persists until changed or agent restarts.'),
         ],
-        author = 'Realtime Software Pty Ltd',
+        author = 'Philip Braham',
         notes  = 'Configure subscriptions and column mappings in database.conf.',
     )
 

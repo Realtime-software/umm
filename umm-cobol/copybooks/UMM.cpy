@@ -21,7 +21,7 @@
       *> does not have to parse the wire itself — but the layout is here
       *> so you can.
       *>
-      *> (c) Realtime Software Pty Ltd.  MIT licence.
+      *> (c) Philip Braham.  Business Source Licence 1.1 - see LICENSE.
       *>****************************************************************
 
       *>--- version -------------------------------------------------

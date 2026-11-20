@@ -33,7 +33,7 @@
  *   Value   Length bytes
  *   Padding 0–3 bytes  (zero-padded to next 4-byte boundary)
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #pragma once

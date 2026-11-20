@@ -165,7 +165,7 @@ CONTROL_CAPABILITY = make_capability(
                         TLVSpec(type_id=2, name="Int", required=True,
                                 description="Bin number (1-4, 0=reject bin).")]),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 CONVEYOR_CAPABILITY = make_capability(
@@ -249,7 +249,7 @@ CONVEYOR_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 PHOTOCELL_CAPABILITY = make_capability(
@@ -297,7 +297,7 @@ PHOTOCELL_CAPABILITY = make_capability(
                                 "carried the parcel on, so the feeder may "
                                 "release the next one."),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 BARCODE_CAPABILITY = make_capability(
@@ -358,7 +358,7 @@ BARCODE_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 DIVERTER_CAPABILITY = make_capability(
@@ -388,7 +388,7 @@ DIVERTER_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 BIN_CAPABILITY = make_capability(
@@ -434,7 +434,7 @@ BIN_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 # ── full capability registry for this application ─────────────────────────────
@@ -485,7 +485,7 @@ FEEDER_CAPABILITY = make_capability(
             ],
         ),
     ],
-    author="Realtime Software Pty Ltd",
+    author="Philip Braham",
 )
 
 SORTING_CAPABILITIES = {

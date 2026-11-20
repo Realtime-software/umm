@@ -1041,7 +1041,7 @@ class UMMRouter:
             ),
             "attach_id":   f"{self.router_id}.0",
             "subtypes":    router_subtypes(),
-            "author":      "Realtime Software Pty Ltd",
+            "author":      "Philip Braham",
             "notes":       router_notes(self.max_queue, self.write_timeout,
                                         self.max_msg_size, self.checks),
         }

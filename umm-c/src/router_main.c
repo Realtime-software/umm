@@ -5,7 +5,7 @@
  *   umm_router [--port N] [--host ADDR] [--id SITE.NODE] [--name NAME]
  *              [--unix PATH] [--bluetooth CHANNEL]
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_router.h"

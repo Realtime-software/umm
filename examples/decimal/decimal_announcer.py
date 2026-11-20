@@ -65,7 +65,7 @@ CAPABILITY = make_capability(
     mtype       = DEC_MTYPE,
     description = "Fixed-point decimal arithmetic in COBOL (add/sub/mul/div) "
                   "returning COMP-3 packed-decimal results.",
-    author      = "Realtime Software",
+    author      = "Philip Braham",
     version     = "1.0",
     notes       = "Work is done by the COBOL DecimalService (umm-cobol); this "
                   "descriptor is published on its behalf by a Python side-car.",

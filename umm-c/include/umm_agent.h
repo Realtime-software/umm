@@ -20,7 +20,7 @@
  *
  *   umm_agent_run(ag);   // blocks dispatching callbacks
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #pragma once

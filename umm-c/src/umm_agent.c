@@ -1,7 +1,7 @@
 /**
  * umm_agent.c  —  UMM agent (client) library implementation.
  *
- * © Realtime Software Pty Ltd.  MIT licence.
+ * © Philip Braham.  Business Source Licence 1.1 — see LICENSE.
  */
 
 #include "umm_agent.h"
