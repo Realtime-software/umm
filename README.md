@@ -8,13 +8,13 @@ supervisor, parser, database, feed, inter‑router bridge), a web console, two w
 demos (a parcel‑sorting machine and a tank‑level controller), and a wire‑compatible
 C implementation of the router and client library.
 
-Full documentation is in [`docs/`](docs/):
+The manuals are a separate download, **Manuals.zip**, alongside this project:
 
-- **[Startup Guide](docs/UMM_Startup_Guide.md)** — installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
-- **[Volume 1 — Introduction & Concepts](docs/UMM_Vol1_Introduction.md)** — start here to learn what UMM is.
-- **[Volume 2 — The UMM System (Reference)](docs/UMM_Vol2_Reference.md)** — architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
-- **[Volume 3 — Building UMM Agents (Developer Guide)](docs/UMM_Vol3_Developer_Guide.md)** — writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
-- **[UMM in the Classroom — Six Graded Projects](docs/UMM_Teaching_Projects.md)** — a project ladder for teaching programming and system design with UMM.
+- **Startup Guide** (`UMM_Startup_Guide.md`) — installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
+- **Volume 1 — Introduction & Concepts** (`UMM_Vol1_Introduction.md`) — start here to learn what UMM is.
+- **Volume 2 — The UMM System (Reference)** (`UMM_Vol2_Reference.md`) — architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
+- **Volume 3 — Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) — writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
+- **UMM in the Classroom — Six Graded Projects** (`UMM_Teaching_Projects.md`) — a project ladder for teaching programming and system design with UMM.
 
 ---
 
@@ -249,7 +249,7 @@ runumm start tank                    # starts the tank group
 # open http://localhost:8765/tank_gui.html
 ```
 
-The [Startup Guide](docs/UMM_Startup_Guide.md) §4 covers all the demos (including chess and the
+The Startup Guide §4 covers all the demos (including chess and the
 COBOL currency service); Volume 3's appendices explain how each one works.
 
 ---
@@ -264,7 +264,7 @@ environment variable (no code or config change needed):
 export UMM_ROUTER=192.168.1.31:5300        # host:port of the router
 ```
 
-This is read by all UMM tools and agents. See the [Startup Guide](docs/UMM_Startup_Guide.md) §6.
+This is read by all UMM tools and agents. See the Startup Guide §6.
 
 ---
 
@@ -421,7 +421,7 @@ UMMProject/
 
 ## Where to read next
 
-- **Setting up or running a system?** The [Startup Guide](docs/UMM_Startup_Guide.md).
-- **New to UMM?** Read [Volume 1](docs/UMM_Vol1_Introduction.md), then try the Getting Started walkthrough in it.
-- **Writing an agent?** [Volume 3](docs/UMM_Vol3_Developer_Guide.md).
-- **Need the wire format / matching rules / service reference?** [Volume 2](docs/UMM_Vol2_Reference.md).
+- **Setting up or running a system?** The Startup Guide.
+- **New to UMM?** Read Volume 1, then try the Getting Started walkthrough in it.
+- **Writing an agent?** Volume 3.
+- **Need the wire format / matching rules / service reference?** Volume 2.
