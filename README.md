@@ -14,6 +14,7 @@ Full documentation is in [`docs/`](docs/):
 - **[Volume 1 — Introduction & Concepts](docs/UMM_Vol1_Introduction.md)** — start here to learn what UMM is.
 - **[Volume 2 — The UMM System (Reference)](docs/UMM_Vol2_Reference.md)** — architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
 - **[Volume 3 — Building UMM Agents (Developer Guide)](docs/UMM_Vol3_Developer_Guide.md)** — writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
+- **[UMM in the Classroom — Six Graded Projects](docs/UMM_Teaching_Projects.md)** — a project ladder for teaching programming and system design with UMM.
 
 ---
 
