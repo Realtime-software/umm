@@ -8,11 +8,12 @@ supervisor, parser, database, feed, inter‑router bridge), a web console, two w
 demos (a parcel‑sorting machine and a tank‑level controller), and a wire‑compatible
 C implementation of the router and client library.
 
-Full documentation is in the three Word volumes that accompany this project:
+Full documentation is in [`docs/`](docs/):
 
-- **Volume 1 — Introduction & Concepts** — start here.
-- **Volume 2 — The UMM System (Reference)** — architecture, wire format, type system, matching rules, services.
-- **Volume 3 — Building UMM Agents (Developer Guide)** — writing agents, capabilities, custom types, FSMs, the C library.
+- **[Startup Guide](docs/UMM_Startup_Guide.md)** — installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
+- **[Volume 1 — Introduction & Concepts](docs/UMM_Vol1_Introduction.md)** — start here to learn what UMM is.
+- **[Volume 2 — The UMM System (Reference)](docs/UMM_Vol2_Reference.md)** — architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
+- **[Volume 3 — Building UMM Agents (Developer Guide)](docs/UMM_Vol3_Developer_Guide.md)** — writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
 
 ---
 
@@ -58,7 +59,7 @@ If the first time you may need:
 ```bash
 chmod +x ./runumm
 ```
-Add the UMMProject path to $PATH (eg: "export PATH="/path/to/UMMProject:$PATH") or prefix runnumm with ./ to execute it locally. 
+Add the UMMProject path to $PATH (eg: "export PATH="/path/to/UMMProject:$PATH") or prefix runumm with ./ to execute it locally. 
 
 ```bash
 runumm start
@@ -228,14 +229,14 @@ runumm start send                                 # interactive REPL
 ## Running the demos
 
 Two worked examples are included. Both are started as groups and have their own browser GUI served by the console server on port 8765.
-The project had a database (umm.data.db) pre-loaded with the tables for the tank and parcel sorting demos.
+The supplied database (`umm_data.db`) already has the tables for the tank and parcel sorting demos.
 
 **Sorting machine** (parcel sorter with conveyor, barcode scanner, diverter, and bins):
 
 ```bash
 runumm start sorting-database-setup  # only if you want to recreate the database tables 
 runumm start                         # core stack first
-# then start the demo agents + FSM (see Volume 3, Appendix, for the exact commands)
+runumm start sorting                 # the sorting demo group (agents, scanner, FSMs)
 # open http://localhost:8765/conveyor.html  → click CONN, then START
 ```
 
@@ -247,8 +248,8 @@ runumm start tank                    # starts the tank group
 # open http://localhost:8765/tank_gui.html
 ```
 
-The exact agent/FSM launch commands and configuration for each demo are documented in
-**Volume 3** (developer guide).
+The [Startup Guide](docs/UMM_Startup_Guide.md) §4 covers all the demos (including chess and the
+COBOL currency service); Volume 3's appendices explain how each one works.
 
 ---
 
@@ -262,7 +263,7 @@ environment variable (no code or config change needed):
 export UMM_ROUTER=192.168.1.31:5300        # host:port of the router
 ```
 
-This is read by all UMM tools and agents. See Volume 1 §5 and Volume 2 §2 for details.
+This is read by all UMM tools and agents. See the [Startup Guide](docs/UMM_Startup_Guide.md) §6.
 
 ---
 
@@ -419,6 +420,7 @@ UMMProject/
 
 ## Where to read next
 
-- **New to UMM?** Read **Volume 1**, then try the Getting Started walkthrough in it.
-- **Writing an agent?** **Volume 3**.
-- **Need the wire format / matching rules / service reference?** **Volume 2**.
+- **Setting up or running a system?** The [Startup Guide](docs/UMM_Startup_Guide.md).
+- **New to UMM?** Read [Volume 1](docs/UMM_Vol1_Introduction.md), then try the Getting Started walkthrough in it.
+- **Writing an agent?** [Volume 3](docs/UMM_Vol3_Developer_Guide.md).
+- **Need the wire format / matching rules / service reference?** [Volume 2](docs/UMM_Vol2_Reference.md).
