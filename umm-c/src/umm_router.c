@@ -33,6 +33,8 @@
 #include <netdb.h>
 #include <time.h>
 #include <sys/time.h>
+#include <ctype.h>
+#include <math.h>
 
 /* forward from umm_msg.c */
 size_t umm_msg_encode(uint8_t *, size_t, const UMMHeader *, const uint8_t *, size_t);
@@ -156,6 +158,177 @@ static void sub_table_free(SubTable *t) {
  * operators (GT/LT/GE/LE) are implemented for Int and Float.
  */
 
+/* ── text and coordinate matching ─────────────────────────────────────────
+ * Done here rather than by match plugins: no round trip per message.  The
+ * semantics are those of the Python plugins (umm/plugins/string_match.py,
+ * coord_match.py) — tests/test_text_coord_match.py checks both routers
+ * against them.  Text comparison is case-insensitive for ASCII only. */
+
+/* A Char value without its trailing NULs (Python: value.rstrip(b'\0')). */
+static size_t text_len(const UMMTLV *t) {
+    size_t n = t->length;
+    while (n && t->value[n - 1] == '\0') n--;
+    return n;
+}
+
+static int lc(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
+
+static bool text_ieq(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
+    if (an != bn) return false;
+    for (size_t i = 0; i < an; i++) if (lc(a[i]) != lc(b[i])) return false;
+    return true;
+}
+
+/* Case-insensitive substring: is b in a? */
+static bool text_contains(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
+    if (bn == 0) return true;
+    for (size_t i = 0; i + bn <= an; i++)
+        if (text_ieq(a + i, bn, b, bn)) return true;
+    return false;
+}
+
+/* One [...] set starting at p[i] == '['.  Returns the index after the
+ * closing ']' and sets *hit, or returns 0 if there is no closing ']' (then
+ * '[' is an ordinary character) — as Python's fnmatch. */
+static size_t glob_set(const uint8_t *p, size_t pn, size_t i, int c, bool *hit) {
+    size_t j = i + 1;
+    bool neg = false;
+    if (j < pn && p[j] == '!') { neg = true; j++; }
+    size_t start = j;
+    if (j < pn && p[j] == ']') j++;                 /* a leading ']' is literal */
+    while (j < pn && p[j] != ']') j++;
+    if (j >= pn) return 0;
+    bool in = false;
+    for (size_t k = start; k < j; k++) {
+        int lo = lc(p[k]);
+        if (k + 2 < j && p[k + 1] == '-') {          /* range lo-hi */
+            int hi = lc(p[k + 2]);
+            if (lo <= c && c <= hi) in = true;
+            k += 2;
+        } else if (c == lo) {
+            in = true;
+        }
+    }
+    *hit = neg ? !in : in;
+    return j + 1;
+}
+
+/* Case-insensitive glob: * ? [set] [!set], no escape character. */
+static bool text_glob(const uint8_t *s, size_t sn, const uint8_t *p, size_t pn) {
+    size_t si = 0, pi = 0, star_p = (size_t)-1, star_s = 0;
+    while (si < sn) {
+        if (pi < pn && p[pi] == '*') {
+            star_p = ++pi; star_s = si;
+            continue;
+        }
+        if (pi < pn) {
+            if (p[pi] == '?') { pi++; si++; continue; }
+            if (p[pi] == '[') {
+                bool hit = false;
+                size_t next = glob_set(p, pn, pi, lc(s[si]), &hit);
+                if (next) {
+                    if (hit) { pi = next; si++; continue; }
+                } else if (s[si] == '[') { pi++; si++; continue; }
+            } else if (lc(p[pi]) == lc(s[si])) { pi++; si++; continue; }
+        }
+        if (star_p == (size_t)-1) return false;    /* mismatch: backtrack to last * */
+        pi = star_p; si = ++star_s;
+    }
+    while (pi < pn && p[pi] == '*') pi++;
+    return pi == pn;
+}
+
+/* Soundex exactly as umm/plugins/string_match.py _soundex (ASCII). */
+static void soundex(const uint8_t *in, size_t n, char out[5]) {
+    static const char *map = "01230120022455012623010202";   /* A..Z */
+    while (n && isspace(in[n - 1])) n--;
+    while (n && isspace(*in)) { in++; n--; }
+    out[0] = '\0';
+    if (!n) return;
+    char coded[256];
+    size_t m = n < sizeof coded ? n : sizeof coded;
+    for (size_t i = 0; i < m; i++) {
+        int c = toupper(in[i]);
+        coded[i] = (c >= 'A' && c <= 'Z' && map[c - 'A'] != '0') ? map[c - 'A'] : (char)c;
+    }
+    size_t r = 0;
+    out[r++] = (char)toupper(in[0]);
+    char prev = isdigit((unsigned char)coded[0]) ? coded[0] : 0;
+    for (size_t i = 1; i < m && r < 4; i++) {
+        char d = coded[i];
+        if (!isdigit((unsigned char)d)) { prev = 0; continue; }
+        if (d != prev) { out[r++] = d; prev = d; }
+    }
+    while (r < 4) out[r++] = '0';
+    out[4] = '\0';
+}
+
+static bool match_text(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv, uint32_t op) {
+    const uint8_t *a = msg_tlv->value, *b = sub_tlv->value;
+    size_t an = text_len(msg_tlv), bn = text_len(sub_tlv);
+    switch (op) {
+    case 0: return an == bn && memcmp(a, b, an) == 0;              /* =          */
+    case 1: return !(an == bn && memcmp(a, b, an) == 0);           /* !=         */
+    case 2: return text_ieq(a, an, b, bn);                         /* = any case */
+    case 3: return !text_ieq(a, an, b, bn);                        /* != any case*/
+    case 5: return !text_glob(a, an, b, bn);                       /* not glob   */
+    case 6: return text_contains(a, an, b, bn);                    /* contains   */
+    case 7: return text_glob(a, an, b, bn);                        /* glob       */
+    case 8: {                                                       /* sounds like*/
+        if (!an || !bn) return false;
+        char x[5], y[5];
+        soundex(a, an, x);
+        soundex(b, bn, y);
+        return strcmp(x, y) == 0;
+    }
+    default: return false;
+    }
+}
+
+/* CoOrd: 2 or more big-endian doubles. */
+static int coord_values(const UMMTLV *t, double *v, int max) {
+    if (t->length == 0 || t->length % 8) return 0;
+    int n = (int)(t->length / 8);
+    if (n > max) n = max;
+    for (int i = 0; i < n; i++) {
+        uint64_t u = 0;
+        for (int k = 0; k < 8; k++) u = (u << 8) | t->value[i * 8 + k];
+        memcpy(&v[i], &u, sizeof u);
+    }
+    return n;
+}
+
+static bool match_coord(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv, uint32_t op) {
+    double m[8], s[8];
+    int mn = coord_values(msg_tlv, m, 8), sn = coord_values(sub_tlv, s, 8);
+    if (!mn || !sn) return false;
+    switch (op) {
+    case 0:
+    case 1: {
+        bool eq = mn == sn;
+        for (int i = 0; eq && i < mn; i++) eq = m[i] == s[i];
+        return op == 0 ? eq : !eq;
+    }
+    case 11:                                         /* within circle cx cy r   */
+        if (sn < 3 || mn < 2) return false;
+        return sqrt((m[0]-s[0])*(m[0]-s[0]) + (m[1]-s[1])*(m[1]-s[1])) <= s[2];
+    case 12: {                                       /* within sphere cx cy cz r */
+        if (sn < 4 || mn < 2) return false;
+        double mz = mn > 2 ? m[2] : 0.0;
+        return sqrt((m[0]-s[0])*(m[0]-s[0]) + (m[1]-s[1])*(m[1]-s[1])
+                    + (mz-s[2])*(mz-s[2])) <= s[3];
+    }
+    case 13: {                                       /* in box x1 y1 x2 y2      */
+        if (sn < 4 || mn < 2) return false;
+        double x1 = s[0], y1 = s[1], x2 = s[2], y2 = s[3], t;
+        if (x1 > x2) { t = x1; x1 = x2; x2 = t; }
+        if (y1 > y2) { t = y1; y1 = y2; y2 = t; }
+        return x1 <= m[0] && m[0] <= x2 && y1 <= m[1] && m[1] <= y2;
+    }
+    default: return false;
+    }
+}
+
 static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
     if (sub_tlv->match == MWORD_IGNORE) return true;
 
@@ -217,6 +390,9 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
         return (op == MATCH_EQ) ? (mv == sv) : (mv != sv);
     }
     case TLV_STRING:
+        return match_text(msg_tlv, sub_tlv, op);
+    case TLV_COORD:
+        return match_coord(msg_tlv, sub_tlv, op);
     case TLV_FNAME: {
         if (!msg_tlv->length || !sub_tlv->length) return false;
         /* both are null-terminated; compare as C strings */
@@ -1231,7 +1407,7 @@ static void handle_capability_query(UMMRouter *r, const uint8_t *payload, size_t
         "Attach; router-only messages refused on the app bus; refusals answered with "
         "SysError). Largest payload %u bytes; a message larger than %u bytes is "
         "discarded whole. No per-client queues: a stalled receiver delays the router. "
-        "No match plugins.\"}",
+        "Text and coordinate matching built in; no plugin port.\"}",
         name, UMM_VERSION_STR, name, r->router_id, subs,
         r->checks_warn ? "warn" : "enforce",
         (unsigned)UMM_MAX_MSG_SIZE, (unsigned)UMM_MAX_BUFF_SIZE);

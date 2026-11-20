@@ -90,7 +90,7 @@ def _dist3d(ax: float, ay: float, az: float,
 
 def _eval_coord_op(msg: Tuple[float, ...],
                    sub: Tuple[float, ...],
-                   mword: int) -> bool:
+                   match: int) -> bool:
     """
     Evaluate one spatial comparison.
 

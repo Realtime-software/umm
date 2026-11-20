@@ -3,7 +3,7 @@
 
 CC      = gcc
 CFLAGS  = -std=c11 -Wall -Wextra -Wpedantic -O2 -I include -D_POSIX_C_SOURCE=200112L -D_DEFAULT_SOURCE
-LDFLAGS =
+LDFLAGS = -lm
 
 # Optional: enable Bluetooth RFCOMM support (Linux BlueZ)
 # Uncomment and ensure bluez development headers are installed:
@@ -23,7 +23,7 @@ OBJS     = $(patsubst $(SRC_DIR)/%.c, $(OBJS_DIR)/%.o, $(SRCS))
 
 LIB      = $(OBJS_DIR)/libumm.a
 
-.PHONY: all clean router examples
+.PHONY: all clean router examples bench
 
 all: $(OBJS_DIR) $(LIB) router examples
 
@@ -49,6 +49,13 @@ $(OBJS_DIR)/umm_router_bin: $(SRC_DIR)/router_main.c $(LIB)
 # ── examples ──────────────────────────────────────────────────────────────────
 
 examples: $(OBJS_DIR)/example_sensor
+
+# ── benchmark load generator (see bench/run_bench.py) ────────────────────────
+
+bench: $(OBJS_DIR) $(OBJS_DIR)/umm_bench
+
+$(OBJS_DIR)/umm_bench: bench/umm_bench.c $(LIB)
+	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
 
 $(OBJS_DIR)/example_sensor: examples/example_sensor.c $(LIB)
 	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS) -lm
