@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# runumm — UMM system manager
+# A thin wrapper around umm_ctl.py so that all documentation and scripts
+# use a stable command name. If the Python interpreter or the location of
+# umm_ctl.py ever changes, update this file — nothing else needs to change.
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Prefer python3; fall back to python if python3 is not found.
+if command -v python3 &>/dev/null; then
+    PYTHON=python3
+elif command -v python &>/dev/null; then
+    PYTHON=python
+else
+    echo "runumm: error: python3 not found. Install Python 3.8 or later." >&2
+    exit 1
+fi
+
+exec "$PYTHON" "$SCRIPT_DIR/umm_ctl.py" "$@"

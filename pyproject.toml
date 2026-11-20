@@ -1,0 +1,85 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "umm-router"
+version = "0.1.0"
+description = "Universal Message Manager — typed publish/subscribe middleware"
+readme = "README.md"
+license = { text = "MIT" }
+authors = [
+    { name = "Phil Braham", email = "phil@braham.net" },
+]
+keywords = ["middleware", "publish-subscribe", "messaging", "manufacturing", "iot"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Manufacturing",
+    "Topic :: System :: Distributed Computing",
+    "Topic :: System :: Networking",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+requires-python = ">=3.7"
+
+# The core router, agents, and command-line tools use only the Python standard
+# library. Features that need extra packages are declared as optional extras below.
+dependencies = []
+
+[project.optional-dependencies]
+# Web console and all browser GUIs (console, conveyor, tank, feed browser).
+gui = ["websockets>=12"]
+
+# RSS/Atom feed agent (umm.modules.feed) only.
+feed = ["feedparser>=6"]
+
+# Database agent — non-SQLite backends. SQLite is built into Python and needs nothing.
+postgres = ["psycopg2-binary>=2.9"]
+mysql = ["mysql-connector-python>=8"]
+
+# Everything an end user might want, in one install: pip install "umm-router[all]"
+all = [
+    "websockets>=12",
+    "feedparser>=6",
+    "psycopg2-binary>=2.9",
+    "mysql-connector-python>=8",
+]
+
+# Development / testing.
+dev = [
+    "pytest>=7",
+    "pytest-asyncio>=0.23",
+]
+
+[project.scripts]
+umm-router     = "umm.router:_main"
+umm-parser     = "umm.modules.parser:_main"
+umm-bridge     = "umm.modules.bridge:_main"
+umm-timer      = "umm.modules.timer:_main"
+umm-fsm        = "umm.modules.fsm:_main"
+umm-typedir    = "umm.modules.typedir:_main"
+umm-supervisor = "umm.modules.supervisor:_main"
+umm-database   = "umm.modules.database:_main"
+umm-feed       = "umm.modules.feed:_main"
+umm-watchdog   = "umm.modules.watchdog:_main"
+umm-send       = "umm.tools.send:_main"
+
+[project.urls]
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["umm*"]
+
+# Ship the web-console pages inside the umm_gui package. Without this,
+# "pip install umm-router[gui]" installs server.py but none of the .html it
+# serves, so the console 404s. Requires umm_gui/__init__.py to exist so
+# umm_gui is a real package.
+[tool.setuptools.package-data]
+umm_gui = ["*.html"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths    = ["tests"]

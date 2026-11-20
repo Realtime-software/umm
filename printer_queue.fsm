@@ -1,0 +1,36 @@
+# UMM FSM Example: Printer Queue Balancer
+#
+# Three printers (P1, P2, P3) round-robin print jobs.
+# Each printer subscribes to its own mtype (131,1  231,1  331,1).
+# The FSM converts incoming print jobs (mtype 13,1) to the next printer.
+#
+# A print job starts with postscript header "%!PS-Adobe".
+# Only the FIRST message of each job changes the destination printer —
+# subsequent messages in the series go to the same printer.
+# The FSM changes state on the first message, so subsequent messages
+# don't match the state-change transition.
+#
+STATE P1
+    NEXT_STATE P2
+        RCV_MSG  13,1 Char *= "%!PS-Adobe"
+        SND_MSG  *231,1
+    NEXT_STATE P1
+        RCV_MSG  13,1
+        SND_MSG  *131,1
+
+STATE P2
+    NEXT_STATE P3
+        RCV_MSG  13,1 Char *= "%!PS-Adobe"
+        SND_MSG  *331,1
+    NEXT_STATE P2
+        RCV_MSG  13,1
+        SND_MSG  *231,1
+
+STATE P3
+    NEXT_STATE P1
+        RCV_MSG  13,1 Char *= "%!PS-Adobe"
+        SND_MSG  *131,1
+    NEXT_STATE P3
+        RCV_MSG  13,1
+        SND_MSG  *331,1
+# End

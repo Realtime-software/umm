@@ -1,0 +1,1389 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UMM Console</title>
+<style>
+:root {
+  --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;
+  --border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.22);
+  --text:#2c2c2a;--text2:#5f5e5a;--text3:#888780;
+  --accent:#1d9e75;--accent-bg:#e1f5ee;
+  --danger:#e24b4a;--danger-bg:#fcebeb;
+  --warn:#ba7517;--info:#185fa5;--info-bg:#e6f1fb;
+  --mono:'SF Mono','Fira Mono','Consolas',monospace;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+.header{background:var(--surface);border-bottom:0.5px solid var(--border);padding:8px 16px;display:flex;align-items:center;gap:12px;flex-shrink:0}
+.logo{font-weight:500;font-size:14px;color:var(--text)}
+.logo span{color:var(--accent)}
+.cr{display:flex;align-items:center;gap:8px}
+.cr input{font-size:12px;padding:4px 8px;border:0.5px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text);font-family:var(--mono);outline:none}
+.cr input.pi{width:64px}
+.cr input:focus{border-color:var(--accent)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--border2);flex-shrink:0}
+.dot.on{background:var(--accent)}.dot.off{background:var(--danger)}
+.cl{font-size:11px;color:var(--text3);font-family:var(--mono)}
+.mt{margin-left:auto;font-size:11px;color:var(--text3);font-family:var(--mono)}
+.mt b{color:var(--accent);font-weight:500}
+.main{flex:1;display:flex;flex-direction:row;overflow:hidden}
+.panel{background:var(--surface);border-right:0.5px solid var(--border);display:flex;flex-direction:column;overflow:hidden;min-width:180px}
+.panel:last-child{border-right:none}
+.panel-left{width:260px;flex-shrink:0}
+.panel-mid{flex:1}
+.panel-right{width:420px;flex-shrink:0}
+.resizer{width:5px;background:transparent;cursor:col-resize;flex-shrink:0;transition:background 0.15s}
+.resizer:hover,.resizer.dragging{background:var(--accent)}
+.pt{font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text3);padding:10px 14px 6px;border-bottom:0.5px solid var(--border);background:var(--surface2);flex-shrink:0;display:flex;align-items:center;justify-content:space-between}
+.field{margin-bottom:8px}
+.field label{display:block;font-size:11px;color:var(--text3);margin-bottom:3px}
+.field input,.field select{width:100%;padding:5px 8px;border:0.5px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;font-family:inherit;outline:none}
+.field input:focus,.field select:focus{border-color:var(--accent)}
+.fr{display:flex;gap:6px}.fr .field{flex:1}
+.btn{padding:5px 12px;border-radius:6px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;font-family:inherit;transition:background .1s}
+.btn:hover{background:var(--surface2)}
+.btn.p{background:var(--accent);color:#fff;border-color:var(--accent)}
+.btn.p:hover{background:#0f6e56;border-color:#0f6e56}
+.btn.d{color:var(--danger);border-color:var(--danger)}
+.btn.d:hover{background:var(--danger-bg)}
+.btn.sm{padding:3px 8px;font-size:11px}
+.br{display:flex;gap:6px;margin-top:8px}
+.sec{padding:12px 14px;border-bottom:0.5px solid var(--border);flex-shrink:0}
+.stl{font-size:11px;font-weight:500;color:var(--text2);margin-bottom:8px}
+.tr{display:flex;gap:4px;align-items:center;margin-bottom:4px;background:var(--surface2);border:0.5px solid var(--border);border-radius:6px;padding:4px 6px}
+.tr select{flex:1.4;min-width:0;font-size:11px;padding:3px 4px}
+.tr select.op{flex:.7}
+.tr .combo-num{width:36px;min-width:36px;flex-shrink:0;font-size:11px;padding:3px 4px;text-align:center;font-family:var(--mono)}
+.tr input.vl{flex:1.6;min-width:0;font-size:11px;padding:3px 6px;font-family:var(--mono)}
+.tr select.vl{flex:1.6;min-width:0;font-size:11px;padding:3px 4px}
+.td{background:none;border:none;color:var(--text3);cursor:pointer;font-size:13px;padding:0 2px;flex-shrink:0;line-height:1}
+.td:hover{color:var(--danger)}
+.ab{width:100%;margin-top:4px;font-size:11px;padding:4px;border-style:dashed;color:var(--text3)}
+.ab:hover{color:var(--text);border-color:var(--accent)}
+.sl{flex:1;overflow-y:auto}
+.si{display:flex;align-items:center;gap:8px;padding:7px 14px;border-bottom:0.5px solid var(--border);font-size:12px}
+.si:hover{background:var(--surface2)}
+.sb{font-family:var(--mono);font-size:10px;background:var(--info-bg);color:var(--info);padding:2px 6px;border-radius:4px;flex-shrink:0}
+.sd{flex:1;color:var(--text2);font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sr{background:none;border:none;color:var(--text3);cursor:pointer;font-size:12px}
+.sr:hover{color:var(--danger)}
+.el{padding:16px 14px;color:var(--text3);font-size:12px;text-align:center}
+.lt{background:var(--surface2);border-bottom:0.5px solid var(--border);padding:6px 14px;display:flex;align-items:center;gap:8px;flex-shrink:0}
+.lt input{width:60px;padding:3px 6px;border:0.5px solid var(--border2);border-radius:5px;font-size:11px;font-family:var(--mono);background:var(--surface);color:var(--text);outline:none}
+.lt input:focus{border-color:var(--accent)}
+.fl{font-size:11px;color:var(--text3)}
+.tg{font-size:11px;padding:2px 7px;border-radius:4px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text2);cursor:pointer}
+.tg.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
+#log{flex:1;overflow-y:auto;font-family:var(--mono);font-size:11.5px}
+.le{display:grid;grid-template-columns:70px 170px 36px 1fr;gap:0 8px;padding:3px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;align-items:baseline}
+.le:hover{background:var(--surface2)}.le.sel{background:var(--info-bg)}
+.lts{color:var(--text3);font-size:10.5px}
+.lty{font-weight:500}
+.lty.t100,.lty.t101{color:var(--accent)}
+.lty.t102{color:var(--danger)}
+.lty.t1{color:var(--text3)}
+.lr{color:var(--text3);font-size:10px}
+.ll{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.det{border-top:0.5px solid var(--border);background:var(--surface2);flex-shrink:0;max-height:160px;overflow-y:auto;font-family:var(--mono);font-size:11px}
+.dh{padding:5px 14px;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);border-bottom:0.5px solid var(--border);background:var(--surface);display:flex;justify-content:space-between}
+.db{padding:8px 14px}
+.dg{display:grid;grid-template-columns:1fr 1fr;gap:2px 16px;margin-bottom:8px}
+.df2{display:flex;gap:6px}
+.dk{color:var(--text3);min-width:56px}
+.dv{color:var(--text)}
+.tt{margin-top:4px}
+.tn{display:flex;gap:6px;padding:1px 0}
+.nty{color:var(--warn);min-width:72px}
+.nop{color:var(--text3);min-width:20px}
+.nv{color:var(--accent)}
+.nc{padding-left:16px;border-left:0.5px solid var(--border);margin-left:4px}
+.lmt{display:flex;flex-direction:column;align-items:center;justify-content:center;height:100%;color:var(--text3);gap:6px;padding:40px}
+.lmi{font-size:28px;opacity:.3}
+.tabs{display:flex;border-bottom:0.5px solid var(--border);flex-shrink:0}
+.tab{padding:7px 14px;font-size:12px;cursor:pointer;color:var(--text3);border-bottom:2px solid transparent;margin-bottom:-0.5px}
+.tab.active{color:var(--accent);border-bottom-color:var(--accent)}
+.tb{display:none;padding:12px 14px;overflow-y:auto;flex:1}
+.tb.active{display:block}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--border2);border-radius:3px}
+@keyframes flash{from{background:var(--accent-bg)}to{background:transparent}}
+.le.new{animation:flash .5s ease-out}
+</style>
+</head>
+<body>
+
+<header class="header">
+  <div class="logo">UMM <span>Console</span></div>
+  <div class="cr">
+    <div class="dot off" id="dot"></div>
+    <input type="text" id="wh" value="localhost" style="width:120px" placeholder="host">
+    <input type="number" id="wp" value="8765" class="pi" placeholder="port">
+    <button class="btn p sm" id="btnC">Connect</button>
+    <span class="cl" id="cl">disconnected</span>
+  </div>
+  <div class="mt">messages: <b id="mc">0</b></div>
+</header>
+
+<div class="main">
+
+  <!-- LEFT -->
+  <div class="panel panel-left" id="panel-left">
+    <div class="pt">Subscribe <button class="btn sm d" id="btnUA">clear all</button></div>
+    <div class="sec">
+      <div class="fr">
+        <div class="field"><label>mtype</label><input type="number" id="sm" value="0"></div>
+        <div class="field"><label>subtype</label><input type="number" id="ss" value="0"></div>
+        <div class="field" style="max-width:80px"><label>channel</label><input type="number" id="sch" value="1" min="0" max="255" title="0=All 1=App 2=Confirm 3=Debug 4=Meta 5=Heartbeat 7=Bridge 128=Sim"></div>
+      </div>
+      <div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">
+        <button class="btn sm" title="Quick-subscribe to Supervisor lifecycle events (mtype=12)"
+                onclick="quickSubSupervisor()">12 Supervisor</button>
+        <button class="btn sm" title="Subscribe to channel 1 (App — normal application bus)"
+                onclick="quickSubChannel(1)">ch1 App</button>
+        <button class="btn sm" title="Subscribe to channel 2 (Confirm — delivery confirmations and errors)"
+                onclick="quickSubChannel(2)">ch2 Confirm</button>
+        <button class="btn sm" title="Subscribe to channel 3 (Debug — runtime agent debug output)"
+                onclick="quickSubChannel(3)">ch3 Debug</button>
+        <button class="btn sm" title="Subscribe to channel 4 (Meta — capability and version responses)"
+                onclick="quickSubChannel(4)">ch4 Meta</button>
+        <button class="btn sm" title="Subscribe to channel 7 (Bridge — messages forwarded from remote router)"
+                onclick="quickSubChannel(7)">ch7 Bridge</button>
+        <button class="btn sm" title="Subscribe to channel 128 (Sim — simulation scaffolding: timer requests, encoder ticks)"
+                onclick="quickSubChannel(128)">ch128 Sim</button>
+      </div>
+      <div class="stl" style="margin-top:8px">Match criteria <span style="font-weight:400;color:var(--text3)">(empty = all)</span></div>
+      <div id="stlvs"></div>
+      <button class="btn ab" onclick="addTlv('stlvs')">+ add match TLV</button>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:6px;font-size:11px;color:var(--text3)">
+        <input type="checkbox" id="cb-echo" style="width:auto" checked>
+        <label for="cb-echo">receive own messages</label>
+      </div>
+      <div class="br"><button class="btn p" id="btnR" style="flex:1">Register</button></div>
+    </div>
+    <div class="pt" style="margin-top:0">Active subscriptions</div>
+    <div class="sl" id="subs"><div class="el">no subscriptions</div></div>
+  </div>
+
+  <div class="resizer" id="resizer-left"></div>
+
+  <!-- CENTRE -->
+  <div class="panel panel-mid" id="panel-mid" style="border-right:0.5px solid var(--border)">
+    <div class="lt">
+      <span class="fl">filter</span>
+      <input type="number" id="fm" placeholder="mtype" title="Display filter — hide log entries not matching this mtype (0=all)">
+      <input type="number" id="fs" placeholder="sub"   title="Display filter — hide log entries not matching this subtype (0=all)">
+      <input type="number" id="fc" placeholder="ch"    title="Display filter — hide log entries not matching this channel (0=all channels)" style="max-width:48px">
+      <button class="btn sm" id="btnFF" title="Clear filter" style="padding:2px 7px">✕</button>
+      <button class="tg on" id="togS" title="Auto-scroll to latest message">scroll</button>
+      <button class="tg" id="togC" title="Show mtype=1 system messages (ATTACH, REGISTER, DETACH etc.) — these are hidden by default as they are noisy">UMM ctrl</button>
+      <button class="tg on" id="togN" title="Toggle between names and raw numbers">names</button>
+      <button class="btn sm" id="btnCL" style="margin-left:auto">clear</button>
+    </div>
+    <div id="log"><div class="lmt"><div class="lmi">◈</div><div>connect to a router to see traffic</div></div></div>
+    <div class="det">
+      <div class="dh">message detail <span id="dts" style="font-weight:400"></span></div>
+      <div class="db" id="db" style="color:var(--text3)">click a message to inspect it</div>
+    </div>
+  </div>
+
+  <div class="resizer" id="resizer-right"></div>
+
+  <!-- RIGHT -->
+  <div class="panel panel-right" id="panel-right">
+    <div class="tabs">
+      <div class="tab active" data-t="snd">Send</div>
+      <div class="tab" data-t="tmr">Timer</div>
+      <div class="tab" data-t="agn">Agents</div>
+      <div class="tab" data-t="cap">Capability</div>
+      <div class="tab" data-t="typ">Types</div>
+      <div class="tab" data-t="dbg">Debug</div>
+    </div>
+
+    <div class="tb active" id="tab-snd">
+      <div class="fr">
+        <div class="field"><label>mtype</label><input type="number" id="nm" value="100"></div>
+        <div class="field"><label>subtype</label><input type="number" id="ns" value="1"></div>
+      </div>
+      <div class="stl" style="margin:8px 0 6px">Payload TLVs</div>
+      <div id="ntlvs"></div>
+      <button class="btn ab" onclick="addTlv('ntlvs')">+ add TLV</button>
+      <div class="br">
+        <button class="btn sm" onclick="document.getElementById('ntlvs').innerHTML=''">clear</button>
+        <button class="btn p" id="btnS" style="flex:1">Send  ⌘↵</button>
+      </div>
+    </div>
+
+    <div class="tb" id="tab-tmr">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">Asks the timer agent to fire a message on a schedule.</p>
+      <div class="field">
+        <label>timer mtype <span style="font-weight:400;color:var(--text3)">(which timer agent to use)</span></label>
+        <div style="display:flex;gap:6px;align-items:center">
+          <input type="number" id="tmr-mtype" value="2" min="1" style="width:80px">
+          <span style="font-size:11px;color:var(--text3)" id="tmr-mtype-hint">standard timer</span>
+        </div>
+      </div>
+      <div class="field"><label>interval (seconds)</label><input type="number" id="ti" value="5" min="0.1" step="0.1"></div>
+      <div class="fr">
+        <div class="field"><label>count (0 = continuous)</label><input type="number" id="tc" value="0" min="0"></div>
+        <div class="field"><label>start delay (secs)</label><input type="number" id="td" value="0" min="0"></div>
+      </div>
+      <div class="stl" style="margin:12px 0 6px">Message to fire</div>
+      <div class="fr">
+        <div class="field"><label>mtype</label><input type="number" id="tmt" value="100" min="0"></div>
+        <div class="field"><label>subtype</label><input type="number" id="tst" value="1" min="0"></div>
+      </div>
+      <div id="ttlvs"></div>
+      <button class="btn ab" onclick="addTlv('ttlvs')">+ add TLV</button>
+      <div class="br"><button class="btn p" id="btnT" style="flex:1">Send timer request</button></div>
+
+      <div style="margin-top:16px;border-top:0.5px solid var(--border);padding-top:14px">
+        <div class="stl">Cancel timer</div>
+        <div class="fr">
+          <div class="field">
+            <label>ref (from Confirmed message)</label>
+            <input type="number" id="tmr-cancel-id" value="" placeholder="e.g. 7" min="1">
+          </div>
+          <div class="field" style="flex:0.4;display:flex;align-items:flex-end">
+            <button class="btn d" id="btnTC" style="width:100%">Cancel</button>
+          </div>
+        </div>
+        <div id="tmr-active" style="font-size:11px;color:var(--text3);margin-top:6px"></div>
+      </div>
+      <div style="margin-top:12px;padding:10px;background:var(--surface2);border-radius:8px;border:0.5px solid var(--border)">
+        <div style="font-size:11px;color:var(--text3);line-height:1.6">Timer agent must be running:<br>
+          <code style="font-family:var(--mono);font-size:10px;color:var(--text2)">python3 -m umm.modules.timer --port 5100</code><br>
+          Outstanding timers are tracked automatically. A ch2 (Confirm) subscription is added when the first timer request is sent.
+        </div>
+      </div>
+    </div>
+
+    <div class="tb" id="tab-agn">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:12px;line-height:1.5">Asks the router for a list of all currently attached agents.</p>
+      <div class="br"><button class="btn p" id="btnAgents" style="flex:1">List agents</button></div>
+      <div id="agn-result" style="margin-top:14px"></div>
+    </div>
+
+    <div class="tb" id="tab-cap">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:12px;line-height:1.5">Queries the capability descriptor for any agent. The agent must be running and capability-aware.</p>
+      <div class="fr" style="align-items:flex-end">
+        <div class="field"><label>agent mtype</label><input type="number" id="cap-mtype" value="2" min="1"></div>
+        <div style="padding-bottom:8px"><button class="btn p" id="btnCap">Query capability</button></div>
+        <div style="padding-bottom:8px"><button class="btn s" id="btnVer">Query version</button></div>
+      </div>
+      <div id="cap-result" style="margin-top:10px"></div>
+      <hr style="border:none;border-top:0.5px solid var(--border);margin:16px 0">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">System shutdown — requires a trusted agent connection.</p>
+      <div class="fr" style="align-items:flex-end;gap:8px">
+        <div class="field" style="max-width:80px"><label>delay (s)</label><input type="number" id="sd-delay" value="0" min="0"></div>
+        <div class="field" style="flex:1"><label>message (optional)</label><input type="text" id="sd-msg" placeholder="e.g. Scheduled maintenance"></div>
+        <div style="padding-bottom:8px"><button class="btn d" id="btnShutdown">System shutdown</button></div>
+      </div>
+    </div>
+
+    <div class="tb" id="tab-typ">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:12px;line-height:1.5">All TLV types registered in the router, with their match operators and meta values.</p>
+      <div class="br"><button class="btn p" id="btnTypes" style="flex:1">List types</button></div>
+      <div id="typ-result" style="margin-top:14px"></div>
+    </div>
+
+    <div class="tb" id="tab-dbg">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">
+        Per-agent debug control. Choose an agent by mtype, set its logging
+        <b>level</b> (sent as SetLogLevel), and tick <b>send as messages</b> to
+        also publish its log records on the Debug channel (SetDebug). To watch
+        that output, subscribe to channel&nbsp;3 from the Subscribe tab, or view
+        it on the parser.
+      </p>
+
+      <div style="background:var(--surface2);border:0.5px solid var(--border);border-radius:7px;padding:10px 12px;margin-bottom:10px">
+        <div class="stl" style="margin-bottom:8px">Per-agent control</div>
+        <div class="fr" style="align-items:flex-end;gap:8px;flex-wrap:wrap">
+          <div class="field" style="max-width:110px"><label>agent mtype</label><input type="number" id="dbg-mtype" value="5" min="1"></div>
+          <div class="field" style="max-width:130px"><label>level</label>
+            <select id="dbg-level">
+              <option value="0">DEBUG</option>
+              <option value="1">INFO</option>
+              <option value="2" selected>WARN</option>
+              <option value="3">ERROR</option>
+            </select>
+          </div>
+          <label style="font-size:11px;display:flex;align-items:center;gap:4px;padding-bottom:9px">
+            <input type="checkbox" id="dbg-asmsg"> send as messages</label>
+          <div style="padding-bottom:7px"><button class="btn p" id="btnDbgApply">Apply</button></div>
+        </div>
+        <div id="dbg-status" style="font-size:11px;color:var(--text3);min-height:16px;margin-top:2px"></div>
+      </div>
+
+      <div class="fr" style="align-items:center;gap:8px;margin-bottom:8px">
+        <div class="stl" style="margin:0">Level filter</div>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px"><input type="checkbox" id="dbg-lvl-0" checked> DEBUG</label>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px"><input type="checkbox" id="dbg-lvl-1" checked> INFO</label>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px"><input type="checkbox" id="dbg-lvl-2" checked> WARN</label>
+        <label style="font-size:11px;display:flex;align-items:center;gap:3px"><input type="checkbox" id="dbg-lvl-3" checked> ERROR</label>
+        <button class="btn sm" id="btnDbgClear" style="margin-left:auto">Clear</button>
+      </div>
+
+      <div id="dbg-log" style="font-family:var(--mono);font-size:11px;line-height:1.7;flex:1;min-height:160px;max-height:300px;overflow-y:auto;background:var(--surface2);border:0.5px solid var(--border);border-radius:6px;padding:8px;">
+        <span style="color:var(--text3)">No debug messages yet. Subscribe to channel 3 (Subscribe tab) to watch agent debug output.</span>
+      </div>
+    </div>
+
+  </div>
+
+</div>
+
+<script>
+const MN={[-4]:'Heartbeat',[-3]:'Meta',[-2]:'Debug',[-1]:'Confirm',0:'NULL',1:'UMM',2:'Timer',3:'Command',4:'Metadata',5:'FSM',6:'FileSend',7:'FileRecv',8:'Database',9:'MicroBill',10:'TypeDir',11:'Bridge',12:'Supervisor',13:'GUI',100:'Sensor',101:'Actuator',102:'Alarm',103:'Process',104:'Console'};
+// Channel names (channel field in header, replacing negative mtype convention)
+const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+let showNames=true;  // toggle between names and raw numbers
+const SN={
+  '-1':'Version',
+  0:'Init',1:'Attach',2:'AttachConfirm',3:'Detach',
+  4:'Register',5:'Unregister',6:'Shutdown',
+  7:'AgentAttached',8:'AgentDetached',9:'AgentReattached',
+  51:'CapabilityQuery',52:'CapabilityResponse',
+  53:'VersionRequest',54:'VersionResponse',
+  55:'StatusRequest',56:'StatusResponse',
+  57:'MatchQuery',58:'MatchResult',
+  59:'SystemShutdown',
+  100:'SysError',101:'SysInfo',102:'SysWarn',103:'SysDenied',
+  110:'ListAgents',111:'ListAgentsResponse',
+  112:'ListTypes',113:'ListTypesResponse',
+  114:'ListSubs',115:'ListSubsResponse',
+  1001:'Info',1002:'Warn',1003:'Error',1004:'Status',1005:'Conf'
+};
+// Supervisor subtypes (mtype=12)
+const SUP_ST={
+  101:'StartAgent',102:'StopAgent',103:'RestartAgent',104:'AgentStatus',
+  [-101]:'AgentStarted',[-102]:'AgentStopped',[-103]:'AgentFailed'
+};
+// Channel-specific subtype names — override UMM control names for channel>0
+const CH_SN={
+  2:{1:'Error',2:'RouterConfirm',3:'ReceiverConfirm',4:'AppConfirm'},
+  3:{1:'DebugMsg'},
+  4:{51:'CapabilityResponse',52:'CapabilityResponse',54:'VersionResponse'},
+  5:{1:'Ping',2:'Pong'},
+  6:{1:'Ping',2:'Pong'},
+};
+// Timer subtypes (mtype=2)
+const TMR_ST={
+  101:'Request',102:'Cancel',103:'Confirmed',104:'Error',[-101]:'Fired'
+};
+function snName(mtype, subtype, channel){
+  if(channel>0 && CH_SN[channel] && CH_SN[channel][subtype]) return CH_SN[channel][subtype];
+  if(mtype===1)  return SN[subtype]||String(subtype);
+  if(mtype===2)  return TMR_ST[subtype]||String(subtype);
+  if(mtype===12) return SUP_ST[subtype]||String(subtype);
+  return String(subtype);
+}
+// Timer service subtypes
+const ST_TIMER_REQUEST=101, ST_TIMER_CANCEL=102, ST_TIMER_CONFIRMED=103, ST_TIMER_ERROR=104;
+
+const TYPES=[
+  {id:2, n:'Int',    ops:['=','!=','>','<','>=','<=']},
+  {id:3, n:'UInt',   ops:['=','!=','>','<','>=','<=']},
+  {id:6, n:'Float',  ops:['=','!=','>','<','>=','<=']},
+  {id:7, n:'Bool',   ops:['=','!=']},
+  {id:8, n:'Char',   ops:['=','!=','CI=','CI!=','contains','*=','soundslike']},
+  {id:9, n:'UTime',  ops:['=','!=','before','after']},
+  {id:11,n:'Msg',    ops:[]},
+  {id:12,n:'AttId',  ops:[]},
+  {id:15,n:'LogId',  ops:[]},
+  {id:16,n:'MsgRef',   ops:['=','!=']},
+  {id:17,n:'RouterId', ops:['=','!=']},
+  {id:18,n:'JSON',     ops:['=','!=','CI=','CI!=','*=','*!=','contains','soundslike']},
+];
+const OPM={'=':0,'!=':1,'>':2,'<':3,'>=':4,'<=':5,'CI=':2,'CI!=':3,'*=':7,'contains':6,'soundslike':8,'before':9,'after':10};
+
+// Meta registry — populated from list_types_response (type_id → [{meta,name},...])
+const META_BY_TYPE={};
+function updateMetaRegistry(types){
+  for(const t of(types||[])){
+    if(t.meta_entries&&t.meta_entries.length) META_BY_TYPE[t.type_id]=t.meta_entries;
+  }
+}
+function metaOptsForType(typeId){
+  const entries=META_BY_TYPE[typeId]||[];
+  return'<option value="0">(none)</option>'+entries.map(e=>`<option value="${e.meta}">${e.name}</option>`).join('');
+}
+function metaLabel(typeId,metaVal){
+  if(!metaVal)return'';
+  const e=(META_BY_TYPE[typeId]||[]).find(x=>x.meta===metaVal);
+  return e?e.name:String(metaVal);
+}
+
+let ws=null,connected=false,autoScroll=true,showCtrl=false,msgCount=0,regs={},sel=null,_ctrlSuppressed=0;
+let _activeTimers=[];
+let _timerConfirmSubs=new Set();  // mtypes we've auto-subscribed ch2 for
+let _agentMap={};  // mtype → agent name, populated from list_agents_response
+
+function renderActiveTimers(){
+  const el=document.getElementById('tmr-active');
+  if(!el)return;
+  if(!_activeTimers.length){el.textContent='No active timers this session.';return;}
+  el.innerHTML=_activeTimers.map(t=>
+    `<div style="display:flex;gap:8px;align-items:center;margin-top:3px">
+      <span style="font-family:var(--mono);color:var(--accent)">ref=${t.ref}</span>
+      <span>${t.desc}</span>
+      <button class="btn sm d" onclick="sendCancelTimer(${t.ref},${t.timer_mtype})" style="padding:1px 6px;font-size:10px">cancel</button>
+    </div>`
+  ).join('');
+}
+
+function typeOpts(){return TYPES.map(t=>`<option value="${t.id}">${t.n}</option>`).join('')}
+function opOpts(id){const t=TYPES.find(x=>x.id==id)||TYPES[0];
+  return'<option value="">(none)</option>'+t.ops.map(o=>`<option value="${o}">${o}</option>`).join('');}
+
+// Combo-box helpers: sync the number input from the dropdown and vice-versa
+function onOpSelChange(sel){
+  const row=sel.parentElement;
+  const num=row.querySelector('.match-num');
+  if(!num)return;
+  const sym=sel.value;
+  if(sym==='')  { num.value=''; return; }
+  const v=OPM[sym];
+  if(v!=null) num.value=v;
+}
+function onOpNumChange(inp){
+  const row=inp.parentElement;
+  const sel=row.querySelector('.op');
+  if(!sel)return;
+  const n=parseInt(inp.value);
+  // Try to find a matching symbol
+  const rev={};
+  for(const[k,v]of Object.entries(OPM)){if(rev[v]==null||k.length<rev[v].length)rev[v]=k;}
+  sel.value = (rev[n]!=null)?rev[n]:'';
+}
+function onMetaSelChange(sel){
+  const row=sel.parentElement;
+  const num=row.querySelector('.meta-num');
+  if(!num)return;
+  const v=parseInt(sel.value)||0;
+  num.value=v||'';
+}
+function onMetaNumChange(inp){
+  const row=inp.parentElement;
+  const sel=row.querySelector('.meta-sel');
+  if(!sel)return;
+  const n=parseInt(inp.value)||0;
+  // Find matching option
+  const opt=[...sel.options].find(o=>parseInt(o.value)===n);
+  sel.value=opt?opt.value:'0';
+}
+
+function makeValueInput(typeId){
+  if(typeId==7){
+    // Bool — dropdown
+    return`<select class="vl op"><option value="true">true</option><option value="false">false</option></select>`;
+  } else if(typeId==9){
+    // UTime — number input with hint
+    return`<input class="vl" type="number" step="0.1" min="0" placeholder="seconds (e.g. 5.0)" title="Relative seconds from now (e.g. 5.0 = 5 seconds). Values > 1000000000 treated as absolute Unix timestamp.">`;
+  } else if(typeId==11||typeId==12||typeId==15||typeId==16){
+    // Non-editable types
+    return`<input class="vl" type="text" placeholder="(not editable here)" disabled>`;
+  } else if(typeId==17){
+    // RouterId — site.node format
+    return`<input class="vl" type="text" placeholder="site.node (e.g. 1.3, or 0.0 for any)">`;
+  } else {
+    return`<input class="vl" type="text" placeholder="value">`;
+  }
+}
+
+function onTypeChange(sel){
+  const typeId=parseInt(sel.value);
+  const row=sel.parentElement;
+  const opSel=row.querySelector('.op');
+  opSel.innerHTML=opOpts(typeId);
+  // Replace value input with appropriate widget
+  const oldVal=row.querySelector('.vl');
+  const newVal=document.createElement('div');
+  newVal.innerHTML=makeValueInput(typeId);
+  const widget=newVal.firstElementChild;
+  widget.className='vl'+(widget.tagName==='SELECT'?' op':'');
+  oldVal.replaceWith(widget);
+  // Refresh op dropdown
+  const matchNum=row.querySelector('.match-num');
+  if(matchNum) matchNum.value='';
+  // Refresh meta dropdown
+  const metaSel=row.querySelector('.meta-sel');
+  if(metaSel) metaSel.innerHTML=metaOptsForType(typeId);
+  const metaNum=row.querySelector('.meta-num');
+  if(metaNum) metaNum.value='';
+}
+
+function addTlv(lid){
+  const l=document.getElementById(lid);
+  const d=document.createElement('div');d.className='tr';
+  const defaultType=2; // Int
+  // op combo: dropdown (named operators) + number input (raw match-word)
+  // meta combo: dropdown (named meta values) + number input (raw meta value)
+  d.innerHTML=`
+    <select class="type-sel" onchange="onTypeChange(this)">${typeOpts()}</select>
+    <select class="meta-sel" title="Meta: named semantic qualifier" style="font-size:11px;color:var(--text2);flex:0 0 auto;max-width:90px" onchange="onMetaSelChange(this)">${metaOptsForType(defaultType)}</select>
+    <input class="combo-num meta-num" type="number" min="0" max="4294967295" placeholder="0" title="Meta value (0 = none)" onchange="onMetaNumChange(this)" oninput="onMetaNumChange(this)">
+    <select class="op" title="Match operator (for subscriptions)" onchange="onOpSelChange(this)">${opOpts(defaultType)}</select>
+    <input class="combo-num match-num" type="number" min="0" max="4294967295" placeholder="0" title="Match-word: operator index (subscriptions) or sub-qualifier (published messages)" onchange="onOpNumChange(this)" oninput="onOpNumChange(this)">
+    ${makeValueInput(defaultType)}
+    <button class="td" onclick="this.parentElement.remove()">✕</button>`;
+  d.querySelector('.type-sel').value=defaultType;
+  l.appendChild(d);
+}
+
+function getTlvs(lid){
+  return[...document.getElementById(lid).querySelectorAll('.tr')].map(r=>{
+    const typeId=parseInt(r.querySelector('.type-sel').value);
+    // match-word: number input is authoritative; dropdown is a convenience alias
+    const matchNum=r.querySelector('.match-num');
+    const opSel=r.querySelector('.op');
+    const matchVal= matchNum&&matchNum.value!==''?parseInt(matchNum.value)
+                   :(opSel?OPM[opSel.value]??0:0);
+    // meta: number input is authoritative
+    const metaNum=r.querySelector('.meta-num');
+    const metaVal=metaNum&&metaNum.value!==''?parseInt(metaNum.value):0;
+    return{
+      type_id:typeId,
+      op:opSel?opSel.value:'',
+      value:r.querySelector('.vl').value.trim(),
+      match:matchVal,
+      meta:metaVal
+    };
+  }).filter(r=>r.value!=='');
+}
+
+function tlvStr(tlvs){
+  if(!tlvs||!tlvs.length)return'—';
+  return tlvs.map(t=>{
+    const n=TYPES.find(x=>x.id===t.type_id);
+    const nm=n?n.n:`T${t.type_id}`;
+    if(t.type_id===11){
+      const inner=t.value||'';
+      const payload=t.children&&t.children.length?'  '+tlvStr(t.children):'';
+      return `Msg{${inner}${payload}}`;
+    }
+    const _mFromTypes=t.meta?(META_BY_TYPE[t.type_id]||[]).find(x=>x.meta===t.meta):null;
+    const ml=t.meta?('['+(t.meta_name||(_mFromTypes&&_mFromTypes.name)||t.meta)+']'):'';
+    // op is a named symbol (">","=",etc.) or empty; match is the raw integer.
+    // Named symbol → show as-is; no symbol + non-zero match → show as {n}.
+    const mw=t.match||0;
+    const opStr=t.op?t.op:(mw?'{'+mw+'}':'');
+    return`${nm}${ml}${opStr?' '+opStr:''} ${t.value||''}`.trim();
+  }).join('  ');
+}
+
+function tlvTree(tlvs){
+  if(!tlvs||!tlvs.length)return'<span style="color:var(--text3)">no TLV data</span>';
+  return tlvs.map(t=>{
+    const n=TYPES.find(x=>x.id===t.type_id);
+    const metaName=t.meta_name||(t.meta?metaLabel(t.type_id,t.meta):'');
+    const metaBadge=metaName?`<span style="font-size:10px;padding:0 4px;border-radius:3px;background:var(--surface2);color:var(--accent);margin-left:3px" title="meta=${t.meta}">${metaName}</span>`:(t.meta?`<span style="font-size:10px;color:var(--text3);margin-left:3px">meta=${t.meta}</span>`:'');
+    const mwVal=t.match||0;
+    const opDisp=t.op?t.op:(mwVal?'{'+mwVal+'}':'')
+    let h=`<div class="tn"><span class="nty">${n?n.n:`Type${t.type_id}`}</span>${metaBadge}<span class="nop">${opDisp}</span><span class="nv">${t.value||''}</span><span style="color:var(--text3);font-size:10px;margin-left:4px">id=${t.type_id}</span></div>`;
+    if(t.children&&t.children.length)h+=`<div class="nc">${tlvTree(t.children)}</div>`;
+    return h;
+  }).join('');
+}
+
+function connect(){
+  if(ws){ws.close();ws=null}
+  ws=new WebSocket(`ws://${document.getElementById('wh').value}:${document.getElementById('wp').value}`);
+  ws.binaryType='arraybuffer';
+  ws.onopen=()=>setS(true);
+  ws.onclose=()=>setS(false);
+  ws.onmessage=e=>handle(JSON.parse(e.data));
+}
+function snd(o){if(ws&&ws.readyState===1)ws.send(JSON.stringify(o))}
+
+function setS(ok){
+  connected=ok;
+  document.getElementById('dot').className='dot '+(ok?'on':'off');
+  document.getElementById('cl').textContent=ok?'connected':'disconnected';
+  document.getElementById('btnC').textContent=ok?'Disconnect':'Connect';
+  document.getElementById('btnC').className=ok?'btn d sm':'btn p sm';
+}
+
+function handle(m){
+  if(m.type==='status'){
+    setS(m.connected);msgCount=m.msg_count||0;
+    document.getElementById('mc').textContent=msgCount;
+    regs={};(m.registrations||[]).forEach(r=>regs[r.reg_id]=r);renderSubs();
+  }
+  else if(m.type==='message'){msgCount=m.count;document.getElementById('mc').textContent=msgCount;handleDebugMessage(m.data);appendLog(m.data)}
+  else if(m.type==='registered'){regs[m.reg_id]=m.registration;renderSubs()}
+  else if(m.type==='unregistered'){delete regs[m.reg_id];renderSubs();handleDebugResponse(m)}
+  else if(m.type==='cleared'){document.getElementById('log').innerHTML='<div class="lmt"><div class="lmi">◈</div><div>log cleared</div></div>';msgCount=0;document.getElementById('mc').textContent=0}
+  else if(m.type==='list_agents_response') renderAgents(m.data, m.supervisor)
+  else if(m.type==='list_types_response'){
+    renderTypes(m.data);
+    try{const d=JSON.parse(m.data||'{}');updateMetaRegistry(d.types||[]);}catch(e){}
+  }
+  else if(m.type==='capability_response')  renderCapability(m.mtype, m.data)
+  else if(m.type==='version_result')       renderVersion(m.mtype, m.version, m.timeout)
+  else if(m.type==='debug_subscribed' || m.type==='debug_set' || m.type==='log_level_set') handleDebugResponse(m)
+}
+
+// Rolling dedup set — prevents the same physical message appearing twice in the
+// main log when it matches multiple subscriptions.  Keyed by "origin/msg_id".
+// Capped at 256 entries; entries are evicted oldest-first when full.
+const _seenMsgs = new Set();
+const _seenMsgQueue = [];
+function _seenMsgAdd(key) {
+  if (_seenMsgs.has(key)) return false;
+  if (_seenMsgQueue.length >= 256) {
+    _seenMsgs.delete(_seenMsgQueue.shift());
+  }
+  _seenMsgs.add(key);
+  _seenMsgQueue.push(key);
+  return true;
+}
+
+function appendLog(d){
+  // Deduplicate: same physical message can arrive on multiple subscriptions
+  const msgKey = d.origin + '/' + d.msg_id + '/' + (d.channel||1) + '/' + d.ts_ms;
+  if (!_seenMsgAdd(msgKey)) return;
+
+  // Track Timer Confirmed messages (subtype=103) to populate active timers list
+  const timerMtype = parseInt(document.getElementById('tmr-mtype').value)||2;
+  if(d.mtype===timerMtype && d.subtype===ST_TIMER_CONFIRMED && d.tlvs && d.tlvs.length){
+    const firstTlv=d.tlvs[0];
+    if(firstTlv.type_id===2){
+      const ref=parseInt(firstTlv.value);
+      if(!isNaN(ref)&&!_activeTimers.find(t=>t.ref===ref)){
+        _activeTimers.push({
+          ref,
+          timer_mtype: timerMtype,
+          desc:`ref=${ref} at ${d.ts}`,
+          ts:d.ts
+        });
+        renderActiveTimers();
+        const inp=document.getElementById('tmr-cancel-id');
+        if(inp)inp.value=ref;
+      }
+    }
+  }
+
+  // Suppress router control messages (mtype=UMM, channel=1/APP, subtype 1-9) unless showCtrl.
+  // Infrastructure channel messages (channel>1) are always shown.
+  if(!showCtrl && d.mtype===1 && (d.channel||1)===1 && d.subtype>=1 && d.subtype<=9){
+    _ctrlSuppressed=(parseInt(_ctrlSuppressed)||0)+1;
+    const btn=document.getElementById('togC');
+    btn.title=`Show mtype=1 channel=1 (App) control messages (${_ctrlSuppressed} suppressed) — ATTACH, REGISTER, DETACH etc. Infrastructure channel messages (META, DEBUG etc.) are always shown.`;
+    btn.textContent=`UMM ctrl (${_ctrlSuppressed})`;
+    return;
+  }
+  const e=document.getElementById('log').querySelector('.lmt');if(e)e.remove();
+  const log=document.getElementById('log');
+  const div=document.createElement('div');div.className='le new';div.dataset.d=JSON.stringify(d);
+  const mn = showNames ? (d.mtype_name||MN[d.mtype]||String(d.mtype)) : String(d.mtype);
+  const sn = showNames ? (d.subtype_name||snName(d.mtype,d.subtype,d.channel||1)) : String(d.subtype);
+  const ch = d.channel||1;
+  const typeLabel = showNames
+    ? (ch>1 ? `${CH_NAME[ch]||'ch'+ch}/${mn}(${d.mtype}),${sn}` : `${mn}(${d.mtype}),${sn}`)
+    : `${d.mtype},${d.subtype}`;
+  div.innerHTML=`<span class="lts">${d.ts}</span> <span class="lty t${d.mtype}">${typeLabel}</span> <span class="lr">#${d.reg_id}</span> <span class="ll">${tlvStr(d.tlvs)}</span>`;
+  div.addEventListener('click',()=>selLog(div,d));
+  // Apply current display filter immediately
+  const fm=document.getElementById('fm').value.trim();
+  const fs=document.getElementById('fs').value.trim();
+  const fc=document.getElementById('fc').value.trim();
+  const mtypeFilter  = fm && parseInt(fm) !== 0 ? parseInt(fm) : null;
+  const subtypeFilter= fs && parseInt(fs) !== 0 ? parseInt(fs) : null;
+  const chanFilter   = fc && parseInt(fc) !== 0 ? parseInt(fc) : null;
+  if((mtypeFilter  !== null && d.mtype   !== mtypeFilter)  ||
+     (subtypeFilter !== null && d.subtype !== subtypeFilter)||
+     (chanFilter    !== null && (d.channel||1) !== chanFilter)) div.style.display='none';
+  log.appendChild(div);
+  while(log.children.length>2000&&!log.children[0].classList.contains('lmt'))log.removeChild(log.children[0]);
+  if(autoScroll&&div.style.display!=='none')log.scrollTop=log.scrollHeight;
+}
+
+function selLog(div,d){
+  if(sel)sel.classList.remove('sel');div.classList.add('sel');sel=div;
+  document.getElementById('dts').textContent=d.ts;
+
+  const timerMtype=parseInt(document.getElementById('tmr-mtype').value)||2;
+  let cancelBtn='';
+  if(d.mtype===timerMtype && d.subtype===ST_TIMER_CONFIRMED && d.tlvs && d.tlvs.length && d.tlvs[0].type_id===2){
+    const ref=parseInt(d.tlvs[0].value);
+    if(!isNaN(ref)){
+      cancelBtn=`<div style="margin-top:8px">
+        <button class="btn d sm" onclick="sendCancelTimer(${ref},${timerMtype})">
+          Cancel timer ref=${ref}
+        </button>
+      </div>`;
+    }
+  }
+
+  const CH_NAMES={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+  const chLabel = d.channel ? `${d.channel}${CH_NAME[d.channel]?' — '+CH_NAME[d.channel]:''}` : '1 — App';
+  document.getElementById('db').innerHTML=`
+    <div class="dg">
+      <div class="df2"><span class="dk">mtype</span><span class="dv">${showNames?(d.mtype_name||MN[d.mtype]||d.mtype):d.mtype} (${d.mtype})</span></div>
+      <div class="df2"><span class="dk">subtype</span><span class="dv">${showNames?(d.subtype_name||snName(d.mtype,d.subtype,d.channel||1)):d.subtype}</span></div>
+      <div class="df2"><span class="dk">channel</span><span class="dv">${chLabel}</span></div>
+      <div class="df2"><span class="dk">origin</span><span class="dv">${d.origin}</span></div>
+      <div class="df2"><span class="dk">reg_id</span><span class="dv">${d.reg_id}</span></div>
+      <div class="df2"><span class="dk">msg_id</span><span class="dv">${d.msg_id}</span></div>
+      <div class="df2"><span class="dk">flags</span><span class="dv">0x${(d.flags||0).toString(16)}</span></div>
+    </div>
+    <div class="tt">${tlvTree(d.tlvs)}</div>${cancelBtn}`;
+}
+
+function renderSubs(){
+  const l=document.getElementById('subs'),rv=Object.values(regs);
+  if(!rv.length){l.innerHTML='<div class="el">no subscriptions</div>';return}
+  const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+  l.innerHTML=rv.map(r=>{
+    const ch=r.channel||1;
+    const chBadge=ch>1?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">ch${ch}${CH_NAME[ch]?' '+CH_NAME[ch]:''}</span>`:'';
+    return `<div class="si"><span class="sb">${r.reg_id}</span><span class="sb" style="background:var(--accent-bg);color:var(--accent)">${r.mtype},${r.subtype}</span>${chBadge}<span class="sd">${r.desc||''}</span><button class="sr" onclick="snd({action:'unregister',reg_id:${r.reg_id}})">✕</button></div>`;
+  }).join('');
+}
+
+// ── Agents tab ────────────────────────────────────────────────────────────────
+
+function renderAgents(jsonStr, supJsonStr){
+  const el=document.getElementById('agn-result');
+  if(!jsonStr){el.innerHTML='<div style="color:var(--danger);font-size:12px">No response — is the router running?</div>';return;}
+  let data;
+  try{data=JSON.parse(jsonStr);}catch(e){el.innerHTML=`<div style="color:var(--danger);font-size:12px">Parse error: ${e}</div>`;return;}
+  const agents=data.agents||[];
+
+  // Update global mtype→name map for use in debug log etc.
+  agents.forEach(a=>{ if(a.mtype) _agentMap[a.mtype]=a.name||null; });
+
+  // Parse supervisor status — build map of name → {status, pid, policy, restarts}
+  const supMap={};
+  if(supJsonStr){
+    try{
+      const sd=JSON.parse(supJsonStr);
+      (sd.agents||[]).forEach(a=>{ supMap[a.name]=a; });
+    }catch(e){}
+  }
+  const hasSup = Object.keys(supMap).length > 0;
+
+  // Attached agents (from router LIST_AGENTS)
+  const attachedNames = new Set(agents.map(a=>a.name));
+
+  // Supervised agents that are NOT attached.  Separate genuine failures
+  // (stopped / crashed / given up) from on-demand tools that are simply idle.
+  const offlineRows = hasSup ? Object.values(supMap).filter(a=>
+    a.status !== 'running' && a.status !== 'idle' && !attachedNames.has(a.name)
+  ) : [];
+  const idleRows = hasSup ? Object.values(supMap).filter(a=>
+    a.status === 'idle' && !attachedNames.has(a.name)
+  ) : [];
+
+  const totalCount = agents.length + offlineRows.length + idleRows.length;
+  if(!totalCount){el.innerHTML='<div style="font-size:12px;color:var(--text3)">No agents currently attached.</div>';return;}
+
+  const warnCount = offlineRows.length;
+  const warnBadge = warnCount > 0
+    ? ` &nbsp;<span style="background:var(--danger);color:#fff;border-radius:10px;padding:1px 7px;font-size:10px">${warnCount} offline</span>`
+    : '';
+
+  const header=`<div style="font-size:11px;color:var(--text3);margin-bottom:8px">
+    Router: <b style="color:var(--text)">${data.router_name||'?'}</b>
+    &nbsp;·&nbsp; ${agents.length} attached${warnBadge}
+  </div>`;
+
+  // Render an attached agent row
+  const attachedRow = a => {
+    const sup = supMap[a.name];
+    const restartBadge = sup && sup.restarts > 0
+      ? `<span style="color:var(--warn);font-size:10px" title="${sup.restarts} restart(s)">↺${sup.restarts}</span>`
+      : '<span></span>';
+    return `
+    <div style="display:grid;grid-template-columns:32px 1fr 60px 50px 70px 70px 80px;gap:4px 10px;align-items:center;
+                padding:6px 10px;border:0.5px solid var(--border);border-radius:6px;margin-bottom:4px;
+                background:var(--surface)">
+      <span style="font-family:var(--mono);font-size:10px;color:var(--text3)">${a.attach_id}</span>
+      <span style="font-size:12px;font-weight:500">${a.name||'—'}</span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--info)">mtype ${a.mtype}</span>
+      ${restartBadge}
+      <button class="btn sm" onclick="queryCapFromAgents(${a.mtype})"
+              style="font-size:10px;padding:2px 6px" title="Query capability for mtype ${a.mtype}">
+        capability
+      </button>
+      ${a.attach_id > 0 ? `
+      <button class="btn sm" id="dbg-tog-${a.mtype}"
+              onclick="toggleAgentDebug(${a.mtype}, this)"
+              style="font-size:10px;padding:2px 6px" title="Enable/disable debug output for this agent">
+        debug off
+      </button>
+      <button class="btn sm d" onclick="shutdownAgent(${a.mtype}, '${(a.name||'').replace(/'/g,"\\'")}')"
+              style="font-size:10px;padding:2px 6px" title="Send Shutdown (subtype 4) to this agent">
+        shutdown
+      </button>` : `
+      <button class="btn sm" id="dbg-tog-${a.mtype}"
+              onclick="toggleAgentDebug(${a.mtype}, this)"
+              style="font-size:10px;padding:2px 6px">
+        debug off
+      </button>
+      <span></span>`}
+    </div>`;
+  };
+
+  // Render an offline supervised agent row (warning style)
+  const offlineRow = a => `
+    <div style="display:grid;grid-template-columns:32px 1fr 60px 50px auto;gap:4px 10px;align-items:center;
+                padding:6px 10px;border:0.5px solid var(--danger);border-radius:6px;margin-bottom:4px;
+                background:color-mix(in srgb,var(--danger) 8%,var(--surface))">
+      <span style="font-size:14px;color:var(--danger)" title="Not attached to router">⚠</span>
+      <span style="font-size:12px;font-weight:500;color:var(--danger)">${a.name}</span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${a.policy||''}</span>
+      <span style="font-size:10px;color:var(--text3)">${a.restarts>0?'↺'+a.restarts:''}</span>
+      <span style="font-size:11px;color:var(--danger)">${a.given_up?'given up':'stopped / crashed'}</span>
+    </div>`;
+
+  // Render an idle on-demand agent row (neutral style — not a failure)
+  const idleRow = a => `
+    <div style="display:grid;grid-template-columns:32px 1fr 60px 50px auto;gap:4px 10px;align-items:center;
+                padding:6px 10px;border:0.5px solid var(--border);border-radius:6px;margin-bottom:4px;
+                background:var(--surface)">
+      <span style="font-size:12px;color:var(--text3)" title="On-demand tool — not running">○</span>
+      <span style="font-size:12px;font-weight:500;color:var(--text3)">${a.name}</span>
+      <span style="font-family:var(--mono);font-size:11px;color:var(--text3)">${a.policy||''}</span>
+      <span></span>
+      <span style="font-size:11px;color:var(--text3)">not running</span>
+    </div>`;
+
+  el.innerHTML = header
+    + agents.map(attachedRow).join('')
+    + (offlineRows.length ? `<div style="font-size:10px;color:var(--text3);margin:8px 0 4px">Supervised — not running:</div>` : '')
+    + offlineRows.map(offlineRow).join('')
+    + (idleRows.length ? `<div style="font-size:10px;color:var(--text3);margin:8px 0 4px">On-demand tools (not running):</div>` : '')
+    + idleRows.map(idleRow).join('');
+}
+
+function queryCapFromAgents(mtype){
+  // Switch to capability tab and prefill + run the query
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.tb').forEach(x=>x.classList.remove('active'));
+  document.querySelector('.tab[data-t="cap"]').classList.add('active');
+  document.getElementById('tab-cap').classList.add('active');
+  document.getElementById('cap-mtype').value=mtype;
+  document.getElementById('btnCap').click();
+}
+
+function shutdownAgent(mtype, name){
+  if(!connected)return;
+  if(!confirm(`Send Shutdown to ${name||'mtype '+mtype}?`))return;
+  snd({action:'send', mtype, subtype:4, tlvs:[]});  // subtype 4 = ReservedSubType.SHUTDOWN
+}
+
+
+function toggleAgentDebug(mtype, btn){
+  const enabling=!_agentDebugState[mtype];
+  _agentDebugState[mtype]=enabling;
+  btn.textContent=enabling?'debug on':'debug off';
+  btn.style.color=enabling?'var(--accent)':'';
+  if(enabling){
+    // Ensure subscribed to (-2,1) then send SetDebug(true)
+    _ensureDebugSubscribed(0, ()=>{ snd({action:'set_debug',mtype,enable:true}); });
+  } else {
+    snd({action:'set_debug',mtype,enable:false});
+  }
+}
+
+// ── Capability tab ─────────────────────────────────────────────────────────────
+
+function renderVersion(mtype, jsonStr, timeout){
+  const el=document.getElementById('cap-result');
+  if(!jsonStr||timeout){
+    el.innerHTML='<div style="color:var(--danger);font-size:12px">No version response within 3s — is the agent running?</div>';
+    return;
+  }
+  let v;
+  try{v=JSON.parse(jsonStr);}catch(e){el.innerHTML=`<div style="color:var(--danger);font-size:12px">Parse error: ${e}</div>`;return;}
+  el.innerHTML=`
+    <div style="padding:10px 12px;border:0.5px solid var(--border);border-radius:6px;background:var(--surface)">
+      <div style="font-size:12px;font-weight:600;margin-bottom:6px">mtype ${mtype} version</div>
+      ${Object.entries(v).map(([k,val])=>`
+        <div style="display:flex;gap:8px;font-size:12px;margin-bottom:2px">
+          <span style="color:var(--text3);width:60px">${k}</span>
+          <span style="font-family:var(--mono);color:var(--accent)">${val}</span>
+        </div>`).join('')}
+    </div>`;
+}
+
+function renderCapability(mtype, jsonStr){
+  const el=document.getElementById('cap-result');
+  if(!jsonStr){
+    el.innerHTML='<div style="color:var(--danger);font-size:12px">No response within 3s — is the agent running and capability-aware?</div>';
+    return;
+  }
+  let cap;
+  try{cap=JSON.parse(jsonStr);}catch(e){el.innerHTML=`<div style="color:var(--danger);font-size:12px">Parse error: ${e}</div>`;return;}
+
+  const badge=(txt,col)=>`<span style="font-size:10px;padding:1px 6px;border-radius:4px;background:${col}20;color:${col};border:0.5px solid ${col}40;font-family:var(--mono)">${txt}</span>`;
+  const dirCol=d=>d==='in'?'var(--info)':'var(--accent)';
+
+  const subtypeRows=(cap.subtypes||[]).map(s=>{
+    const tlvList=(tlvs,label)=>tlvs&&tlvs.length?`
+      <div style="margin-top:4px;font-size:10px;color:var(--text3)">${label}</div>
+      ${tlvs.map(t=>`<div style="padding-left:10px;font-size:11px;color:var(--text2)">
+        <span style="font-family:var(--mono);color:var(--warn)">${t.name}</span>
+        ${t.required?'':'<span style="color:var(--text3)"> opt</span>'}
+        ${t.unit?`<span style="color:var(--text3)"> (${t.unit})</span>`:''}
+        — <span>${t.description}</span>
+      </div>`).join('')}`:'';
+    return`<div style="padding:8px 10px;border:0.5px solid var(--border);border-radius:6px;margin-bottom:6px;background:var(--surface)">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px">
+        <span style="font-family:var(--mono);font-size:12px;font-weight:500">${s.subtype}</span>
+        <span style="font-size:12px">${s.name||''}</span>
+        ${badge(s.direction==='in'?'→ in':'← out',dirCol(s.direction))}
+        ${s.response_subtype!=null?badge('responds → '+s.response_subtype,'var(--text3)'):''}
+        ${s.responds_to!=null?badge('response to '+s.responds_to,'var(--text3)'):''}
+      </div>
+      <div style="font-size:11px;color:var(--text2)">${s.description||''}</div>
+      ${tlvList(s.input_tlvs,'payload:')}
+      ${tlvList(s.output_tlvs,'returns:')}
+      ${s.notes?`<div style="margin-top:4px;font-size:10px;color:var(--text3);font-style:italic">${s.notes}</div>`:''}
+    </div>`;
+  }).join('');
+
+  el.innerHTML=`
+    <div style="padding:8px 10px;background:var(--surface2);border:0.5px solid var(--border);border-radius:6px;margin-bottom:10px">
+      <div style="display:flex;align-items:baseline;gap:10px;margin-bottom:4px">
+        <span style="font-size:13px;font-weight:500">${cap.what||'?'}</span>
+        ${cap.instance?`<span style="font-size:11px;color:var(--text3)">${cap.instance}</span>`:''}
+        <span style="font-family:var(--mono);font-size:11px;color:var(--info)">mtype ${cap.mtype}</span>
+        <span style="font-size:10px;color:var(--text3);margin-left:auto">v${cap.version||'?'}</span>
+      </div>
+      <div style="font-size:11px;color:var(--text2)">${cap.description||''}</div>
+      ${cap.attach_id?`<div style="font-size:10px;color:var(--text3);margin-top:4px;font-family:var(--mono)">attach_id ${cap.attach_id}</div>`:''}
+    </div>
+    <div style="font-size:11px;font-weight:500;color:var(--text2);margin-bottom:6px">
+      Subtypes (${(cap.subtypes||[]).length})
+    </div>
+    ${subtypeRows}`;
+}
+
+// ── Wiring ─────────────────────────────────────────────────────────────────────
+
+document.getElementById('btnC').onclick=()=>{if(connected&&ws)ws.close();else connect()};
+document.getElementById('btnR').onclick=()=>{
+  if(!connected)return;
+  const mt=parseInt(document.getElementById('sm').value),st=parseInt(document.getElementById('ss').value);
+  const chRaw=document.getElementById('sch').value;
+  const ch=chRaw===''?1:parseInt(chRaw);
+  const m=getTlvs('stlvs');
+  const echo=document.getElementById('cb-echo').checked;
+  const desc=m.length?m.map(t=>{const n=TYPES.find(x=>x.id===t.type_id);return`${n?n.n:t.type_id} ${t.op} ${t.value}`}).join(', '):'any';
+  const existing=Object.values(regs).filter(r=>r.mtype===mt&&r.subtype===st&&(r.channel||1)===ch);
+  existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
+  const chSuffix=ch>1?` ch${ch}(${CH_NAME[ch]||ch})`:'';
+  snd({action:'register',mtype:mt,subtype:st,channel:ch,match_tlvs:m,
+       dont_send_self:!echo,
+       desc:`${mt},${st}${chSuffix}  [${desc}]${echo?' (incl. own)':''}`});
+};
+
+function quickSubChannel(ch){
+  if(!connected)return;
+  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge'};
+  const existing=Object.values(regs).filter(r=>r.channel===ch&&r.mtype===1&&r.subtype===0);
+  existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
+  snd({action:'register',mtype:0,subtype:0,channel:ch,match_tlvs:[],dont_send_self:false,
+       desc:`${names[ch]||'ch'+ch} channel`});
+  document.getElementById('sch').value=ch;
+}
+function quickSubSupervisor(){
+  // Subscribe to all supervisor lifecycle events: AgentStarted(-101), AgentStopped(-102), AgentFailed(-103)
+  if(!connected)return;
+  [-101,-102,-103].forEach(st=>{
+    const existing=Object.values(regs).filter(r=>r.mtype===12&&r.subtype===st);
+    existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
+    snd({action:'register',mtype:12,subtype:st,match_tlvs:[],dont_send_self:false,
+         desc:`12,${st}  [Supervisor ${SUP_ST[st]||st}]`});
+  });
+  document.getElementById('sm').value=12;
+  document.getElementById('ss').value=0;
+}
+document.getElementById('btnS').onclick=()=>{
+  if(!connected)return;
+  snd({action:'send',mtype:parseInt(document.getElementById('nm').value),subtype:parseInt(document.getElementById('ns').value),tlvs:getTlvs('ntlvs')});
+};
+document.getElementById('btnTC').onclick=()=>{
+  if(!connected)return;
+  const ref=parseInt(document.getElementById('tmr-cancel-id').value);
+  if(!ref){alert('Enter a ref to cancel');return;}
+  const timerMtype=parseInt(document.getElementById('tmr-mtype').value)||2;
+  sendCancelTimer(ref,timerMtype);
+};
+
+function sendCancelTimer(ref,timerMtype){
+  snd({action:'send',mtype:timerMtype,subtype:ST_TIMER_CANCEL,
+       tlvs:[{type_id:2,op:'=',value:String(ref),match:0,meta:0}]});
+  _activeTimers=_activeTimers.filter(t=>t.ref!==ref);
+  renderActiveTimers();
+}
+
+document.getElementById('btnT').onclick=()=>{
+  console.log('btnT clicked, connected='+connected);
+  if(!connected){console.log('not connected, returning');return;}
+  const timerMtype=parseInt(document.getElementById('tmr-mtype').value)||2;
+  const payload={action:'timer',
+       timer_mtype:timerMtype,
+       interval:parseFloat(document.getElementById('ti').value),
+       count:parseInt(document.getElementById('tc').value),
+       delay:parseFloat(document.getElementById('td').value),
+       target_mtype:parseInt(document.getElementById('tmt').value),
+       target_subtype:parseInt(document.getElementById('tst').value),
+       tlvs:getTlvs('ttlvs')};
+  console.log('sending timer:', JSON.stringify(payload));
+  snd(payload);
+  // Auto-subscribe to ch=2 (Confirm) for this timer mtype so that
+  // ST_TIMER_CONFIRMED (103) responses are received and outstanding
+  // timers can be displayed and cancelled.
+  if(!_timerConfirmSubs.has(timerMtype)){
+    _timerConfirmSubs.add(timerMtype);
+    snd({action:'register',mtype:timerMtype,subtype:0,channel:2,match_tlvs:[],
+         dont_send_self:false,desc:`Timer mtype=${timerMtype} ch2 Confirm (auto)`});
+    console.log('auto-subscribed ch2 for timer mtype',timerMtype);
+  }
+};
+
+// Timer mtype hint
+document.getElementById('tmr-mtype').addEventListener('input',function(){
+  const v=parseInt(this.value)||2;
+  document.getElementById('tmr-mtype-hint').textContent=
+    v===2?'standard timer':`custom timer mtype=${v}`;
+});
+
+document.getElementById('btnAgents').onclick=()=>{
+  if(!connected)return;
+  document.getElementById('agn-result').innerHTML=
+    '<div style="font-size:11px;color:var(--text3)">Querying…</div>';
+  snd({action:'list_agents'});
+  snd({action:'list_types'});  // pre-load meta registry
+};
+
+// ── Types tab ─────────────────────────────────────────────────────────────────
+
+function renderTypes(jsonStr){
+  const el=document.getElementById('typ-result');
+  if(!jsonStr){el.innerHTML='<div style="color:var(--danger);font-size:12px">No response — is the router running?</div>';return;}
+  let data;
+  try{data=JSON.parse(jsonStr);}catch(e){el.innerHTML=`<div style="color:var(--danger);font-size:12px">Parse error: ${e}</div>`;return;}
+  const types=(data.types||[]).sort((a,b)=>a.type_id-b.type_id);
+  if(!types.length){el.innerHTML='<div style="font-size:12px;color:var(--text3)">No types registered.</div>';return;}
+
+  const header=`<div style="font-size:11px;color:var(--text3);margin-bottom:8px">${types.length} type${types.length!==1?'s':''} registered</div>`;
+
+  const rows=types.map(t=>{
+    const opsHtml=(t.match_ops||[]).map(op=>
+      `<span style="display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 6px;
+              border-radius:4px;background:var(--surface2);border:0.5px solid var(--border);
+              font-family:var(--mono);margin:1px" title="match-word ${op.match}">
+        <span style="color:var(--text3)">${op.match}</span>
+        <span style="color:var(--accent)">${escHtml(op.symbol)}</span>
+      </span>`
+    ).join('');
+    const metaHtml=(t.meta_entries||[]).map(m=>
+      `<span style="display:inline-flex;align-items:center;gap:3px;font-size:10px;padding:1px 6px;
+              border-radius:4px;background:var(--surface2);border:0.5px solid var(--border);
+              font-family:var(--mono);margin:1px;color:var(--text2)" title="meta=${m.meta}">
+        <span style="color:var(--text3)">${m.meta}</span>
+        <span>${escHtml(m.name)}</span>
+      </span>`
+    ).join('');
+    const unit=t.unit?`<span style="font-size:10px;color:var(--text3);margin-left:4px">${escHtml(t.unit)}</span>`:'';
+    const base=t.base_type?`<span style="font-size:10px;color:var(--text3)"> : ${escHtml(t.base_type)}</span>`:'';
+    return `
+    <div style="padding:8px 10px;border:0.5px solid var(--border);border-radius:6px;margin-bottom:5px;
+                background:var(--surface)">
+      <div style="display:flex;align-items:baseline;gap:8px;margin-bottom:4px">
+        <span style="font-family:var(--mono);font-size:10px;color:var(--text3);min-width:24px">${t.type_id}</span>
+        <span style="font-size:13px;font-weight:500">${escHtml(t.name)}</span>${base}${unit}
+        <span style="font-size:11px;color:var(--text3);margin-left:auto">${escHtml(t.description||'')}</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:2px;padding-left:32px">${opsHtml||'<span style="font-size:11px;color:var(--text3)">no match ops</span>'}</div>
+      ${metaHtml?`<div style="font-size:11px;color:var(--text3);padding:3px 0 1px 32px">meta values:</div><div style="display:flex;flex-wrap:wrap;gap:2px;padding-left:32px">${metaHtml}</div>`:''}
+    </div>`;
+  }).join('');
+
+  el.innerHTML=header+rows;
+}
+
+document.getElementById('btnTypes').onclick=()=>{
+  if(!connected)return;
+  document.getElementById('typ-result').innerHTML=
+    '<div style="font-size:11px;color:var(--text3)">Querying…</div>';
+  snd({action:'list_types'});
+};
+
+document.getElementById('btnCap').onclick=()=>{
+  if(!connected)return;
+  const mtype=parseInt(document.getElementById('cap-mtype').value);
+  if(!mtype||mtype<=0){alert('Enter a valid mtype');return;}
+  document.getElementById('cap-result').innerHTML=
+    '<div style="font-size:11px;color:var(--text3)">Querying mtype '+mtype+'…</div>';
+  snd({action:'get_capability',mtype});
+};
+
+document.getElementById('btnVer').onclick=()=>{
+  if(!connected)return;
+  const mtype=parseInt(document.getElementById('cap-mtype').value)||1;
+  document.getElementById('cap-result').innerHTML=
+    '<div style="font-size:11px;color:var(--text3)">Querying version for mtype '+mtype+'…</div>';
+  snd({action:'get_version',mtype});
+};
+
+document.getElementById('btnShutdown').onclick=()=>{
+  if(!connected)return;
+  const delay=parseInt(document.getElementById('sd-delay').value)||0;
+  const msg=document.getElementById('sd-msg').value.trim();
+  const label=delay>0?`in ${delay}s`:'immediately';
+  if(!confirm(`Send system shutdown ${label}${msg?' ('+msg+')':''}?\n\nThis will shut down all agents and the router.`))return;
+  snd({action:'system_shutdown',delay,message:msg});
+};
+
+document.getElementById('btnUA').onclick=()=>Object.keys(regs).forEach(id=>snd({action:'unregister',reg_id:parseInt(id)}));
+document.getElementById('btnCL').onclick=()=>snd({action:'clear_log'});
+document.getElementById('togS').onclick=function(){autoScroll=!autoScroll;this.classList.toggle('on',autoScroll)};
+
+// Live filter — apply to all existing entries when filter changes
+function applyFilter(){
+  const fm=document.getElementById('fm').value.trim();
+  const fs=document.getElementById('fs').value.trim();
+  const fc=document.getElementById('fc').value.trim();
+  const fmv=parseInt(fm)||0, fsv=parseInt(fs)||0, fcv=parseInt(fc)||0;
+  const hasFm=fm!==''&&fmv!==0, hasFs=fs!==''&&fsv!==0, hasFc=fc!==''&&fcv!==0;
+  // Highlight filter inputs when active
+  document.getElementById('fm').style.borderColor=hasFm?'var(--accent)':'';
+  document.getElementById('fs').style.borderColor=hasFs?'var(--accent)':'';
+  document.getElementById('fc').style.borderColor=hasFc?'var(--accent)':'';
+  document.querySelectorAll('#log .le').forEach(el=>{
+    try{
+      const d=JSON.parse(el.dataset.d||'null');
+      if(!d){el.style.display='';return;}
+      const hide=(hasFm&&d.mtype!==fmv)||(hasFs&&d.subtype!==fsv)||
+                 (hasFc&&(d.channel||1)!==fcv);
+      el.style.display=hide?'none':'';
+    }catch(e){el.style.display='';}
+  });
+}
+document.getElementById('fm').addEventListener('input',applyFilter);
+document.getElementById('fs').addEventListener('input',applyFilter);
+document.getElementById('fc').addEventListener('input',applyFilter);
+document.getElementById('btnFF').onclick=function(){
+  document.getElementById('fm').value='';
+  document.getElementById('fs').value='';
+  document.getElementById('fc').value='';
+  applyFilter();
+};
+document.getElementById('togN').onclick=function(){
+  showNames=!showNames;
+  this.classList.toggle('on',showNames);
+  this.title=showNames?'Showing names — click for raw numbers':'Showing raw numbers — click for names';
+  // Re-render existing log entries
+  document.querySelectorAll('#log .le').forEach(el=>{
+    try{
+      const d=JSON.parse(el.dataset.d||'null');
+      if(!d)return;
+      const mn=showNames?(d.mtype_name||MN[d.mtype]||String(d.mtype)):String(d.mtype);
+      const sn=showNames?(d.subtype_name||snName(d.mtype,d.subtype,d.channel||1)):String(d.subtype);
+      const typeLabel=showNames?`${mn}(${d.mtype}),${sn}`:`${d.mtype},${d.subtype}`;
+      const lty=el.querySelector('.lty');
+      if(lty)lty.textContent=typeLabel;
+    }catch(e){}
+  });
+};
+document.getElementById('togC').onclick=function(){
+  showCtrl=!showCtrl;
+  this.classList.toggle('on',showCtrl);
+  if(showCtrl){
+    _ctrlSuppressed=0;
+    this.textContent='UMM ctrl';
+    this.title='Show mtype=1 system messages (ATTACH, REGISTER, DETACH etc.) — hidden by default as they are noisy';
+  }
+  applyFilter();
+};
+// ── Debug tab ─────────────────────────────────────────────────────────────────
+
+const DBG_LEVELS = ['DEBUG','INFO','WARN','ERROR'];
+const DBG_COLORS = ['#888','#4a9eff','#e6a020','#e05555'];
+let _dbgEntries   = [];
+let _dbgRegId     = null;   // current (-2,1) subscription reg_id, or null
+
+function _dbgSetStatus(msg, ok) {
+  const el = document.getElementById('dbg-status');
+  if (el) { el.textContent = msg; el.style.color = ok ? 'var(--ok,#4caf50)' : 'var(--text3)'; }
+}
+function _dbgSetSubStatus(msg, ok) {
+  const el = document.getElementById('dbg-sub-status');
+  if (el) { el.textContent = msg; el.style.color = ok ? 'var(--ok,#4caf50)' : 'var(--text3)'; }
+}
+
+function _ensureDebugSubscribed(filterMtype, cb) {
+  // If already subscribed, call cb immediately
+  if (_dbgRegId !== null) { cb(); return; }
+  // Subscribe then call cb
+  snd({ action: 'subscribe_debug', source_mtype: filterMtype || 0, enable: false });
+  // cb called when 'debug_subscribed' response arrives — store pending cb
+  _dbgPendingCb = cb;
+}
+let _dbgPendingCb = null;
+
+function appendDebugEntry(entry) {
+  _dbgEntries.push(entry);
+  renderDebugLog();
+}
+
+function renderDebugLog() {
+  const el = document.getElementById('dbg-log');
+  if (!el) return;
+  const showLevels = [0,1,2,3].filter(i =>
+    document.getElementById('dbg-lvl-'+i)?.checked);
+  const visible = _dbgEntries.filter(e => showLevels.includes(e.level));
+  if (!visible.length) {
+    el.innerHTML = '<span style="color:var(--text3)">No debug messages yet.</span>';
+    return;
+  }
+  el.innerHTML = visible.map(e => {
+    const lvlName  = DBG_LEVELS[e.level] || String(e.level);
+    const lvlColor = DBG_COLORS[e.level] || '#888';
+    const agentName = _agentMap[e.mtype] || MN[e.mtype] || null;
+    const mtLabel  = agentName ? `${agentName}(${e.mtype})` : `mtype ${e.mtype}`;
+    return `<div><span style="color:var(--text3)">${e.ts}</span>  ` +
+      `<span style="color:${lvlColor};font-weight:600;display:inline-block;min-width:44px">${lvlName}</span>  ` +
+      `<span style="color:var(--accent);display:inline-block;min-width:90px">${mtLabel}</span>  ` +
+      `<span style="color:var(--text1)">${escHtml(e.text)}</span></div>`;
+  }).join('');
+  el.scrollTop = el.scrollHeight;
+}
+
+function escHtml(s) {
+  return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// Called for every incoming message — routes channel=3 (Debug) to debug log
+function handleDebugMessage(data) {
+  if (data.channel !== 3) return;  // channel 3 = Debug
+  const tlvs = data.tlvs || [];
+  let srcMtype = 0, level = 1, text = '';
+  let intsSeen = 0;
+  for (const t of tlvs) {
+    if (t.type_name === 'Int') {
+      if (intsSeen === 0) { srcMtype = parseInt(t.value) || 0; }
+      else if (intsSeen === 1) { level = parseInt(t.value) || 0; }
+      intsSeen++;
+    } else if (t.type_name === 'Char') { text = t.value; }
+  }
+  appendDebugEntry({ level, mtype: srcMtype, text, ts: data.ts });
+}
+
+// Handle server responses related to debug
+function handleDebugResponse(m) {
+  if (m.type === 'debug_subscribed') {
+    _dbgRegId = m.reg_id;
+    const mt  = m.source_mtype;
+    _dbgSetSubStatus(
+      mt ? `Subscribed — filter mtype=${mt} (reg ${m.reg_id})` : `Subscribed — all agents (reg ${m.reg_id})`,
+      true);
+    if (_dbgPendingCb) { const cb = _dbgPendingCb; _dbgPendingCb = null; cb(); }
+  } else if (m.type === 'debug_set') {
+    const mtName = MN[m.mtype] || String(m.mtype);
+    _dbgSetStatus(`SetDebug(${m.enable}) sent to ${mtName}(${m.mtype})`, true);
+    setTimeout(() => _dbgSetStatus('', false), 4000);
+  } else if (m.type === 'log_level_set') {
+    const mtName = MN[m.mtype] || String(m.mtype);
+    const LV = ['DEBUG','INFO','WARN','ERROR'][m.level] || m.level;
+    _dbgSetStatus(`Log level ${LV} set on ${mtName}(${m.mtype})`, true);
+    setTimeout(() => _dbgSetStatus('', false), 4000);
+  } else if (m.type === 'unregistered' && m.reg_id === _dbgRegId) {
+    _dbgRegId = null;
+    _dbgSetSubStatus('Not subscribed', false);
+  }
+}
+
+// Apply: set the agent's log level (SetLogLevel) and the "send as messages"
+// flag (SetDebug) for the chosen mtype.
+document.getElementById('btnDbgApply').onclick = () => {
+  if (!ws || ws.readyState !== 1) { _dbgSetStatus('Not connected to router', false); return; }
+  const mt    = parseInt(document.getElementById('dbg-mtype').value);
+  if (!mt || mt <= 0) { alert('Enter a valid agent mtype'); return; }
+  const level = parseInt(document.getElementById('dbg-level').value);
+  const asMsg = document.getElementById('dbg-asmsg').checked;
+  const LV = ['DEBUG','INFO','WARN','ERROR'][level] || level;
+  snd({ action: 'set_log_level', mtype: mt, level: level });
+  snd({ action: 'set_debug',     mtype: mt, enable: asMsg });
+  const mtName = MN[mt] || String(mt);
+  _dbgSetStatus(`Applied to ${mtName}(${mt}): level ${LV}, send as messages ${asMsg ? 'on' : 'off'}`, true);
+  setTimeout(() => _dbgSetStatus('', false), 4000);
+};
+
+document.getElementById('btnDbgClear').onclick = () => {
+  _dbgEntries = [];
+  renderDebugLog();
+};
+
+[0,1,2,3].forEach(i => {
+  document.getElementById('dbg-lvl-'+i)?.addEventListener('change', renderDebugLog);
+});
+
+document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
+  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
+  document.querySelectorAll('.tb').forEach(x=>x.classList.remove('active'));
+  t.classList.add('active');document.getElementById('tab-'+t.dataset.t).classList.add('active');
+});
+// ── Panel resizing ────────────────────────────────────────────────────────────
+(function() {
+  function makeResizer(resizerId, leftPanelId, rightPanelId, storageKey, resizeRight) {
+    const resizer   = document.getElementById(resizerId);
+    const leftPanel = document.getElementById(leftPanelId);
+    const rightPanel= document.getElementById(rightPanelId);
+    if (!resizer || !leftPanel || !rightPanel) return;
+
+    // The panel being explicitly sized (the other fills remaining flex space)
+    const fixedPanel = resizeRight ? rightPanel : leftPanel;
+
+    // Restore saved width
+    const saved = localStorage.getItem(storageKey);
+    if (saved) fixedPanel.style.width = saved + 'px';
+
+    let startX, startW;
+
+    resizer.addEventListener('mousedown', e => {
+      startX = e.clientX;
+      startW = fixedPanel.getBoundingClientRect().width;
+      resizer.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      function onMove(e) {
+        const dx = e.clientX - startX;
+        // For right resizer: dragging left increases panel-right, right decreases it
+        const newW = resizeRight
+          ? Math.max(200, Math.min(startW - dx, window.innerWidth - 400))
+          : Math.max(160, Math.min(startW + dx, window.innerWidth - 400));
+        fixedPanel.style.width = newW + 'px';
+        if (storageKey) localStorage.setItem(storageKey, Math.round(newW));
+      }
+      function onUp() {
+        resizer.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        document.removeEventListener('mousemove', onMove);
+        document.removeEventListener('mouseup', onUp);
+      }
+      document.addEventListener('mousemove', onMove);
+      document.addEventListener('mouseup', onUp);
+      e.preventDefault();
+    });
+  }
+
+  makeResizer('resizer-left',  'panel-left',  'panel-mid',   'umm-left-w',  false);
+  makeResizer('resizer-right', 'panel-mid',   'panel-right', 'umm-right-w', true);
+})();
+
+document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter')document.getElementById('btnS').click()});
+window.addEventListener('load',connect);
+</script>
+</body>
+</html>

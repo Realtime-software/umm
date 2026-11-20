@@ -1,0 +1,962 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UMM Chess</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@300;400;600;700;900&display=swap');
+  :root {
+    --bg:      #0b0f14;
+    --panel:   #111820;
+    --border:  #1e2d3d;
+    --accent:  #00c8ff;
+    --accent2: #00ff9d;
+    --warn:    #ffb300;
+    --danger:  #ff3d3d;
+    --text:    #c8d8e8;
+    --dim:     #4a6070;
+    --sq-l:    #b8c4d0;
+    --sq-d:    #4a6070;
+    --sq-sel:  #00c8ff;
+    --sq-legal:#00ff9d;
+    --sq-last: #ffb300;
+    --mono:    'Share Tech Mono', monospace;
+    --sans:    'Barlow Condensed', sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font-family: var(--sans); font-weight: 400;
+    display: flex; flex-direction: column; height: 100vh; overflow: hidden;
+  }
+
+  /* ── header ─────────────────────────────────────────────────────────── */
+  header {
+    display: flex; align-items: center; gap: 14px;
+    padding: 8px 16px; background: var(--panel);
+    border-bottom: 1px solid var(--border); flex: 0 0 auto;
+  }
+  header h1 { font-size: 22px; font-weight: 900; letter-spacing: 2px;
+              margin: 0; color: var(--accent); text-transform: uppercase; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+  .dot.on { background: var(--accent2); }
+  #wslbl { font-family: var(--mono); font-size: 12px; color: var(--dim); }
+  .spacer { flex: 1; }
+  select, input[type=text] {
+    background: #0d1420; color: var(--text); border: 1px solid var(--border);
+    font-family: var(--mono); font-size: 13px; padding: 4px 6px;
+  }
+  button {
+    background: #0d1420; color: var(--accent); border: 1px solid var(--border);
+    font-family: var(--sans); font-weight: 600; font-size: 14px;
+    letter-spacing: 1px; padding: 6px 14px; cursor: pointer; text-transform: uppercase;
+  }
+  button:hover:not(:disabled) { border-color: var(--accent); }
+  button:disabled { color: var(--dim); cursor: default; }
+  button.danger  { color: var(--danger); }
+  button.good    { color: var(--accent2); }
+
+  /* ── status banner ──────────────────────────────────────────────────── */
+  #banner {
+    padding: 6px 16px; font-family: var(--mono); font-size: 14px;
+    background: #0d1420; border-bottom: 1px solid var(--border);
+    flex: 0 0 auto; min-height: 30px;
+  }
+  #banner.warn   { color: var(--warn); }
+  #banner.danger { color: var(--danger); }
+  #banner.good   { color: var(--accent2); }
+
+  /* ── main layout ────────────────────────────────────────────────────── */
+  main { display: flex; flex: 1 1 auto; min-height: 0; }
+  #boardCol { display: flex; flex-direction: column; align-items: center;
+              padding: 14px; gap: 10px; }
+  #sideCol  { flex: 1; display: flex; flex-direction: column; gap: 10px;
+              padding: 14px 14px 14px 0; min-width: 300px; overflow-y: auto; }
+
+  .panel { background: var(--panel); border: 1px solid var(--border); padding: 10px; }
+  .panel h2 { margin: 0 0 8px 0; font-size: 14px; font-weight: 700;
+              letter-spacing: 2px; color: var(--dim); text-transform: uppercase; }
+
+  /* ── board ──────────────────────────────────────────────────────────── */
+  #boardWrap { display: grid;
+               grid-template-columns: 18px repeat(8, var(--sq)) 18px;
+               grid-template-rows:    18px repeat(8, var(--sq)) 18px;
+               --sq: min(9.5vh, 62px); user-select: none; }
+  .coord { display: flex; align-items: center; justify-content: center;
+           font-family: var(--mono); font-size: 11px; color: var(--dim); }
+  .sq {
+    width: var(--sq); height: var(--sq);
+    display: flex; align-items: center; justify-content: center;
+    font-size: calc(var(--sq) * 0.74); line-height: 1; cursor: default;
+    position: relative;
+  }
+  .sq.light { background: var(--sq-l); }
+  .sq.dark  { background: var(--sq-d); }
+  .sq.sel     { outline: 3px solid var(--sq-sel);  outline-offset: -3px; z-index: 2; }
+  .sq.legal::after {
+    content: ''; position: absolute; width: 26%; height: 26%;
+    border-radius: 50%; background: var(--sq-legal); opacity: 0.85;
+  }
+  .sq.legal.occupied::after {
+    width: 92%; height: 92%; background: none;
+    border: 3px solid var(--sq-legal); opacity: 0.9;
+  }
+  .sq.last { box-shadow: inset 0 0 0 3px var(--sq-last); }
+  .piece { cursor: grab; -webkit-user-drag: element; }
+  .piece.w { color: #f5f7fa; text-shadow: 0 0 2px #000, 0 1px 1px #000; }
+  .piece.b { color: #10151c; text-shadow: 0 0 2px #8899aa; }
+  .sq.dragover { outline: 3px dashed var(--accent); outline-offset: -3px; }
+
+  /* ── tray (Setup mode) ──────────────────────────────────────────────── */
+  #tray { display: none; gap: 4px; flex-wrap: wrap; justify-content: center; }
+  #tray.show { display: flex; }
+  .traypiece {
+    width: 44px; height: 44px; font-size: 34px;
+    display: flex; align-items: center; justify-content: center;
+    background: #0d1420; border: 1px solid var(--border); cursor: grab;
+  }
+
+  /* ── setup panel ────────────────────────────────────────────────────── */
+  #setupPanel { display: none; }
+  #setupPanel.show { display: block; }
+  #setupPanel .row { display: flex; align-items: center; gap: 8px; margin: 6px 0;
+                     font-family: var(--mono); font-size: 13px; flex-wrap: wrap; }
+  #fenBox { width: 100%; font-size: 12px; }
+  label.cb { display: inline-flex; align-items: center; gap: 3px; color: var(--dim); }
+  label.cb input:enabled + span { color: var(--text); }
+
+  /* ── playback panel ─────────────────────────────────────────────────── */
+  #pbPanel { display: none; }
+  #pbPanel.show { display: block; }
+  #pbPanel .row { display: flex; align-items: center; gap: 8px; margin: 6px 0;
+                  font-family: var(--mono); font-size: 13px; flex-wrap: wrap; }
+  #pbFile { flex: 1; font-size: 12px; }
+  #pbState { color: var(--accent); }
+  #pbState.err { color: var(--danger); }
+  #pbBar { height: 6px; flex: 1; background: #0d1420;
+           border: 1px solid var(--border); }
+  #pbBarFill { height: 100%; background: var(--accent); width: 0%; }
+
+  /* ── move list / log ────────────────────────────────────────────────── */
+  #moves { font-family: var(--mono); font-size: 14px; max-height: 26vh;
+           overflow-y: auto; line-height: 1.7; }
+  #moves .no  { color: var(--dim); margin-right: 6px; }
+  #moves .san { display: inline-block; min-width: 58px; }
+  #log { font-family: var(--mono); font-size: 12px; flex: 1; overflow-y: auto;
+         line-height: 1.5; min-height: 60px; }
+  #log .sys  { color: var(--dim); }
+  #log .warn { color: var(--warn); }
+  #log .err  { color: var(--danger); }
+  #log .good { color: var(--accent2); }
+
+  #statePill { font-family: var(--mono); font-size: 13px; color: var(--accent);
+               border: 1px solid var(--border); padding: 3px 10px; }
+
+  /* ── promotion chooser ──────────────────────────────────────────────── */
+  #promo { display: none; position: fixed; inset: 0; z-index: 10;
+           background: rgba(4,8,12,0.75); align-items: center; justify-content: center; }
+  #promo.show { display: flex; }
+  #promo .box { background: var(--panel); border: 1px solid var(--accent);
+                padding: 18px; display: flex; gap: 10px; }
+  #promo button { font-size: 40px; width: 70px; height: 70px; padding: 0; }
+</style>
+</head>
+<body>
+
+<header>
+  <h1>UMM Chess</h1>
+  <div class="dot" id="dot"></div><span id="wslbl">disconnected</span>
+  <span class="spacer"></span>
+  <span id="statePill">—</span>
+  <label style="font-family:var(--mono);font-size:13px">role
+    <select id="role">
+      <option value="white">playing white</option>
+      <option value="black">playing black</option>
+      <option value="observer">observing</option>
+    </select>
+  </label>
+  <button id="btnRotate">Rotate</button>
+  <button id="btnSetup">Setup</button>
+  <button id="btnNew" class="good">New game</button>
+  <label style="font-family:var(--mono);font-size:12px;color:var(--dim)">ws
+    <input id="wsPort" type="text" value="8765" size="5"></label>
+  <button id="btnConn">Connect</button>
+</header>
+
+<div id="banner">&nbsp;</div>
+
+<main>
+  <div id="boardCol">
+    <div id="boardWrap"></div>
+    <div id="tray"></div>
+  </div>
+
+  <div id="sideCol">
+    <div class="panel" id="setupPanel">
+      <h2>Setup — position editor</h2>
+      <div class="row">
+        <button id="btnInit">Initialise</button>
+        <button id="btnClear">Clear</button>
+        <span class="spacer"></span>
+        <button id="btnPublish" class="good">Publish position</button>
+      </div>
+      <div class="row">side to move:
+        <label class="cb"><input type="radio" name="stm" value="w" checked><span>white</span></label>
+        <label class="cb"><input type="radio" name="stm" value="b"><span>black</span></label>
+      </div>
+      <div class="row">castling:
+        <label class="cb"><input type="checkbox" id="cK"><span>K</span></label>
+        <label class="cb"><input type="checkbox" id="cQ"><span>Q</span></label>
+        <label class="cb"><input type="checkbox" id="ck"><span>k</span></label>
+        <label class="cb"><input type="checkbox" id="cq"><span>q</span></label>
+      </div>
+      <div class="row"><input id="fenBox" type="text" spellcheck="false"
+             placeholder="FEN — paste to load, or copy current">
+        <button id="btnLoadFen">Load FEN</button></div>
+      <div class="row" style="color:var(--dim);font-size:12px">
+        Drag pieces from the tray onto the board; drag off the board to remove.
+        Legality is checked by the rules agent when you publish.</div>
+    </div>
+
+    <div class="panel">
+      <h2>Game</h2>
+      <div class="row" style="display:flex;gap:8px;align-items:center">
+        <span id="turnLbl" style="font-family:var(--mono);font-size:14px">—</span>
+        <span class="spacer"></span>
+        <button id="btnDraw">Offer draw</button>
+        <button id="btnAcceptDraw" style="display:none" class="good">Accept draw</button>
+        <button id="btnResign" class="danger">Resign</button>
+      </div>
+      <div id="moves"></div>
+    </div>
+
+    <div class="panel" id="pbPanel">
+      <h2>Playback</h2>
+      <div class="row">
+        <span id="pbState">—</span>
+        <span class="spacer"></span>
+        <span id="pbProgress"></span>
+      </div>
+      <div class="row"><div id="pbBar"><div id="pbBarFill"></div></div></div>
+      <div class="row">
+        <button id="pbRestartBtn" title="rewind to move 0">&#9198; Restart</button>
+        <button id="pbPlayBtn" class="good">&#9654; Play</button>
+        <button id="pbStepBtn" title="one move while paused">&#9197; Step</button>
+        <span class="spacer"></span>
+        <label>pace
+          <select id="pbPace">
+            <option value="s0.25">&frac14;&times; recorded</option>
+            <option value="s0.5">&frac12;&times; recorded</option>
+            <option value="s1" selected>1&times; recorded</option>
+            <option value="s2">2&times; recorded</option>
+            <option value="s4">4&times; recorded</option>
+            <option value="s8">8&times; recorded</option>
+            <option value="i0.5">0.5 s / move</option>
+            <option value="i1">1 s / move</option>
+            <option value="i2">2 s / move</option>
+            <option value="i5">5 s / move</option>
+          </select></label>
+      </div>
+      <div class="row">
+        <input id="pbFile" type="text" spellcheck="false"
+               placeholder="recording path on the playback agent's machine">
+        <button id="pbLoadBtn">Load</button>
+      </div>
+    </div>
+
+    <div class="panel" style="flex:1;display:flex;flex-direction:column">
+      <h2>Log</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+</main>
+
+<div id="promo"><div class="box"></div></div>
+
+<script>
+'use strict';
+
+/* ═══ protocol constants — mirror examples/chess/capabilities.py ═══ */
+const MT_GAME = 2000, MT_RULES = 2001, MT_PB = 2003;
+const CH_APP = 1, CH_SVC = 11, CH_CONFIRM = 2;
+const ST = { BOARD_STATE:100, STATE_REQ:101, MOVE_PROPOSED:102, MOVE_CONFIRMED:103,
+             MOVE_REJECTED:104, NEW_GAME:105, RESIGN:106, DRAW_OFFER:107,
+             DRAW_ACCEPT:108, GAME_OVER:109, SETUP_REJECTED:110,
+             LEGAL_REQ:100, LEGAL_RESP:101,
+             PB_LOAD:100, PB_PLAY:101, PB_PAUSE:102, PB_STEP:103,
+             PB_SPEED:104, PB_RESTART:105, PB_STATUS:106 };
+const META = { FEN:1000, UCI:1001, SAN:1002, RESULT:1003, REASON:1004,
+               GAME_ID:1000, COLOUR:1001, GSTATUS:1002, SQUARE:1003, MOVE_NO:1004,
+               SECONDS:1000, SPEED:1001, REC_PATH:1007,
+               JSON:5 };
+const FLAG_CONFIRM_RTR = 2;
+const MTYPE_CONFIRM = -1, SUBTYPE_ROUTER_CONFIRM = 2;
+const GAME_ID = 1;
+const GS_TEXT = ['in progress','check','checkmate','stalemate',
+                 'draw (automatic)','draw agreed','resignation'];
+
+/* ═══ board model ═══
+   Squares indexed 0..63, a1=0 … h8=63 (matches META_SQUARE / python-chess). */
+const FILES = 'abcdefgh';
+const GLYPH = { P:'\u2659', N:'\u2658', B:'\u2657', R:'\u2656', Q:'\u2655', K:'\u2654',
+                p:'\u265F', n:'\u265E', b:'\u265D', r:'\u265C', q:'\u265B', k:'\u265A' };
+const START_FEN = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+
+let board = new Array(64).fill(null);   // piece letters or null
+let fen = null;                          // last authoritative FEN (play modes)
+let flipped = false;
+
+/* ═══ board-state machine (see protocol spec §3) ═══ */
+const S = { SETUP:'Setup', WAIT_SETUP:'WaitingForSetup', MY_TURN:'MyTurn',
+            AWAIT:'AwaitingConfirmation', OPP_TURN:'OpponentTurn',
+            FOLLOWING:'Following', OVER:'GameOver' };
+let state = S.WAIT_SETUP;
+let role  = 'white';                     // white | black | observer
+
+let ws = null, connected = false;
+let selected = null;                     // selected square (play mode)
+let legalTargets = [];                   // to-squares for selected piece
+let pendingLegalSq = null;               // square awaiting LEGAL_RESP
+let pendingMove = null;                  // {uci, from, to} awaiting confirm/reject
+let pendingTimer = null;
+let lastMove = null;                     // {from,to} of last confirmed move
+let drawOffered = false;                 // opponent has an open offer
+let stateReqTimer = null;
+
+/* ═══ helpers ═══ */
+const $ = id => document.getElementById(id);
+function log(txt, cls='sys', mark='·') {
+  const d = document.createElement('div');
+  d.className = cls; d.textContent = `${mark} ${txt}`;
+  $('log').appendChild(d); $('log').scrollTop = 1e9;
+}
+function banner(txt, cls='') { const b = $('banner');
+  b.textContent = txt || '\u00a0'; b.className = cls; }
+function sqName(i){ return FILES[i & 7] + (1 + (i >> 3)); }
+function sqIndex(name){ return FILES.indexOf(name[0]) + 8 * (parseInt(name[1]) - 1); }
+function pieceColour(p){ return p === p.toUpperCase() ? 'w' : 'b'; }
+function myColourLetter(){ return role === 'white' ? 'w' : 'b'; }
+function myColourInt(){ return role === 'white' ? 0 : 1; }
+
+/* FEN placement → board[]; returns side-to-move letter */
+function loadPlacement(f) {
+  board.fill(null);
+  const parts = f.split(' ');
+  const ranks = parts[0].split('/');
+  for (let r = 0; r < 8; r++) {
+    let file = 0;
+    for (const ch of ranks[r]) {
+      if (ch >= '1' && ch <= '8') file += +ch;
+      else board[(7 - r) * 8 + file++] = ch;
+    }
+  }
+  return parts[1] || 'w';
+}
+/* board[] (+ setup controls) → FEN */
+function synthFen() {
+  let rows = [];
+  for (let r = 7; r >= 0; r--) {
+    let row = '', empty = 0;
+    for (let f = 0; f < 8; f++) {
+      const p = board[r * 8 + f];
+      if (!p) { empty++; continue; }
+      if (empty) { row += empty; empty = 0; }
+      row += p;
+    }
+    if (empty) row += empty;
+    rows.push(row);
+  }
+  const stm = document.querySelector('input[name=stm]:checked').value;
+  let cast = ($('cK').checked?'K':'') + ($('cQ').checked?'Q':'') +
+             ($('ck').checked?'k':'') + ($('cq').checked?'q':'');
+  return `${rows.join('/')} ${stm} ${cast || '-'} - 0 1`;
+}
+
+/* ═══ rendering ═══
+   render()  rebuilds the board DOM — call it only when the POSITION or
+             orientation changes (confirmed move, board state, setup edit,
+             rotate).
+   paint()   updates highlight classes (selection / legal targets / last
+             move) on the EXISTING squares.  This distinction matters for
+             drag & drop: HTML5 aborts a drag the moment its source element
+             is removed from the DOM, so anything that runs during a drag
+             (legal-move highlighting) must repaint, never rebuild. */
+let sqEls = new Array(64).fill(null);
+
+function render() {
+  const wrap = $('boardWrap');
+  wrap.innerHTML = '';
+  sqEls.fill(null);
+  const files = [...Array(8).keys()], ranks = [...Array(8).keys()];
+  const fs = flipped ? files.slice().reverse() : files;         // left→right
+  const rs = flipped ? ranks : ranks.slice().reverse();          // top→bottom
+  const corner = () => { const c = document.createElement('div');
+                         c.className = 'coord'; wrap.appendChild(c); };
+  const fileRow = () => { corner();
+    for (const f of fs) { const c = document.createElement('div');
+      c.className = 'coord'; c.textContent = FILES[f]; wrap.appendChild(c); }
+    corner(); };
+  fileRow();
+  for (const r of rs) {
+    const rc = document.createElement('div');
+    rc.className = 'coord'; rc.textContent = r + 1; wrap.appendChild(rc);
+    for (const f of fs) {
+      const i = r * 8 + f;
+      const sq = document.createElement('div');
+      sq.className = 'sq ' + (((r + f) & 1) ? 'light' : 'dark');
+      sq.dataset.sq = i;
+      const p = board[i];
+      if (p) {
+        const el = document.createElement('span');
+        el.className = 'piece ' + pieceColour(p);
+        el.textContent = GLYPH[p];
+        el.draggable = draggableAt(i);
+        el.addEventListener('dragstart', e => onDragStart(e, i));
+        el.addEventListener('dragend',   () => onDragEnd());
+        sq.appendChild(el);
+      }
+      sq.addEventListener('click', () => onSquareClick(i));
+      sq.addEventListener('dragover',  e => onDragOver(e, sq, i));
+      sq.addEventListener('dragleave', () => sq.classList.remove('dragover'));
+      sq.addEventListener('drop',      e => onDrop(e, sq, i));
+      wrap.appendChild(sq);
+      sqEls[i] = sq;
+    }
+    const rc2 = rc.cloneNode(true); wrap.appendChild(rc2);
+  }
+  fileRow();
+  paint();
+  renderTray();
+  syncPanels();
+}
+
+function paint() {
+  for (let i = 0; i < 64; i++) {
+    const sq = sqEls[i];
+    if (!sq) continue;
+    sq.classList.toggle('sel',      i === selected);
+    sq.classList.toggle('legal',    legalTargets.includes(i));
+    sq.classList.toggle('occupied', legalTargets.includes(i) && !!board[i]);
+    sq.classList.toggle('last',
+      !!(lastMove && (i === lastMove.from || i === lastMove.to)));
+  }
+}
+function renderTray() {
+  const tray = $('tray');
+  tray.classList.toggle('show', state === S.SETUP);
+  if (state !== S.SETUP) return;
+  tray.innerHTML = '';
+  for (const p of ['K','Q','R','B','N','P','k','q','r','b','n','p']) {
+    const el = document.createElement('div');
+    el.className = 'traypiece piece ' + pieceColour(p);
+    el.textContent = GLYPH[p]; el.draggable = true;
+    el.addEventListener('dragstart', e =>
+      e.dataTransfer.setData('text/plain', JSON.stringify({ piece:p, from:-1 })));
+    tray.appendChild(el);
+  }
+}
+function syncPanels() {
+  $('setupPanel').classList.toggle('show', state === S.SETUP);
+  $('statePill').textContent = `${role} · ${state}`;
+  const playing = role !== 'observer';
+  $('btnResign').disabled = !(playing && connected &&
+      (state === S.MY_TURN || state === S.OPP_TURN || state === S.AWAIT));
+  $('btnDraw').disabled = $('btnResign').disabled;
+  $('btnAcceptDraw').style.display = (drawOffered && playing &&
+      state !== S.OVER) ? '' : 'none';
+  const t = $('turnLbl');
+  if (state === S.MY_TURN)      t.textContent = 'your move';
+  else if (state === S.OPP_TURN) t.textContent = "opponent's move";
+  else if (state === S.AWAIT)    t.textContent = 'awaiting confirmation…';
+  else if (state === S.FOLLOWING)t.textContent = 'following game';
+  else                           t.textContent = '—';
+  if (fen && state === S.SETUP) {}       // fenBox is editor-owned in Setup
+  else $('fenBox').value = fen || '';
+  updateCastlingBoxes();
+}
+function updateCastlingBoxes() {
+  // A castling box is enabled only while the king AND relevant rook sit on
+  // their home squares (Appendix B).  Auto-untick when disabled.
+  const en = (kSq, kP, rSq, rP) => board[kSq] === kP && board[rSq] === rP;
+  const map = [ ['cK', en(4,'K',7,'R')], ['cQ', en(4,'K',0,'R')],
+                ['ck', en(60,'k',63,'r')], ['cq', en(60,'k',56,'r')] ];
+  for (const [id, ok] of map) { const cb = $(id);
+    cb.disabled = !ok; if (!ok) cb.checked = false; }
+}
+
+/* ═══ interaction rules ═══ */
+function draggableAt(i) {
+  if (state === S.SETUP) return true;
+  if (state !== S.MY_TURN) return false;
+  const p = board[i];
+  return !!p && pieceColour(p) === myColourLetter();
+}
+
+function onDragStart(e, i) {
+  e.dataTransfer.setData('text/plain',
+    JSON.stringify({ piece: board[i], from: i }));
+  e.dataTransfer.effectAllowed = 'move';
+  // Repaint only — a DOM rebuild here would destroy the dragged element
+  // and the browser would abort the drag immediately.
+  if (state === S.MY_TURN) selectSquare(i);      // fires LEGAL_REQ + highlights
+}
+function onDragEnd() {
+  // Drag finished or was cancelled: clear any lingering dragover marks.
+  for (const sq of sqEls) if (sq) sq.classList.remove('dragover');
+}
+function onDragOver(e, sqEl, i) {
+  const ok = (state === S.SETUP) || legalTargets.includes(i);
+  if (ok) { e.preventDefault(); sqEl.classList.add('dragover'); }
+}
+function onDrop(e, sqEl, i) {
+  e.preventDefault(); sqEl.classList.remove('dragover');
+  let d; try { d = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; }
+  if (state === S.SETUP) {
+    if (d.from >= 0) board[d.from] = null;
+    board[i] = d.piece;
+    render();
+  } else if (state === S.MY_TURN && d.from >= 0 && legalTargets.includes(i)) {
+    proposeMove(d.from, i);
+  }
+}
+/* drag off the board removes a piece in Setup */
+document.body.addEventListener('dragover', e => {
+  if (state === S.SETUP && !e.target.closest('#boardWrap')) e.preventDefault(); });
+document.body.addEventListener('drop', e => {
+  if (state !== S.SETUP || e.target.closest('#boardWrap')) return;
+  let d; try { d = JSON.parse(e.dataTransfer.getData('text/plain')); } catch { return; }
+  if (d.from >= 0) { board[d.from] = null; render(); }
+});
+
+function onSquareClick(i) {
+  if (state === S.SETUP) {                        // click removes a piece
+    if (board[i]) { board[i] = null; render(); }
+    return;
+  }
+  if (state !== S.MY_TURN) return;
+  if (selected !== null && legalTargets.includes(i)) { proposeMove(selected, i); return; }
+  const p = board[i];
+  if (p && pieceColour(p) === myColourLetter()) selectSquare(i);
+  else { selected = null; legalTargets = []; paint(); }
+}
+function selectSquare(i) {
+  selected = i; legalTargets = []; pendingLegalSq = i;
+  paint();
+  send(MT_RULES, ST.LEGAL_REQ,
+       [tlvInt(i, META.SQUARE), tlvInt(GAME_ID, META.GAME_ID)],
+       CH_SVC, FLAG_CONFIRM_RTR);
+}
+
+function proposeMove(from, to) {
+  const p = board[from];
+  const lastRank = pieceColour(p) === 'w' ? 7 : 0;
+  if (p.toLowerCase() === 'p' && (to >> 3) === lastRank) {
+    showPromo(from, to); return;
+  }
+  sendProposal(sqName(from) + sqName(to), from, to);
+}
+function showPromo(from, to) {
+  const box = document.querySelector('#promo .box');
+  box.innerHTML = '';
+  const white = myColourLetter() === 'w';
+  for (const [gp, uc] of [['q','q'],['r','r'],['b','b'],['n','n']]) {
+    const b = document.createElement('button');
+    b.textContent = GLYPH[white ? gp.toUpperCase() : gp];
+    b.onclick = () => { $('promo').classList.remove('show');
+                        sendProposal(sqName(from) + sqName(to) + uc, from, to); };
+    box.appendChild(b);
+  }
+  $('promo').classList.add('show');
+}
+function sendProposal(uci, from, to) {
+  pendingMove = { uci, from, to };
+  setState(S.AWAIT);
+  send(MT_GAME, ST.MOVE_PROPOSED,
+       [tlvChar(uci, META.UCI), tlvInt(myColourInt(), META.COLOUR),
+        tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP, FLAG_CONFIRM_RTR);
+  clearTimeout(pendingTimer);
+  pendingTimer = setTimeout(() => {
+    if (state === S.AWAIT) {
+      log(`no response to ${uci} — rules agent not responding`, 'err', '!');
+      banner('Rules agent not responding — move abandoned', 'danger');
+      pendingMove = null; deriveStateFromFen();
+    }
+  }, 2500);
+}
+
+function setState(s) {
+  state = s; selected = null; legalTargets = []; pendingLegalSq = null;
+  render();
+}
+function deriveStateFromFen() {
+  // MyTurn ⇔ FEN side-to-move == my role (spec §3); observers just follow.
+  if (!fen) { setState(S.WAIT_SETUP); return; }
+  if (role === 'observer') { setState(S.FOLLOWING); return; }
+  const stm = fen.split(' ')[1];
+  setState(stm === myColourLetter() ? S.MY_TURN : S.OPP_TURN);
+}
+
+/* ═══ TLV / WS plumbing ═══ */
+function tlvChar(v, meta){ return { type_id:8, value:String(v), meta }; }
+function tlvInt(v, meta) { return { type_id:2, value:String(v), meta }; }
+function tlvFloat(v, meta){ return { type_id:6, value:String(v), meta }; }
+function send(mtype, subtype, tlvs, channel, flags=0) {
+  if (!connected) return;
+  ws.send(JSON.stringify({ action:'send', mtype, subtype, tlvs, channel, flags }));
+}
+function getTlv(data, type_id, meta) {
+  const t = (data.tlvs || []).find(t => t.type_id === type_id && t.meta === meta);
+  if (!t) return null;
+  let v = t.value;
+  // The GUI server renders values via each type's to_text(); Char wraps the
+  // string in one pair of double quotes (parser display convention).  Strip
+  // exactly that pair — inner quotes (e.g. the JSON move array) are untouched.
+  if (type_id === 8 && v.length >= 2 && v[0] === '"' && v[v.length-1] === '"')
+    v = v.slice(1, -1);
+  return v;
+}
+function getIntAt(data, pos) {              // positional Int (confirm payload)
+  const t = (data.tlvs || [])[pos];
+  return t && t.type_id === 2 ? parseInt(t.value) : null;
+}
+
+function connect() {
+  if (ws && ws.readyState < 2) ws.close();
+  ws = new WebSocket('ws://' + location.hostname + ':' + $('wsPort').value);
+  ws.onopen = () => { $('dot').classList.add('on');
+                      $('wslbl').textContent = 'connected'; };
+  ws.onclose = () => { connected = false; $('dot').classList.remove('on');
+                       $('wslbl').textContent = 'disconnected';
+                       banner('Disconnected from GUI server', 'danger'); };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'status') {
+      connected = m.connected;
+      if (connected) {
+        log(`attached to router (attach ${m.attach_id})`, 'good', '\u25cf');
+        registerAll();
+      }
+      return;
+    }
+    if (m.type === 'message') onUmm(m.data);
+  };
+}
+function registerAll() {
+  const reg = (mtype, subtype, channel, desc, self=true) =>
+    ws.send(JSON.stringify({ action:'register', mtype, subtype, channel,
+                             match_tlvs:[], dont_send_self:self, desc }));
+  reg(MT_GAME,  0,             CH_APP,     'chess-game');
+  reg(MT_RULES, ST.LEGAL_RESP, CH_SVC,     'chess-legal');
+  reg(MT_PB,    ST.PB_STATUS,  CH_APP,     'chess-playback');
+  reg(MTYPE_CONFIRM, SUBTYPE_ROUTER_CONFIRM, CH_CONFIRM, 'chess-confirms', false);
+  // Join the game: ask for the current state; retry while unanswered so a
+  // board started before the rules agent recovers by itself.
+  requestState();
+  clearInterval(stateReqTimer);
+  stateReqTimer = setInterval(() => {
+    if (state === S.WAIT_SETUP && connected) requestState();
+  }, 3000);
+}
+function requestState() {
+  send(MT_GAME, ST.STATE_REQ, [tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP, FLAG_CONFIRM_RTR);
+}
+/* Divergence recovery: the rules agent's LegalResp carries its FEN; when it
+   differs from ours the highlights it sent are meaningless for the board on
+   screen, so snap back to the authority's position.  Rate-limited — with a
+   persistent disagreement (e.g. TWO rules agents attached with different
+   boards) an unlimited resync would ping-pong StateReq forever. */
+let lastResync = 0;
+function resyncFromAuthority() {
+  const now = Date.now();
+  if (now - lastResync < 3000) return;
+  lastResync = now;
+  log('position differs from rules agent — resyncing', 'err', '!');
+  banner('Out of sync with the rules agent — resynced to its position', 'warn');
+  requestState();
+}
+
+/* ═══ incoming UMM messages ═══ */
+function onUmm(d) {
+  /* router confirms — presence detection.
+     Subtlety: the delivered-count says how many subscribers heard the
+     message, not WHO.  A MOVE_PROPOSED with another board attached counts
+     that board too, so a positive MT_GAME count is inconclusive.  The
+     precise liveness probe is the service channel: only the rules agent
+     subscribes to (MT_RULES, LEGAL_REQ), so ITS count is exact.  count=0
+     is always definitive absence for that mtype/subtype. */
+  if (d.mtype === MTYPE_CONFIRM && d.subtype === SUBTYPE_ROUTER_CONFIRM) {
+    const srcMtype = getIntAt(d, 0), count = getIntAt(d, 2);
+    if (count === 0 && (srcMtype === MT_GAME || srcMtype === MT_RULES)) {
+      banner('No rules agent attached — start examples/chess/rules_agent',
+             'danger');
+      if (state === S.AWAIT) { pendingMove = null; clearTimeout(pendingTimer);
+                               deriveStateFromFen(); }
+      if (pendingLegalSq !== null) { selected = null; legalTargets = [];
+                                     pendingLegalSq = null; paint(); }
+    } else if (count > 0 && srcMtype === MT_RULES) {
+      // Rules-service delivery is proof of presence; MT_GAME counts are not.
+      if ($('banner').classList.contains('danger')) banner('');
+    }
+    return;
+  }
+
+  if (d.mtype === MT_RULES && d.subtype === ST.LEGAL_RESP) {
+    const sq = parseInt(getTlv(d, 2, META.SQUARE));
+    if (sq !== pendingLegalSq) return;           // stale / other board's query
+    const authFen = getTlv(d, 8, META.FEN);      // the authority's position
+    if (authFen && fen && authFen !== fen) {
+      // The rules agent's board is not ours (it restarted and lost its
+      // games, or another client reset the game).  Its move list would be
+      // wrong for the position on screen — drop the selection and resync
+      // to the authority instead of showing bad highlights.
+      selected = null; legalTargets = []; pendingLegalSq = null;
+      paint();
+      resyncFromAuthority();
+      return;
+    }
+    try { legalTargets = JSON.parse(getTlv(d, 8, META.JSON))
+                             .map(u => sqIndex(u.slice(2, 4))); }
+    catch { legalTargets = []; }
+    paint();     // repaint, never rebuild — this arrives mid-drag
+    return;
+  }
+
+  if (d.mtype === MT_PB && d.subtype === ST.PB_STATUS) {
+    try { onPbStatus(JSON.parse(getTlv(d, 8, META.JSON))); }
+    catch { /* malformed status — ignore */ }
+    return;
+  }
+
+  if (d.mtype !== MT_GAME) return;
+
+  switch (d.subtype) {
+    case ST.BOARD_STATE: {
+      fen = getTlv(d, 8, META.FEN);
+      loadPlacement(fen);
+      lastMove = null; drawOffered = false;
+      $('moves').innerHTML = '';
+      log('board state received', 'sys', '\u25a6');
+      banner('');
+      if (state !== S.SETUP) deriveStateFromFen();
+      else render();
+      break;
+    }
+    case ST.MOVE_CONFIRMED: {
+      const uci = getTlv(d, 8, META.UCI), san = getTlv(d, 8, META.SAN);
+      const colour = parseInt(getTlv(d, 2, META.COLOUR));
+      const status = parseInt(getTlv(d, 2, META.GSTATUS));
+      const moveNo = getTlv(d, 2, META.MOVE_NO);
+      fen = getTlv(d, 8, META.FEN);
+      loadPlacement(fen);
+      lastMove = { from: sqIndex(uci.slice(0,2)), to: sqIndex(uci.slice(2,4)) };
+      addMove(moveNo, colour, san);
+      drawOffered = false;
+      if (pendingMove && pendingMove.uci === uci && colour === myColourInt()) {
+        pendingMove = null; clearTimeout(pendingTimer);
+      }
+      if (status >= 2) { /* terminal — GAME_OVER follows with the details */ }
+      else if (state !== S.SETUP) deriveStateFromFen();
+      if (status === 1) banner('Check', 'warn');
+      else if (status === 0) banner('');
+      break;
+    }
+    case ST.MOVE_REJECTED: {
+      const uci = getTlv(d, 8, META.UCI);
+      const reason = getTlv(d, 8, META.REASON);
+      const colour = parseInt(getTlv(d, 2, META.COLOUR));
+      if (pendingMove && pendingMove.uci === uci && colour === myColourInt()) {
+        pendingMove = null; clearTimeout(pendingTimer);
+        log(`move ${uci} rejected: ${reason}`, 'err', '\u2715');
+        banner(`Move rejected: ${reason}`, 'warn');
+        deriveStateFromFen();
+      } else {
+        log(`(other) ${uci} rejected: ${reason}`, 'sys');
+      }
+      break;
+    }
+    case ST.SETUP_REJECTED: {
+      const reason = getTlv(d, 8, META.REASON);
+      log(`position rejected: ${reason}`, 'err', '\u2715');
+      banner(`Position rejected: ${reason}`, 'danger');
+      break;
+    }
+    case ST.DRAW_OFFER: {
+      const colour = parseInt(getTlv(d, 2, META.COLOUR));
+      if (role !== 'observer' && colour !== myColourInt()) {
+        drawOffered = true;
+        log('opponent offers a draw', 'warn', '\u00bd');
+        banner('Opponent offers a draw', 'warn');
+        syncPanels();
+      }
+      break;
+    }
+    case ST.GAME_OVER: {
+      const result = getTlv(d, 8, META.RESULT);
+      const reason = getTlv(d, 8, META.REASON);
+      fen = getTlv(d, 8, META.FEN);
+      loadPlacement(fen);
+      setState(S.OVER);
+      log(`game over: ${result} (${reason})`, 'good', '\u2691');
+      banner(`Game over — ${result} (${reason})`, 'good');
+      break;
+    }
+  }
+}
+function addMove(no, colour, san) {
+  const mv = $('moves');
+  if (colour === 0) {
+    const row = document.createElement('div');
+    row.innerHTML = `<span class="no">${no}.</span><span class="san">${san}</span>`;
+    mv.appendChild(row);
+  } else {
+    let row = mv.lastElementChild;
+    if (!row) { row = document.createElement('div');
+      row.innerHTML = `<span class="no">${no}.</span><span class="san">…</span>`;
+      mv.appendChild(row); }
+    const s = document.createElement('span');
+    s.className = 'san'; s.textContent = san;
+    row.appendChild(s);
+  }
+  mv.scrollTop = 1e9;
+}
+
+/* ═══ buttons ═══ */
+$('btnConn').onclick   = connect;
+$('btnRotate').onclick = () => { flipped = !flipped; render(); };
+$('role').onchange = e => {
+  role = e.target.value;
+  // Sensible default: playing black views from black's side.
+  flipped = (role === 'black');
+  if (state !== S.SETUP) deriveStateFromFen();
+  else render();
+  log(`role: ${role}`, 'sys');
+};
+$('btnSetup').onclick = () => {
+  if (state === S.SETUP) { deriveStateFromFen(); $('btnSetup').textContent = 'Setup'; }
+  else { setState(S.SETUP); $('btnSetup').textContent = 'Exit setup';
+         $('fenBox').value = fen || ''; }
+};
+$('btnInit').onclick = () => { loadPlacement(START_FEN);
+  document.querySelector('input[name=stm][value=w]').checked = true;
+  render();
+  for (const id of ['cK','cQ','ck','cq']) $(id).checked = true; };
+$('btnClear').onclick = () => { board.fill(null); render(); };
+$('btnLoadFen').onclick = () => {
+  const f = $('fenBox').value.trim();
+  if (!f) return;
+  const stm = loadPlacement(f);
+  document.querySelector(`input[name=stm][value=${stm === 'b' ? 'b' : 'w'}]`)
+          .checked = true;
+  const cast = f.split(' ')[2] || '-';
+  render();
+  for (const [id, ch] of [['cK','K'],['cQ','Q'],['ck','k'],['cq','q']]) {
+    const cb = $(id); if (!cb.disabled) cb.checked = cast.includes(ch);
+  }
+};
+$('btnPublish').onclick = () => {
+  const kings = board.filter(p => p === 'K').length === 1 &&
+                board.filter(p => p === 'k').length === 1;
+  if (!kings) { banner('Both kings must be on the board', 'warn'); return; }
+  const f = synthFen();
+  send(MT_GAME, ST.NEW_GAME,
+       [tlvInt(GAME_ID, META.GAME_ID), tlvChar(f, META.FEN)],
+       CH_APP, FLAG_CONFIRM_RTR);
+  log(`position published: ${f}`, 'sys', '\u25b6');
+  // Leave Setup; the authoritative BOARD_STATE (or SETUP_REJECTED) decides
+  // what happens next.
+  $('btnSetup').textContent = 'Setup';
+  setState(S.WAIT_SETUP);
+};
+$('btnNew').onclick = () => {
+  send(MT_GAME, ST.NEW_GAME, [tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP, FLAG_CONFIRM_RTR);
+  log('new game requested', 'sys', '\u25b6');
+  if (state === S.SETUP) { $('btnSetup').textContent = 'Setup'; }
+  setState(S.WAIT_SETUP);
+};
+$('btnResign').onclick = () => {
+  send(MT_GAME, ST.RESIGN,
+       [tlvInt(myColourInt(), META.COLOUR), tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP, FLAG_CONFIRM_RTR);
+};
+$('btnDraw').onclick = () => {
+  send(MT_GAME, ST.DRAW_OFFER,
+       [tlvInt(myColourInt(), META.COLOUR), tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP);
+  log('draw offered', 'warn', '\u00bd');
+};
+$('btnAcceptDraw').onclick = () => {
+  send(MT_GAME, ST.DRAW_ACCEPT,
+       [tlvInt(myColourInt(), META.COLOUR), tlvInt(GAME_ID, META.GAME_ID)],
+       CH_APP, FLAG_CONFIRM_RTR);
+  drawOffered = false; syncPanels();
+};
+
+/* ═══ playback panel ═══
+   Hidden until the first PbStatus proves a playback agent is attached —
+   the same presence philosophy as the rules-agent banner.  The panel is a
+   remote control: all state lives in the agent; the panel just renders the
+   latest PbStatus and sends control messages on mtype 2003. */
+let pbSeen = false;
+
+function onPbStatus(s) {
+  if (!pbSeen) { pbSeen = true; $('pbPanel').classList.add('show');
+                 log('playback agent detected', 'sys', '\u23f5'); }
+  const st = s.state || '?';
+  const pace = s.interval ? `${s.interval} s/move` : `${s.speed}\u00d7`;
+  const lbl = $('pbState');
+  lbl.classList.toggle('err', st === 'error');
+  lbl.textContent = st === 'error' ? `error: ${s.error || '?'}`
+                  : st === 'no-file' ? 'no file loaded'
+                  : `${st} \u00b7 ${pace}`;
+  if (s.total) {
+    $('pbProgress').textContent =
+      `move ${s.move}/${s.total}` + (s.last ? ` \u00b7 ${s.last}` : '');
+    $('pbBarFill').style.width = `${100 * s.move / s.total}%`;
+  } else {
+    $('pbProgress').textContent = '';
+    $('pbBarFill').style.width = '0%';
+  }
+  if (s.file && !$('pbFile').value) $('pbFile').value = s.file;
+  const playing = st === 'playing';
+  $('pbPlayBtn').innerHTML = playing ? '&#9208; Pause'
+                           : st === 'done' ? '&#9654; Replay' : '&#9654; Play';
+  $('pbPlayBtn').disabled    = !(playing || st === 'ready' ||
+                                 st === 'paused' || st === 'done');
+  $('pbStepBtn').disabled    = !(st === 'ready' || st === 'paused');
+  $('pbRestartBtn').disabled = (st === 'no-file');
+  pbPlaying = playing;
+}
+let pbPlaying = false;
+
+$('pbPlayBtn').onclick = () =>
+  send(MT_PB, pbPlaying ? ST.PB_PAUSE : ST.PB_PLAY, [], CH_APP);
+$('pbStepBtn').onclick    = () => send(MT_PB, ST.PB_STEP,    [], CH_APP);
+$('pbRestartBtn').onclick = () => send(MT_PB, ST.PB_RESTART, [], CH_APP);
+$('pbPace').onchange = e => {
+  const v = e.target.value;                 // sN = multiplier, iN = s/move
+  const n = parseFloat(v.slice(1));
+  if (v[0] === 's')
+    send(MT_PB, ST.PB_SPEED, [tlvFloat(n, META.SPEED),
+                              tlvFloat(0, META.SECONDS)], CH_APP);
+  else
+    send(MT_PB, ST.PB_SPEED, [tlvFloat(n, META.SECONDS)], CH_APP);
+};
+$('pbLoadBtn').onclick = () => {
+  const path = $('pbFile').value.trim();
+  if (!path) { banner('Enter a recording path (on the playback agent\u2019s '
+                      + 'machine)', 'warn'); return; }
+  send(MT_PB, ST.PB_LOAD, [tlvChar(path, META.REC_PATH)], CH_APP);
+  log(`playback load: ${path}`, 'sys', '\u23f5');
+};
+
+/* ═══ boot ═══ */
+loadPlacement(START_FEN);
+render();
+banner('Not connected — press Connect', 'warn');
+connect();
+</script>
+</body>
+</html>

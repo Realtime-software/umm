@@ -1,0 +1,1383 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UMM Feed Browser</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,400;0,600;1,400&family=IBM+Plex+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<style>
+:root {
+  --ink:    #1a1814;
+  --ink2:   #4a4640;
+  --ink3:   #7a7570;
+  --paper:  #f5f0e8;
+  --paper2: #ede8df;
+  --paper3: #e0dbd0;
+  --rule:   rgba(26,24,20,0.12);
+  --rule2:  rgba(26,24,20,0.22);
+  --red:    #c0392b;
+  --green:  #1a6b45;
+  --blue:   #1a4a8c;
+  --amber:  #b8860b;
+  --mono:   'IBM Plex Mono', monospace;
+  --serif:  'Source Serif 4', Georgia, serif;
+  --display:'Playfair Display', Georgia, serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { height: 100%; }
+
+body {
+  font-family: var(--serif);
+  background: var(--paper);
+  color: var(--ink);
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+}
+
+/* ── masthead ── */
+.masthead {
+  background: var(--ink);
+  color: var(--paper);
+  padding: 0 20px;
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex-shrink: 0;
+  border-bottom: 2px solid var(--ink);
+  position: relative;
+}
+.masthead-title {
+  font-family: var(--display);
+  font-size: 22px;
+  font-weight: 600;
+  letter-spacing: -0.5px;
+  padding: 10px 20px 10px 0;
+  border-right: 1px solid rgba(245,240,232,0.2);
+  margin-right: 16px;
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+.masthead-title em { font-style: italic; color: rgba(245,240,232,0.6); }
+.ws-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.ws-bar input {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  background: rgba(245,240,232,0.08);
+  border: 1px solid rgba(245,240,232,0.2);
+  border-radius: 4px;
+  color: var(--paper);
+  outline: none;
+  width: 180px;
+}
+.ws-bar input::placeholder { color: rgba(245,240,232,0.35); }
+.ws-bar input:focus { border-color: rgba(245,240,232,0.5); }
+.connect-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 10px;
+  background: rgba(245,240,232,0.1);
+  border: 1px solid rgba(245,240,232,0.25);
+  border-radius: 4px;
+  color: var(--paper);
+  cursor: pointer;
+  transition: background 0.15s;
+  white-space: nowrap;
+}
+.connect-btn:hover { background: rgba(245,240,232,0.2); }
+.connect-btn.active { background: #1a6b45; border-color: #1a6b45; }
+.dot {
+  width: 7px; height: 7px;
+  border-radius: 50%;
+  background: rgba(245,240,232,0.25);
+  flex-shrink: 0;
+  transition: background 0.3s;
+}
+.dot.on { background: #3adb7a; }
+.dot.err { background: #e05555; }
+.status-txt {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: rgba(245,240,232,0.45);
+  margin-right: auto;
+}
+.item-counter {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: rgba(245,240,232,0.4);
+  margin-left: auto;
+  padding-right: 4px;
+}
+.item-counter b { color: rgba(245,240,232,0.8); }
+
+/* ── filter bar ── */
+.filterbar {
+  background: var(--paper2);
+  border-bottom: 1px solid var(--rule2);
+  padding: 8px 20px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+}
+.filter-label {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink3);
+  flex-shrink: 0;
+}
+.filter-wrap {
+  position: relative;
+  flex: 1;
+  max-width: 420px;
+}
+.filter-input {
+  width: 100%;
+  font-family: var(--serif);
+  font-size: 14px;
+  padding: 5px 32px 5px 10px;
+  border: 1px solid var(--rule2);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.filter-input:focus { border-color: var(--ink); box-shadow: 0 0 0 2px rgba(26,24,20,0.08); }
+.filter-clear {
+  position: absolute;
+  right: 8px; top: 50%;
+  transform: translateY(-50%);
+  font-size: 14px;
+  color: var(--ink3);
+  cursor: pointer;
+  display: none;
+  background: none;
+  border: none;
+  line-height: 1;
+}
+.filter-clear.vis { display: block; }
+.filter-clear:hover { color: var(--red); }
+
+.apply-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 5px 14px;
+  background: var(--ink);
+  color: var(--paper);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.15s;
+  flex-shrink: 0;
+}
+.apply-btn:hover { background: var(--ink2); }
+.apply-btn:disabled { background: var(--ink3); cursor: default; }
+
+.filter-badge {
+  font-family: var(--mono);
+  font-size: 10px;
+  padding: 3px 8px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 12px;
+  display: none;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+.filter-badge.vis { display: flex; }
+.filter-badge button {
+  background: none; border: none;
+  color: rgba(245,240,232,0.6);
+  cursor: pointer; font-size: 12px;
+  line-height: 1; padding: 0;
+}
+.filter-badge button:hover { color: var(--paper); }
+
+.sep { width: 1px; height: 18px; background: var(--rule2); flex-shrink: 0; }
+
+.sort-select {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 4px 8px;
+  border: 1px solid var(--rule2);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+/* ── body layout ── */
+.body-wrap {
+  flex: 1;
+  display: flex;
+  overflow: hidden;
+}
+
+/* ── sidebar ── */
+.sidebar {
+  width: 230px;
+  flex-shrink: 0;
+  border-right: 1px solid var(--rule2);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--paper);
+}
+.sidebar-head {
+  font-family: var(--mono);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink3);
+  padding: 10px 14px 6px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--paper2);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.sidebar-add-btn {
+  font-size: 16px;
+  color: var(--ink3);
+  cursor: pointer;
+  background: none;
+  border: none;
+  line-height: 1;
+  padding: 0 2px;
+  transition: color 0.15s;
+}
+.sidebar-add-btn:hover { color: var(--ink); }
+
+.feed-list {
+  flex: 1;
+  overflow-y: auto;
+}
+.feed-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--rule);
+  cursor: pointer;
+  transition: background 0.1s;
+  position: relative;
+}
+.feed-item:hover { background: var(--paper2); }
+.feed-item.active { background: var(--paper3); }
+.feed-item.active::before {
+  content: '';
+  position: absolute;
+  left: 0; top: 0; bottom: 0;
+  width: 2px;
+  background: var(--ink);
+}
+.feed-dot {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--ink3);
+  flex-shrink: 0;
+  transition: background 0.3s;
+}
+.feed-dot.ok { background: var(--green); }
+.feed-dot.err { background: var(--red); }
+.feed-dot.polling { background: var(--amber); }
+.feed-name {
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.feed-count {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink3);
+  flex-shrink: 0;
+}
+.feed-remove {
+  background: none; border: none;
+  color: var(--ink3);
+  cursor: pointer;
+  font-size: 13px;
+  padding: 0;
+  display: none;
+  line-height: 1;
+  flex-shrink: 0;
+}
+.feed-item:hover .feed-remove { display: block; }
+.feed-remove:hover { color: var(--red); }
+
+.feed-all {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--rule);
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink);
+  cursor: pointer;
+  background: var(--paper2);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.feed-all:hover { background: var(--paper3); }
+.feed-all.active { font-weight: 500; }
+
+/* Add feed panel */
+.add-feed-panel {
+  border-top: 1px solid var(--rule2);
+  padding: 10px 14px;
+  background: var(--paper2);
+  flex-shrink: 0;
+  display: none;
+  flex-direction: column;
+  gap: 6px;
+}
+.add-feed-panel.vis { display: flex; }
+.add-feed-panel input {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 5px 8px;
+  border: 1px solid var(--rule2);
+  border-radius: 4px;
+  background: var(--paper);
+  color: var(--ink);
+  outline: none;
+  width: 100%;
+}
+.add-feed-panel input:focus { border-color: var(--ink); }
+.add-feed-row { display: flex; gap: 6px; }
+.add-feed-panel .save-btn {
+  flex: 1;
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 5px 0;
+  background: var(--ink);
+  color: var(--paper);
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+}
+.add-feed-panel .save-btn:hover { background: var(--ink2); }
+.add-feed-panel .cancel-btn {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 5px 8px;
+  background: none;
+  border: 1px solid var(--rule2);
+  border-radius: 4px;
+  cursor: pointer;
+  color: var(--ink2);
+}
+.add-feed-panel .cancel-btn:hover { background: var(--paper3); }
+
+/* ── main content ── */
+.main-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* column header */
+.col-header {
+  background: var(--paper2);
+  border-bottom: 2px solid var(--ink);
+  padding: 8px 20px;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  flex-shrink: 0;
+}
+.col-title {
+  font-family: var(--display);
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.col-subtitle {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink3);
+}
+.col-subtitle b { color: var(--ink2); }
+.live-badge {
+  margin-left: auto;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--red);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.live-pulse {
+  width: 6px; height: 6px;
+  border-radius: 50%;
+  background: var(--red);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+@keyframes pulse {
+  0%,100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.7); }
+}
+
+/* feed cards area */
+.cards-area {
+  flex: 1;
+  overflow-y: auto;
+  padding: 0;
+}
+.cards-area::-webkit-scrollbar { width: 6px; }
+.cards-area::-webkit-scrollbar-track { background: transparent; }
+.cards-area::-webkit-scrollbar-thumb { background: var(--rule2); border-radius: 3px; }
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  gap: 10px;
+  color: var(--ink3);
+  font-family: var(--mono);
+  font-size: 12px;
+  text-align: center;
+  padding: 40px;
+}
+.empty-state .big { font-size: 36px; opacity: 0.3; }
+.empty-state p { max-width: 280px; line-height: 1.5; }
+
+/* card */
+.card {
+  border-bottom: 1px solid var(--rule);
+  padding: 14px 20px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 4px;
+  cursor: pointer;
+  transition: background 0.1s;
+  animation: slideIn 0.25s ease-out;
+  position: relative;
+}
+@keyframes slideIn {
+  from { opacity: 0; transform: translateY(-6px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.card:hover { background: var(--paper2); }
+.card.new { background: #fffbe8; }
+.card.new::after {
+  content: 'NEW';
+  position: absolute;
+  top: 8px; right: 14px;
+  font-family: var(--mono);
+  font-size: 8px;
+  letter-spacing: 0.1em;
+  color: var(--amber);
+  font-weight: 500;
+}
+.card-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+.card-source {
+  font-family: var(--mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--paper);
+  background: var(--ink2);
+  padding: 1px 6px;
+  border-radius: 2px;
+  flex-shrink: 0;
+}
+.card-source.podcast { background: var(--blue); }
+.card-time {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink3);
+}
+.card-cats {
+  display: flex;
+  gap: 4px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.card-cat {
+  font-family: var(--mono);
+  font-size: 9px;
+  color: var(--ink3);
+  background: var(--paper3);
+  padding: 1px 5px;
+  border-radius: 2px;
+  border: 1px solid var(--rule2);
+}
+.card-title {
+  font-family: var(--display);
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  line-height: 1.3;
+  margin-bottom: 2px;
+}
+.card-title a {
+  color: inherit;
+  text-decoration: none;
+  display: block;
+}
+.card-title a:hover { color: var(--blue); }
+.card-summary {
+  font-family: var(--serif);
+  font-size: 12px;
+  color: var(--ink2);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.card-summary em {
+  font-style: normal;
+  background: rgba(184,134,11,0.2);
+  border-bottom: 1px solid var(--amber);
+}
+.card-author {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink3);
+  margin-top: 2px;
+  font-style: italic;
+}
+
+/* audio player */
+.card-audio {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--paper3);
+  border: 1px solid var(--rule2);
+  border-radius: 4px;
+  padding: 8px 12px;
+}
+.audio-play-btn {
+  width: 30px; height: 30px;
+  border-radius: 50%;
+  background: var(--ink);
+  color: var(--paper);
+  border: none;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  flex-shrink: 0;
+  transition: background 0.15s;
+}
+.audio-play-btn:hover { background: var(--ink2); }
+.audio-play-btn.playing { background: var(--blue); }
+.audio-info {
+  flex: 1;
+  min-width: 0;
+}
+.audio-info-title {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink2);
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+}
+.audio-progress-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.audio-progress {
+  flex: 1;
+  height: 3px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: var(--rule2);
+  border-radius: 2px;
+  outline: none;
+  cursor: pointer;
+}
+.audio-progress::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 10px; height: 10px;
+  border-radius: 50%;
+  background: var(--ink);
+  cursor: pointer;
+}
+.audio-time {
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--ink3);
+  flex-shrink: 0;
+  min-width: 60px;
+  text-align: right;
+}
+
+/* ── scrollbar thin ── */
+.feed-list::-webkit-scrollbar { width: 4px; }
+.feed-list::-webkit-scrollbar-track { background: transparent; }
+.feed-list::-webkit-scrollbar-thumb { background: var(--rule2); border-radius: 2px; }
+
+/* notifications */
+.toast-wrap {
+  position: fixed;
+  bottom: 20px; right: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 999;
+  pointer-events: none;
+}
+.toast {
+  font-family: var(--mono);
+  font-size: 11px;
+  padding: 8px 14px;
+  background: var(--ink);
+  color: var(--paper);
+  border-radius: 4px;
+  box-shadow: 0 4px 12px rgba(0,0,0,0.25);
+  animation: toastIn 0.2s ease-out;
+  max-width: 320px;
+  pointer-events: auto;
+}
+.toast.err { background: var(--red); }
+@keyframes toastIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+</style>
+</head>
+<body>
+
+<!-- masthead -->
+<div class="masthead">
+  <div class="masthead-title">UMM <em>Feed Browser</em></div>
+  <div class="ws-bar">
+    <input id="wsUrl" type="text" placeholder="localhost:8765" value="localhost:8765">
+    <button class="connect-btn" id="connectBtn" onclick="toggleConnect()">Connect</button>
+    <div class="dot" id="dot"></div>
+    <span class="status-txt" id="statusTxt">disconnected</span>
+  </div>
+  <div class="item-counter" id="itemCounter"><b>0</b> items</div>
+</div>
+
+<!-- filter bar -->
+<div class="filterbar">
+  <span class="filter-label">Filter</span>
+  <div class="filter-wrap">
+    <input class="filter-input" id="filterInput" type="text"
+           placeholder="word or phrase to match in title…"
+           onkeydown="if(event.key==='Enter') applyFilter()">
+    <button class="filter-clear" id="filterClear" onclick="clearFilter()">×</button>
+  </div>
+  <button class="apply-btn" id="applyBtn" onclick="applyFilter()">Apply</button>
+  <div class="filter-badge" id="filterBadge">
+    <span id="filterBadgeTxt"></span>
+    <button onclick="clearFilter()">×</button>
+  </div>
+  <div class="sep"></div>
+  <span class="filter-label">Sort</span>
+  <select class="sort-select" id="sortSelect" onchange="resort()">
+    <option value="newest">Newest first</option>
+    <option value="oldest">Oldest first</option>
+    <option value="source">By source</option>
+  </select>
+</div>
+
+<!-- body -->
+<div class="body-wrap">
+
+  <!-- sidebar -->
+  <div class="sidebar">
+    <div class="sidebar-head">
+      Feeds
+      <button class="sidebar-add-btn" title="Add feed" onclick="toggleAddPanel()">＋</button>
+    </div>
+    <div class="feed-all active" id="feedAll" onclick="selectFeed(null)">
+      <span style="font-size:12px">◈</span>
+      All feeds
+    </div>
+    <div class="feed-list" id="feedList"></div>
+    <div class="add-feed-panel" id="addPanel">
+      <input id="newFeedName" placeholder="Name (e.g. bbc-world)" autocomplete="off">
+      <input id="newFeedUrl"  placeholder="RSS / Atom URL" autocomplete="off">
+      <input id="newFeedInterval" placeholder="Poll interval secs (optional)" type="number" autocomplete="off">
+      <div class="add-feed-row">
+        <button class="save-btn"   onclick="addFeed()">Add</button>
+        <button class="cancel-btn" onclick="toggleAddPanel()">Cancel</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- main content -->
+  <div class="main-content">
+    <div class="col-header">
+      <div class="col-title" id="colTitle">All Sources</div>
+      <div class="col-subtitle" id="colSubtitle">Showing <b id="shownCount">0</b> items</div>
+      <div class="live-badge" id="liveBadge" style="display:none">
+        <div class="live-pulse"></div> LIVE
+      </div>
+    </div>
+    <div class="cards-area" id="cardsArea">
+      <div class="empty-state" id="emptyState">
+        <div class="big">📡</div>
+        <p>Connect to the UMM router and add RSS feeds to begin receiving items.</p>
+        <p style="margin-top:4px;font-size:11px;color:var(--ink3)">
+          Feeds are added via the sidebar or via <code>init.conf</code> messages.
+        </p>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="toast-wrap" id="toastWrap"></div>
+
+<script>
+// ── state ────────────────────────────────────────────────────────────────────
+let ws        = null;
+let connected = false;
+
+// All received items. item = { id, source, title, url, author, summary, published, tags, enclosure, raw, ts }
+let items      = [];
+let itemById   = new Map();  // id → item
+let totalCount = 0;
+
+// Feeds: name → { name, url, count, ok, err }
+let feeds      = {};
+let activeFeed = null;  // null = all
+
+let filterText  = '';   // currently applied filter
+let filterRegId     = null; // router subscription reg_id for the current filter
+let lifecycleRegIds = [];   // reg_ids for (14,101-104) — reset on disconnect
+
+let audioElements = {}; // cardId → <audio>
+let currentAudio  = null;
+
+// ── WebSocket connection ──────────────────────────────────────────────────────
+function toggleConnect() {
+  if (connected) {
+    disconnect();
+  } else {
+    connectWS();
+  }
+}
+
+function connectWS() {
+  const url = document.getElementById('wsUrl').value.trim();
+  const wsUrl = url.startsWith('ws') ? url : `ws://${url}`;
+  setStatus('connecting…');
+  ws = new WebSocket(wsUrl);
+
+  ws.onopen = () => {
+    connected = true;
+    document.getElementById('dot').className = 'dot on';
+    document.getElementById('connectBtn').textContent = 'Disconnect';
+    document.getElementById('connectBtn').classList.add('active');
+    document.getElementById('liveBadge').style.display = 'flex';
+    setStatus('connected');
+    onConnected();
+  };
+
+  ws.onclose = () => {
+    connected = false;
+    filterRegId = null;
+    lifecycleRegIds = [];
+    document.getElementById('dot').className = 'dot';
+    document.getElementById('connectBtn').textContent = 'Connect';
+    document.getElementById('connectBtn').classList.remove('active');
+    document.getElementById('liveBadge').style.display = 'none';
+    setStatus('disconnected');
+    toast('Disconnected from router');
+  };
+
+  ws.onerror = () => {
+    document.getElementById('dot').className = 'dot err';
+    setStatus('error');
+    toast('WebSocket error', true);
+  };
+
+  ws.onmessage = (evt) => {
+    try {
+      const msg = JSON.parse(evt.data);
+      handleMsg(msg);
+    } catch(e) {
+      console.error('WS parse error', e);
+    }
+  };
+}
+
+function disconnect() {
+  if (ws) { ws.close(); ws = null; }
+}
+
+function send(obj) {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(obj));
+  }
+}
+
+function setStatus(txt) {
+  document.getElementById('statusTxt').textContent = txt;
+}
+
+// ── after connect ─────────────────────────────────────────────────────────────
+function onConnected() {
+  // 1. Subscribe to feed lifecycle events: (14, 101–104) feed added/removed/error/status
+  send({ action:'register', mtype:14, subtype:101, desc:'FeedAdded'   });
+  send({ action:'register', mtype:14, subtype:102, desc:'FeedRemoved' });
+  send({ action:'register', mtype:14, subtype:103, desc:'FeedError'   });
+  send({ action:'register', mtype:14, subtype:104, desc:'FeedStatus'  });
+
+  // 2. Subscribe to feed items (15,101) — with or without filter
+  subscribeItems();
+
+  // 3. Ask the feed agent for its current source list
+  send({ action:'send', mtype:14, subtype:204, tlvs:[] });
+
+  // 4. After a short delay (sources need to arrive first), poll-now all known feeds
+  setTimeout(() => {
+    Object.keys(feeds).forEach(name => {
+      send({ action:'send', mtype:14, subtype:203, tlvs:[{ type_id:8, mword:0, value:name }] });
+    });
+  }, 1000);
+}
+
+// ── item subscription (re-registers when filter changes) ─────────────────────
+function subscribeItems() {
+  // Unregister previous item subscription if any
+  if (filterRegId !== null) {
+    send({ action:'unregister', reg_id: filterRegId });
+    filterRegId = null;
+  }
+
+  // match_tlvs is positional: slot 0=source, slot 1=title, slot 2=url ...
+  // mword encodes the MatchOp — NOT the field position.
+  // 0xFFFFFFFF (4294967295) = MWORD_IGNORE_MATCH = skip this slot (wildcard).
+  // 6 = MatchOp.CONTAINS (handled by the string-match plugin).
+  // Empty array = match mtype+subtype only → receive all items.
+  const IGNORE   = 4294967295;  // MWORD_IGNORE_MATCH
+  const CONTAINS = 6;           // MatchOp.CONTAINS
+
+  const matchTlvs = [];
+  if (filterText) {
+    // Slot 0: source — IGNORE. Use type_id=8 (Char) so build_tlvs encodes it correctly.
+    // type_id=0 is TLV_TERM and would stop encoding early. The router and plugin both
+    // check mword==MWORD_IGNORE_MATCH before anything else so type_id doesn't matter here.
+    matchTlvs.push({ type_id:8, mword:IGNORE,   value:' ' }); // space so build_tlvs encodes it
+    // Slot 1: title CONTAINS filterText
+    matchTlvs.push({ type_id:8, mword:CONTAINS, value: filterText });
+  }
+  // No filter: matchTlvs stays [] → router matches mtype+subtype only → all items
+
+  send({
+    action: 'register',
+    mtype: 15,
+    subtype: 101,
+    match_tlvs: matchTlvs,
+    desc: filterText ? `FeedItem[title contains "${filterText}"]` : 'FeedItem[all]',
+  });
+}
+
+// ── message handler ───────────────────────────────────────────────────────────
+function handleMsg(outer) {
+  if (outer.type === 'registered') {
+    const reg = outer.registration || {};
+    if (reg.mtype === 15) {
+      filterRegId = outer.reg_id;
+    } else if (reg.mtype === 14) {
+      lifecycleRegIds.push(outer.reg_id);
+    }
+    return;
+  }
+
+  if (outer.type !== 'message') return;
+  // server.py wraps the UMM message in {"type":"message","data":{...},"count":N}
+  const msg     = outer.data;
+  const mtype   = msg.mtype;
+  const subtype = msg.subtype;
+
+  // Feed lifecycle
+  if (mtype === 14) {
+    handleFeedLifecycle(subtype, msg);
+    return;
+  }
+
+  // Feed item
+  if (mtype === 15 && subtype === 101) {
+    handleFeedItem(msg);
+  }
+}
+
+// ── feed lifecycle ────────────────────────────────────────────────────────────
+function tlvValue(t) {
+  // server.py format_tlv puts the decoded string in "value", not "value_text"
+  return t.value || '';
+}
+
+function upsertFeed(name, url, itemCount, ok, errMsg) {
+  // Single point of truth for adding/updating a feed in the sidebar.
+  // Normalise name: trim whitespace and strip surrounding quotes.
+  name = (name || '').replace(/^["'\s]+|["'\s]+$/g, '');
+  if (!name) return;
+  const existing = feeds[name];
+  feeds[name] = {
+    name,
+    url:   url   || (existing && existing.url)   || '',
+    // Prefer the browser-counted items (more accurate for display);
+    // only use agent item_count if we have no entry yet.
+    count: existing ? existing.count : (itemCount || 0),
+    ok:    ok !== false,
+    err:   errMsg || '',
+  };
+}
+
+function handleFeedLifecycle(subtype, msg) {
+  const tlvs    = msg.tlvs || [];
+  const strings = tlvs.filter(t => t.type_id === 8).map(t => tlvValue(t));
+
+  if (subtype === 101) { // FeedAdded
+    const name = strings[0] || '';
+    const url  = strings[1] || '';
+    if (!name) return;
+    upsertFeed(name, url, 0, true, '');
+    renderFeedList();
+    // Only toast if it's genuinely new (not a reconnect replay)
+    if (!feeds[name] || !feeds[name]._seen) {
+      feeds[name]._seen = true;
+      toast(`Feed added: ${name}`);
+    }
+
+  } else if (subtype === 102) { // FeedRemoved
+    const name = strings[0];
+    if (name) {
+      delete feeds[name];
+      if (activeFeed === name) activeFeed = null;
+      renderFeedList();
+      toast(`Feed removed: ${name}`);
+    }
+
+  } else if (subtype === 103) { // FeedError
+    const name = strings[0];
+    const errMsg = strings[1] || 'error';
+    if (name && feeds[name]) {
+      feeds[name].ok  = false;
+      feeds[name].err = errMsg;
+      renderFeedList();
+    }
+
+  } else if (subtype === 104) { // FeedStatus — response to ListFeeds
+    // JSON TLV: type_id=18, TYPE_NAME="JSON"
+    const jsonTlv = tlvs.find(t => t.type_id === 18 || t.type_name === 'JSON');
+    let parsed = null;
+    if (jsonTlv) {
+      try { parsed = JSON.parse(tlvValue(jsonTlv)); } catch(e) {
+        console.warn('FeedStatus JSON parse failed:', e, tlvValue(jsonTlv));
+      }
+    }
+    if (parsed && parsed.name) {
+      upsertFeed(parsed.name, parsed.url, parsed.item_count,
+                 !parsed.last_error, parsed.last_error || '');
+      renderFeedList();
+    } else if (strings[0]) {
+      // Fallback: name from first Char TLV, URL from second
+      upsertFeed(strings[0], strings[1] || '', 0, true, '');
+      renderFeedList();
+    }
+  }
+}
+
+// ── feed item arrival ─────────────────────────────────────────────────────────
+function handleFeedItem(msg) {
+  const tlvs = msg.tlvs || [];
+
+  // Use the JSON blob as the primary source — it has all fields cleanly.
+  // Fall back to Char TLVs (mword = positional index = MatchOp value by coincidence).
+  const jsonTlv = tlvs.find(t => t.type_id === 18 || t.type_name === 'JSON');
+  let j = null;
+  if (jsonTlv) {
+    try { j = JSON.parse(tlvValue(jsonTlv)); } catch(e) {
+      console.warn('FeedItem JSON parse error:', e);
+    }
+  }
+
+  // Char TLV fallbacks keyed by mword
+  const charTlvs = tlvs.filter(t => t.type_id === 8);
+  const byMword  = {};
+  charTlvs.forEach(t => { byMword[t.mword] = tlvValue(t); });
+
+  // stripQ: remove any stray surrounding quotes left by TLV encoding
+  const stripQ = s => (s || '').replace(/^["']+|["']+$/g, '').trim();
+
+  const source    = stripQ((j && j.source)  || byMword[0] || '');
+  const title     = stripQ((j && j.title)   || byMword[1] || '');
+  const rawUrl    = stripQ((j && j.link)    || byMword[2] || '');  // feedparser uses 'link'
+  // Ensure URL is absolute (starts with http/https) to avoid file:// prefix
+  const url       = /^https?:\/\//i.test(rawUrl) ? rawUrl : '';
+  const author    = stripQ((j && j.author)  || '');
+  const tags      = (j && j.tags)    || [];
+  const summary   = stripQ((j && j.summary) || '');
+  const enclosure = (j && j.enclosures && j.enclosures.length > 0) ? j.enclosures[0]
+                  : (j && j.enclosure) ? j.enclosure : null;
+
+  // published: from JSON (Unix seconds float). Clamp to now if in the future or missing.
+  const nowSecs = Date.now() / 1000;
+  let published = (j && j.published && j.published > 0) ? j.published : nowSecs;
+  if (published > nowSecs + 86400) published = nowSecs; // reject implausible future dates
+
+  const id = `${source}:${url}:${title}`;
+  if (itemById.has(id)) return; // dedup
+
+  const item = { id, source, title, url, author, summary, published, tags, enclosure };
+  items.unshift(item);
+  itemById.set(id, item);
+  totalCount++;
+
+  // Update sidebar feed count + health dot via upsertFeed
+  upsertFeed(source, '', 0, true, '');
+  feeds[source].count = (feeds[source].count || 0) + 1;
+  renderFeedList();
+
+  updateCounter();
+  renderCards();
+}
+
+// ── rendering ─────────────────────────────────────────────────────────────────
+function renderFeedList() {
+  const list = document.getElementById('feedList');
+  const names = Object.keys(feeds).sort();
+
+  list.innerHTML = '';
+  names.forEach(name => {
+    const f   = feeds[name];
+    const div = document.createElement('div');
+    div.className = 'feed-item' + (activeFeed === name ? ' active' : '');
+    div.onclick = () => selectFeed(name);
+
+    const dotCls = f.ok ? 'feed-dot ok' : 'feed-dot err';
+
+    div.innerHTML = `
+      <div class="${dotCls}"></div>
+      <div class="feed-name" title="${escHtml(f.url)}">${escHtml(name)}</div>
+      <div class="feed-count">${f.count || ''}</div>
+      <button class="feed-remove" title="Remove" onclick="removeFeed(event,'${escHtml(name)}')">×</button>
+    `;
+    list.appendChild(div);
+  });
+
+  document.getElementById('feedAll').className = 'feed-all' + (activeFeed === null ? ' active' : '');
+}
+
+function renderCards() {
+  const area = document.getElementById('cardsArea');
+  let filtered = items;
+
+  // Filter by active feed
+  if (activeFeed !== null) {
+    filtered = filtered.filter(i => i.source === activeFeed);
+  }
+
+  // Client-side filter on already-received items (router filter only applies to new arrivals)
+  if (filterText) {
+    const ft = filterText.toLowerCase();
+    filtered = filtered.filter(i => (i.title || '').toLowerCase().includes(ft));
+  }
+
+  // Sort
+  const sort = document.getElementById('sortSelect').value;
+  filtered = [...filtered];
+  if (sort === 'newest')  filtered.sort((a,b) => b.published - a.published);
+  else if (sort === 'oldest') filtered.sort((a,b) => a.published - b.published);
+  else if (sort === 'source') filtered.sort((a,b) => a.source.localeCompare(b.source) || b.published - a.published);
+
+  document.getElementById('shownCount').textContent = filtered.length;
+
+  const emptyState = document.getElementById('emptyState');
+  if (filtered.length === 0) {
+    emptyState.style.display = 'flex';
+    // Clear cards
+    area.querySelectorAll('.card').forEach(c => c.remove());
+    return;
+  }
+  emptyState.style.display = 'none';
+
+  // Full re-render (simple; for large sets we'd diff)
+  area.querySelectorAll('.card').forEach(c => c.remove());
+  filtered.forEach(item => {
+    area.appendChild(buildCard(item));
+  });
+}
+
+function buildCard(item) {
+  const div = document.createElement('div');
+  div.className = 'card';
+  div.dataset.id = item.id;
+
+  const isPodcast = !!(item.enclosure && /audio|mpeg|mp3|ogg|aac/i.test(
+    (item.enclosure.type || '') + (item.enclosure.url || item.enclosure.href || '')
+  ));
+  const encUrl = item.enclosure ? (item.enclosure.url || item.enclosure.href || '') : '';
+
+  const timeAgo  = relTime(item.published);
+  const srcLabel = isPodcast ? 'podcast' : '';
+
+  // Highlight filter term in summary
+  let summaryHtml = escHtml((item.summary || '').slice(0, 220));
+  if (filterText) {
+    const re = new RegExp(`(${escRegex(filterText)})`, 'gi');
+    summaryHtml = summaryHtml.replace(re, '<em>$1</em>');
+  }
+
+  const tagsHtml = item.tags.slice(0,4)
+    .map(t => `<span class="card-cat">${escHtml(t)}</span>`).join('');
+
+  div.innerHTML = `
+    <div class="card-meta">
+      <span class="card-source ${srcLabel}">${escHtml(item.source)}</span>
+      <span class="card-time">${timeAgo}</span>
+      ${tagsHtml ? `<div class="card-cats">${tagsHtml}</div>` : ''}
+    </div>
+    <div class="card-title">
+      <a href="${escHtml(item.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()">
+        ${escHtml(item.title || '(no title)')}
+      </a>
+    </div>
+    ${summaryHtml ? `<div class="card-summary">${summaryHtml}</div>` : ''}
+    ${(item.author && item.author.trim()) ? `<div class="card-author">— ${escHtml(item.author)}</div>` : ''}
+    ${isPodcast ? buildAudioPlayer(item.id, encUrl, item.title) : ''}
+  `;
+  return div;
+}
+
+function buildAudioPlayer(id, src, title) {
+  return `
+    <div class="card-audio" onclick="event.stopPropagation()">
+      <button class="audio-play-btn" id="playBtn_${id}" onclick="toggleAudio('${id}','${escHtml(src)}')">▶</button>
+      <div class="audio-info">
+        <div class="audio-info-title">Podcast episode</div>
+        <div class="audio-progress-wrap">
+          <input type="range" class="audio-progress" id="prog_${id}" min="0" max="100" value="0"
+                 oninput="seekAudio('${id}', this.value)">
+          <span class="audio-time" id="atime_${id}">0:00 / 0:00</span>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function toggleAudio(id, src) {
+  // Stop any other playing audio
+  if (currentAudio && currentAudio.id !== id) {
+    currentAudio.el.pause();
+    const btn = document.getElementById(`playBtn_${currentAudio.id}`);
+    if (btn) { btn.textContent = '▶'; btn.classList.remove('playing'); }
+    currentAudio = null;
+  }
+
+  let rec = audioElements[id];
+  if (!rec) {
+    const audio = new Audio(src);
+    audio.addEventListener('timeupdate', () => updateAudioProgress(id, audio));
+    audio.addEventListener('ended', () => {
+      const btn = document.getElementById(`playBtn_${id}`);
+      if (btn) { btn.textContent = '▶'; btn.classList.remove('playing'); }
+      currentAudio = null;
+    });
+    rec = { el: audio, id };
+    audioElements[id] = rec;
+  }
+
+  const btn = document.getElementById(`playBtn_${id}`);
+  if (rec.el.paused) {
+    rec.el.play().catch(() => toast('Audio playback failed', true));
+    if (btn) { btn.textContent = '⏸'; btn.classList.add('playing'); }
+    currentAudio = rec;
+  } else {
+    rec.el.pause();
+    if (btn) { btn.textContent = '▶'; btn.classList.remove('playing'); }
+    currentAudio = null;
+  }
+}
+
+function updateAudioProgress(id, audio) {
+  const prog  = document.getElementById(`prog_${id}`);
+  const atime = document.getElementById(`atime_${id}`);
+  if (!prog || !atime) return;
+  if (audio.duration) {
+    prog.value = (audio.currentTime / audio.duration) * 100;
+    atime.textContent = `${fmtTime(audio.currentTime)} / ${fmtTime(audio.duration)}`;
+  }
+}
+
+function seekAudio(id, val) {
+  const rec = audioElements[id];
+  if (rec && rec.el.duration) {
+    rec.el.currentTime = (val / 100) * rec.el.duration;
+  }
+}
+
+function fmtTime(secs) {
+  const m = Math.floor(secs / 60);
+  const s = Math.floor(secs % 60);
+  return `${m}:${s.toString().padStart(2,'0')}`;
+}
+
+// ── filter ────────────────────────────────────────────────────────────────────
+function applyFilter() {
+  const val = document.getElementById('filterInput').value.trim();
+  filterText = val;
+
+  document.getElementById('filterClear').className = val ? 'filter-clear vis' : 'filter-clear';
+  const badge = document.getElementById('filterBadge');
+  if (val) {
+    badge.className = 'filter-badge vis';
+    document.getElementById('filterBadgeTxt').textContent = `"${val}"`;
+  } else {
+    badge.className = 'filter-badge';
+  }
+
+  if (connected) {
+    subscribeItems();
+    // Trigger a PollNow so filtered items arrive immediately rather than waiting
+    // for the next scheduled poll. Don't clear existing items — the new subscription
+    // will only deliver matching items going forward; clearing would blank the screen.
+    setTimeout(() => {
+      Object.keys(feeds).forEach(name => {
+        send({ action:'send', mtype:14, subtype:203, tlvs:[{ type_id:8, mword:0, value:name }] });
+      });
+    }, 200);
+  }
+  // Filter the already-received items client-side immediately
+  renderCards();
+}
+
+function clearFilter() {
+  document.getElementById('filterInput').value = '';
+  applyFilter();
+}
+
+// ── feed selection ────────────────────────────────────────────────────────────
+function selectFeed(name) {
+  activeFeed = name;
+  renderFeedList();
+  document.getElementById('colTitle').textContent =
+    name ? name : 'All Sources';
+  renderCards();
+}
+
+// ── add / remove feeds ────────────────────────────────────────────────────────
+function toggleAddPanel() {
+  const p = document.getElementById('addPanel');
+  p.className = p.classList.contains('vis') ? 'add-feed-panel' : 'add-feed-panel vis';
+}
+
+function addFeed() {
+  const name = document.getElementById('newFeedName').value.trim();
+  const url  = document.getElementById('newFeedUrl').value.trim();
+  const intv = parseInt(document.getElementById('newFeedInterval').value) || null;
+  if (!name || !url) { toast('Name and URL required', true); return; }
+
+  // Send AddFeed (14, 201) — sidebar entry created only when FeedAdded (14,101)
+  // confirmation arrives from the agent, avoiding phantom entries if agent is down.
+  const tlvs = [
+    { type_id:8, mword:0, value: name },
+    { type_id:8, mword:1, value: url  },
+  ];
+  if (intv) tlvs.push({ type_id:2, mword:0, value: String(intv) }); // TLV_INT=2
+  send({ action:'send', mtype:14, subtype:201, tlvs });
+
+  // Reset form
+  document.getElementById('newFeedName').value = '';
+  document.getElementById('newFeedUrl').value  = '';
+  document.getElementById('newFeedInterval').value = '';
+  toggleAddPanel();
+  toast(`Adding "${name}" — waiting for agent confirmation…`);
+}
+
+function removeFeed(evt, name) {
+  evt.stopPropagation();
+  if (!confirm(`Remove feed "${name}"?`)) return;
+  send({ action:'send', mtype:14, subtype:202, tlvs:[{ type_id:8, mword:0, value: name }] });
+  delete feeds[name];
+  if (activeFeed === name) activeFeed = null;
+  renderFeedList();
+  renderCards();
+  toast(`Feed "${name}" removed`);
+}
+
+// ── sort ──────────────────────────────────────────────────────────────────────
+function resort() { renderCards(); }
+
+// ── counter ───────────────────────────────────────────────────────────────────
+function updateCounter() {
+  document.getElementById('itemCounter').innerHTML = `<b>${totalCount}</b> items`;
+}
+
+// ── helpers ───────────────────────────────────────────────────────────────────
+function escHtml(s) {
+  return String(s||'')
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"/g,'&quot;');
+}
+function escRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+function relTime(ts) {
+  const diff = Date.now()/1000 - ts;
+  if (diff < 0)    return 'just now';                          // future/clock skew
+  if (diff < 60)   return 'just now';
+  if (diff < 3600) return `${Math.round(diff/60)}m ago`;
+  if (diff < 86400)return `${Math.round(diff/3600)}h ago`;
+  if (diff < 7 * 86400) return `${Math.round(diff/86400)}d ago`;
+  // Older than a week — show the actual date
+  return new Date(ts * 1000).toLocaleDateString(undefined, { day:'numeric', month:'short', year:'numeric' });
+}
+
+function toast(msg, err=false) {
+  const wrap = document.getElementById('toastWrap');
+  const div  = document.createElement('div');
+  div.className = 'toast' + (err ? ' err' : '');
+  div.textContent = msg;
+  wrap.appendChild(div);
+  setTimeout(() => { div.style.opacity='0'; div.style.transition='opacity 0.3s'; }, 2500);
+  setTimeout(() => div.remove(), 3000);
+}
+
+// Filter input clear button visibility
+document.getElementById('filterInput').addEventListener('input', function() {
+  document.getElementById('filterClear').className =
+    this.value ? 'filter-clear vis' : 'filter-clear';
+});
+
+// Initial render
+renderCards();
+updateCounter();
+
+// Auto-connect on load (same behaviour as the main GUI)
+connectWS();
+</script>
+</body>
+</html>

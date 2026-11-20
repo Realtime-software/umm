@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UMM GUI Template</title>
+<!--
+  umm_gui/template.html
+  =====================
+  The minimal complete UMM GUI page — the starting point for a new GUI.
+  Volume 3, Chapter 8 walks through this file section by section.
+
+  Deployment is the whole of this sentence: copy this file under a new
+  name into umm_gui/ and open http://localhost:8765/<name>.html — the
+  GUI server serves any .html in its directory without a code change.
+
+  What it demonstrates:
+    • the standard page skeleton every UMM GUI shares
+      (constants → helpers → message handler → WebSocket lifecycle)
+    • sending a message with typed, meta-tagged TLVs
+    • subscribing and dispatching received messages by mtype/subtype
+    • the "each browser tab is its own agent" model — open this page
+      in two tabs and send from one: the other receives it, because
+      each tab attaches to the router as an independent agent.
+-->
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@300;400;600;700;900&display=swap');
+
+  /* ── house palette — shared by all UMM GUIs ─────────────────────── */
+  :root {
+    --bg:        #0b0f14;
+    --panel:     #111820;
+    --border:    #1e2d3d;
+    --accent:    #00c8ff;
+    --accent2:   #00ff9d;
+    --warn:      #ffb300;
+    --danger:    #ff3d3d;
+    --text:      #c8d8e8;
+    --dim:       #4a6070;
+    --mono:      'Share Tech Mono', monospace;
+    --sans:      'Barlow Condensed', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    min-height: 100vh;
+  }
+
+  /* scanline overlay — the house texture */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg, transparent, transparent 2px,
+      rgba(0,0,0,.15) 2px, rgba(0,0,0,.15) 4px
+    );
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  /* ── header ─────────────────────────────────────────────────────── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .logo {
+    font-weight: 900; font-size: 22px; letter-spacing: 4px;
+    color: var(--accent); text-transform: uppercase;
+  }
+  .logo span { color: var(--text); font-weight: 300; }
+  .conn-bar {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+  }
+  .conn-bar input {
+    background: var(--bg); border: 1px solid var(--border);
+    color: var(--accent); padding: 4px 8px; width: 60px;
+    font-family: var(--mono); font-size: 11px;
+  }
+  #dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--danger);
+    box-shadow: 0 0 6px var(--danger);
+    transition: background .3s, box-shadow .3s;
+  }
+  #dot.on { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+
+  /* ── layout ─────────────────────────────────────────────────────── */
+  .main {
+    display: grid;
+    grid-template-columns: 320px 1fr;
+    height: calc(100vh - 57px);
+  }
+  .panel {
+    border-right: 1px solid var(--border);
+    padding: 20px;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+  .panel-title {
+    font-weight: 700; font-size: 11px; letter-spacing: 3px;
+    text-transform: uppercase; color: var(--dim);
+    margin-bottom: 16px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  /* ── send panel ─────────────────────────────────────────────────── */
+  .send-panel label {
+    display: block; font-size: 12px; color: var(--dim);
+    letter-spacing: 1px; text-transform: uppercase; margin: 12px 0 4px;
+  }
+  .send-panel input[type=text] {
+    width: 100%;
+    background: var(--bg); border: 1px solid var(--border);
+    color: var(--text); padding: 8px 10px;
+    font-family: var(--mono); font-size: 13px;
+  }
+  .send-panel input[type=text]:focus { outline: none; border-color: var(--accent); }
+  button {
+    margin-top: 16px; width: 100%;
+    background: transparent; border: 1px solid var(--accent);
+    color: var(--accent); padding: 10px;
+    font-family: var(--sans); font-weight: 700;
+    font-size: 13px; letter-spacing: 3px; text-transform: uppercase;
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  button:hover:not(:disabled)  { background: var(--accent); color: var(--bg); }
+  button:disabled { border-color: var(--dim); color: var(--dim); cursor: not-allowed; }
+  .hint {
+    margin-top: auto; font-size: 12px; color: var(--dim); line-height: 1.5;
+  }
+  .hint code { font-family: var(--mono); color: var(--accent); font-size: 11px; }
+
+  /* ── log panel ──────────────────────────────────────────────────── */
+  .log-panel { overflow: hidden; }
+  #log {
+    flex: 1; overflow-y: auto;
+    font-family: var(--mono); font-size: 12px; line-height: 1.7;
+  }
+  .row        { white-space: pre-wrap; }
+  .row .ts    { color: var(--dim); }
+  .row .name  { color: var(--accent); }
+  .row .tlv   { color: var(--accent2); }
+  .row.sys    { color: var(--dim); }
+  .row.err    { color: var(--danger); }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="logo">UMM <span>Template</span></div>
+  <div class="conn-bar">
+    ws port <input id="wsPort" value="8765">
+    <div id="dot"></div>
+    <span id="wslbl">disconnected</span>
+    <span id="mcnt">msgs:0</span>
+  </div>
+</header>
+
+<div class="main">
+
+  <div class="panel send-panel">
+    <div class="panel-title">Send</div>
+    <label for="txt">Message text</label>
+    <input type="text" id="txt" placeholder="hello, bus"
+           onkeydown="if(event.key==='Enter')sendText()">
+    <button id="btnSend" onclick="sendText()" disabled>Send</button>
+    <div class="hint">
+      Publishes <code>TextMsg (900,100)</code> carrying the text as a
+      Char TLV and a sequence number as <code>Int meta=count</code>.<br><br>
+      Open this page in a second tab and send — each tab is its own
+      UMM agent, so the other tab receives it. Watch the bus with:<br>
+      <code>runumm start parser</code>
+    </div>
+  </div>
+
+  <div class="panel log-panel">
+    <div class="panel-title">Message Log</div>
+    <div id="log"></div>
+  </div>
+
+</div>
+
+<script>
+/* ── 1. constants — mirror your .conf ─────────────────────────────────
+   Every UMM GUI opens with a constants block that mirrors the message
+   catalogue: mtypes, subtypes and metas, spelt the same way as the
+   agents and the .conf files spell them.  This is the page's copy of
+   the contract.  The template claims mtype 900; pick a block for your
+   application from the mtype namespace (Volume 2, Appendix A).       */
+const MT = { TEMPLATE: 900 };
+const ST = { TEXT_MSG: 100 };            // application subtypes start at 100
+
+/* TLV type ids and metas (Volume 2, §3; umm/core/meta.py).           */
+const T  = { INT: 2, FLOAT: 6, CHAR: 8 };
+const META = { COUNT: 3 };               // Int meta=3 — "count"
+
+const LOG_MAX = 300;
+
+/* ── 2. state ─────────────────────────────────────────────────────── */
+let ws        = null;
+let connected = false;
+let mc        = 0;                       // received-message counter
+let seq       = 0;                       // our send sequence number
+
+/* ── 3. TLV helpers ───────────────────────────────────────────────────
+   Outbound TLVs are JSON objects {type_id, value, meta, match}; the
+   value is always text — the GUI server packs it with the type's own
+   encoder.  These three helpers cover nearly every page.             */
+function tlvChar (v, meta=0){ return { type_id:T.CHAR,  value:String(v), meta }; }
+function tlvInt  (v, meta=0){ return { type_id:T.INT,   value:String(v), meta }; }
+function tlvFloat(v, meta=0){ return { type_id:T.FLOAT, value:String(v), meta }; }
+
+function send(mtype, subtype, tlvs=[], channel=-1, flags=0) {
+  if (!connected) return;
+  ws.send(JSON.stringify({ action:'send', mtype, subtype, tlvs, channel, flags }));
+}
+
+/* Inbound TLVs arrive decoded: {type_id, type_name, value, meta,
+   meta_name, match, children}.  Find one by type and meta.  Char
+   values are rendered inside one pair of double quotes (the parser
+   display convention) — strip exactly that pair.                     */
+function getTlv(data, type_id, meta=0) {
+  const t = (data.tlvs || []).find(t => t.type_id === type_id && t.meta === meta);
+  if (!t) return null;
+  let v = t.value;
+  if (type_id === T.CHAR && v.length >= 2 && v[0] === '"' && v[v.length-1] === '"')
+    v = v.slice(1, -1);
+  return v;
+}
+
+/* ── 4. message handler — dispatch by mtype, then subtype ─────────── */
+function onMsg(d) {
+  if (d.mtype === MT.TEMPLATE && d.subtype === ST.TEXT_MSG) {
+    const text = getTlv(d, T.CHAR);
+    const n    = getTlv(d, T.INT, META.COUNT);
+    log(`<span class="name">${esc(d.mtype_name)},${esc(d.subtype_name)}</span> ` +
+        `#${esc(n ?? '?')} from ${esc(d.origin)} — ` +
+        `<span class="tlv">${esc(text ?? '')}</span>`);
+  }
+  /* else if (d.mtype === ...) { ... }  — one branch per message      */
+}
+
+/* ── 5. actions ───────────────────────────────────────────────────── */
+function sendText() {
+  const el = document.getElementById('txt');
+  const text = el.value.trim();
+  if (!text) return;
+  seq++;
+  send(MT.TEMPLATE, ST.TEXT_MSG, [ tlvChar(text), tlvInt(seq, META.COUNT) ]);
+  log(`sent #${seq} — ${esc(text)}`, 'sys');
+  el.value = '';
+}
+
+/* ── 6. WebSocket lifecycle ───────────────────────────────────────────
+   Connect, subscribe on open, dispatch on message, auto-reconnect on
+   close.  The GUI server attaches an agent for this tab the moment
+   the socket opens; closing the tab detaches it and removes all its
+   subscriptions in one step.                                         */
+function connect() {
+  if (ws && ws.readyState < 2) ws.close();
+  const port = document.getElementById('wsPort').value;
+  ws = new WebSocket('ws://' + location.hostname + ':' + port);
+
+  ws.onopen = () => {
+    /* Subscribe.  dont_send_self:false means we also receive our own
+       sends — right for a log page; a control page usually keeps the
+       default true.  channel is omitted → 0 → all channels.          */
+    ws.send(JSON.stringify({
+      action:'register', mtype:MT.TEMPLATE, subtype:0,     // 0 = all subtypes
+      match_tlvs:[], dont_send_self:false, desc:'template-gui'
+    }));
+  };
+
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'status') {              // first frame after attach
+      connected = m.connected;
+      setConn(connected);
+      log(`agent attached — attach_id ${esc(m.attach_id)} router ${esc(m.router)}`, 'sys');
+    }
+    else if (m.type === 'registered')
+      log(`subscription registered — reg_id ${esc(m.reg_id)}`, 'sys');
+    else if (m.type === 'message') {
+      mc++;
+      document.getElementById('mcnt').textContent = 'msgs:' + mc;
+      onMsg(m.data);
+    }
+    else if (m.type === 'error')
+      log(esc(m.msg), 'err');
+  };
+
+  ws.onclose = () => {
+    connected = false;
+    setConn(false);
+    log('disconnected — reconnecting in 3s…', 'sys');
+    setTimeout(connect, 3000);
+  };
+}
+
+function setConn(on) {
+  document.getElementById('dot').classList.toggle('on', on);
+  document.getElementById('wslbl').textContent = on ? 'connected' : 'disconnected';
+  document.getElementById('btnSend').disabled = !on;
+}
+
+/* ── 7. log rendering ─────────────────────────────────────────────── */
+function esc(s) {
+  return String(s).replace(/[&<>"]/g,
+    c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+}
+function log(html, cls='') {
+  const el  = document.getElementById('log');
+  const row = document.createElement('div');
+  row.className = 'row ' + cls;
+  row.innerHTML = `<span class="ts">${new Date().toLocaleTimeString()}</span>  ${html}`;
+  el.appendChild(row);
+  while (el.childNodes.length > LOG_MAX) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+/* ── 8. init ──────────────────────────────────────────────────────── */
+window.addEventListener('load', connect);
+</script>
+</body>
+</html>

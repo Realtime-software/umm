@@ -1,0 +1,20 @@
+.venv/
+__pycache__/
+*.pyc
+.pids/
+logs/
+umm_data.db
+.DS_Store
+
+# Build outputs
+umm-c/build/
+umm-cobol/build/
+*.o
+*.a
+*.egg-info/
+build/
+dist/
+
+# Local editor / tooling
+.pytest_cache/
+.claude/

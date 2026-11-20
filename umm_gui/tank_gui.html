@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UMM Tank Monitor</title>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Barlow+Condensed:wght@300;400;600;700;900&display=swap');
+
+  :root {
+    --bg:        #0b0f14;
+    --panel:     #111820;
+    --border:    #1e2d3d;
+    --accent:    #00c8ff;
+    --accent2:   #00ff9d;
+    --warn:      #ffb300;
+    --danger:    #ff3d3d;
+    --water-hi:  #1e9fff;
+    --water-lo:  #0d4d7a;
+    --pump-on:   #00ff9d;
+    --pump-off:  #334455;
+    --text:      #c8d8e8;
+    --dim:       #4a6070;
+    --mono:      'Share Tech Mono', monospace;
+    --sans:      'Barlow Condensed', sans-serif;
+  }
+
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-weight: 400;
+    min-height: 100vh;
+    overflow-x: hidden;
+  }
+
+  /* scanline overlay */
+  body::before {
+    content: '';
+    position: fixed; inset: 0;
+    background: repeating-linear-gradient(
+      0deg, transparent, transparent 2px,
+      rgba(0,0,0,.15) 2px, rgba(0,0,0,.15) 4px
+    );
+    pointer-events: none;
+    z-index: 1000;
+  }
+
+  /* ── header ─────────────────────────────────────────── */
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 12px 24px;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+  }
+  .logo {
+    font-family: var(--sans);
+    font-weight: 900; font-size: 22px; letter-spacing: 4px;
+    color: var(--accent); text-transform: uppercase;
+  }
+  .logo span { color: var(--text); font-weight: 300; }
+  .conn-bar {
+    display: flex; align-items: center; gap: 10px;
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+  }
+  .conn-bar input {
+    background: var(--bg); border: 1px solid var(--border);
+    color: var(--accent); padding: 4px 8px; width: 60px;
+    font-family: var(--mono); font-size: 11px;
+  }
+  #dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--danger);
+    box-shadow: 0 0 6px var(--danger);
+    transition: background .3s, box-shadow .3s;
+  }
+  #dot.on { background: var(--accent2); box-shadow: 0 0 8px var(--accent2); }
+  #wslbl { font-size: 10px; }
+
+  /* ── layout ─────────────────────────────────────────── */
+  .main {
+    display: grid;
+    grid-template-columns: 320px 1fr 280px;
+    grid-template-rows: auto 1fr;
+    gap: 0;
+    height: calc(100vh - 57px);
+  }
+
+  /* ── panels ─────────────────────────────────────────── */
+  .panel {
+    border-right: 1px solid var(--border);
+    border-bottom: 1px solid var(--border);
+    padding: 20px;
+    overflow: hidden;
+  }
+  .panel-title {
+    font-weight: 700; font-size: 11px; letter-spacing: 3px;
+    text-transform: uppercase; color: var(--dim);
+    margin-bottom: 16px; padding-bottom: 8px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  /* ── TANK DIAGRAM ───────────────────────────────────── */
+  .tank-panel {
+    grid-column: 1;
+    grid-row: 1 / 3;
+    display: flex; flex-direction: column; align-items: center;
+    gap: 20px; padding: 24px 20px;
+  }
+
+  .level-display {
+    font-family: var(--mono);
+    font-size: 52px; font-weight: 400;
+    color: var(--accent);
+    text-shadow: 0 0 20px rgba(0,200,255,.4);
+    line-height: 1;
+  }
+  .level-display .unit { font-size: 18px; color: var(--dim); }
+
+  /* SVG tank */
+  #tankSvg { width: 200px; flex-shrink: 0; }
+
+  /* pump indicator */
+  .pump-indicator {
+    display: flex; flex-direction: column; align-items: center; gap: 6px;
+  }
+  .pump-icon {
+    width: 72px; height: 72px;
+    border-radius: 50%;
+    border: 2px solid var(--pump-off);
+    display: flex; align-items: center; justify-content: center;
+    font-size: 28px;
+    transition: border-color .4s, box-shadow .4s, background .4s;
+    background: rgba(0,0,0,.3);
+    position: relative;
+  }
+  .pump-icon.running {
+    border-color: var(--pump-on);
+    box-shadow: 0 0 20px rgba(0,255,157,.3);
+    background: rgba(0,255,157,.07);
+    animation: pulse-pump 1.6s ease-in-out infinite;
+  }
+  @keyframes pulse-pump {
+    0%,100% { box-shadow: 0 0 12px rgba(0,255,157,.3); }
+    50%      { box-shadow: 0 0 28px rgba(0,255,157,.6); }
+  }
+  .pump-label {
+    font-family: var(--mono); font-size: 11px; letter-spacing: 2px;
+  }
+  .pump-label.on  { color: var(--pump-on); }
+  .pump-label.off { color: var(--dim); }
+
+  /* ── CONTROLS ───────────────────────────────────────── */
+  .ctrl-panel {
+    grid-column: 1;
+    /* placed inside tank-panel below diagram */
+    width: 100%;
+  }
+
+  .btn {
+    width: 100%; padding: 10px 0;
+    font-family: var(--sans); font-weight: 700; font-size: 13px;
+    letter-spacing: 2px; text-transform: uppercase;
+    border: 1px solid; cursor: pointer;
+    transition: background .2s, box-shadow .2s;
+    margin-bottom: 8px;
+  }
+  .btn-fill {
+    background: rgba(0,200,255,.08);
+    border-color: var(--accent);
+    color: var(--accent);
+  }
+  .btn-fill:hover {
+    background: rgba(0,200,255,.2);
+    box-shadow: 0 0 12px rgba(0,200,255,.3);
+  }
+  .btn-empty {
+    background: rgba(255,179,0,.08);
+    border-color: var(--warn);
+    color: var(--warn);
+  }
+  .btn-empty:hover {
+    background: rgba(255,179,0,.2);
+    box-shadow: 0 0 12px rgba(255,179,0,.3);
+  }
+  .btn:disabled {
+    opacity: .3; cursor: not-allowed;
+    box-shadow: none !important;
+  }
+
+  /* ── CENTRE — charts + messages ─────────────────────── */
+  .centre {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    display: flex; flex-direction: column;
+    overflow: hidden;
+  }
+
+  /* level history chart */
+  .chart-wrap {
+    padding: 20px 20px 0;
+    border-bottom: 1px solid var(--border);
+    height: 220px; flex-shrink: 0;
+  }
+  #chartCanvas {
+    width: 100%; height: 160px;
+    display: block;
+  }
+  .chart-axis {
+    display: flex; justify-content: space-between;
+    font-family: var(--mono); font-size: 9px; color: var(--dim);
+    margin-top: 2px;
+  }
+
+  /* message log */
+  .msg-panel {
+    flex: 1; overflow: hidden;
+    display: flex; flex-direction: column;
+    padding: 16px 20px;
+  }
+  #msgLog {
+    flex: 1; overflow-y: auto;
+    font-family: var(--mono); font-size: 11px;
+    line-height: 1.8;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  .log-row { display: flex; gap: 8px; align-items: baseline; }
+  .log-ts   { color: var(--dim); flex-shrink: 0; }
+  .log-type { flex-shrink: 0; width: 18px; text-align: center; }
+  .log-text { color: var(--text); }
+  .log-row.level  .log-text { color: var(--accent); }
+  .log-row.pump   .log-text { color: var(--pump-on); }
+  .log-row.pumpoff .log-text { color: var(--dim); }
+  .log-row.alert  .log-text { color: var(--danger); font-weight: 700; }
+  .log-row.warn   .log-text { color: var(--warn); font-weight: 600; }
+  .log-row.sys    .log-text { color: var(--dim); font-style: italic; }
+
+  /* ── RIGHT — alerts + stats ─────────────────────────── */
+  .right-col {
+    grid-column: 3;
+    grid-row: 1 / 3;
+    display: flex; flex-direction: column;
+    border-left: 1px solid var(--border);
+  }
+
+  /* alert box */
+  .alert-box {
+    padding: 16px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  #alertBanner {
+    display: none;
+    padding: 12px 14px;
+    border: 1px solid var(--danger);
+    background: rgba(255,61,61,.12);
+    border-radius: 2px;
+    animation: alert-flash 1s step-end infinite;
+  }
+  #alertBanner.show { display: block; }
+  @keyframes alert-flash {
+    0%,100% { opacity: 1; }
+    50%      { opacity: .6; }
+  }
+  .alert-title {
+    font-weight: 700; font-size: 13px; letter-spacing: 2px;
+    color: var(--danger); text-transform: uppercase;
+    margin-bottom: 4px;
+  }
+  .alert-msg {
+    font-family: var(--mono); font-size: 11px; color: #ff9090;
+  }
+  .btn-ack {
+    margin-top: 8px;
+    padding: 6px 12px;
+    background: transparent;
+    border: 1px solid var(--danger);
+    color: var(--danger);
+    font-family: var(--sans); font-size: 11px; letter-spacing: 2px;
+    text-transform: uppercase; cursor: pointer;
+  }
+  .btn-ack:hover { background: rgba(255,61,61,.15); }
+  .no-alert {
+    font-family: var(--mono); font-size: 11px; color: var(--dim);
+    text-align: center; padding: 8px 0;
+  }
+
+  /* stats */
+  .stats-panel {
+    padding: 16px;
+    flex: 1; overflow-y: auto;
+  }
+  .stat-row {
+    display: flex; justify-content: space-between; align-items: baseline;
+    padding: 8px 0;
+    border-bottom: 1px solid var(--border);
+    font-size: 12px;
+  }
+  .stat-lbl { color: var(--dim); letter-spacing: 1px; }
+  .stat-val { font-family: var(--mono); color: var(--text); }
+  .stat-val.hi { color: var(--accent); }
+
+  /* alert history */
+  .alert-hist {
+    padding: 16px;
+    border-top: 1px solid var(--border);
+    flex-shrink: 0;
+    max-height: 200px; overflow-y: auto;
+  }
+  #alertList {
+    font-family: var(--mono); font-size: 10px;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+  }
+  .alert-item {
+    padding: 4px 0;
+    border-bottom: 1px solid rgba(255,255,255,.04);
+    display: flex; gap: 8px;
+  }
+  .alert-item .ats { color: var(--dim); flex-shrink: 0; }
+  .alert-item .atxt { }
+  .alert-item.low  .atxt { color: var(--warn); }
+  .alert-item.high .atxt { color: var(--danger); }
+
+</style>
+</head>
+<body>
+
+<!-- ── HEADER ─────────────────────────────────────────────────────────────── -->
+<header>
+  <div class="logo">UMM <span>/ </span>Tank Monitor</div>
+  <div class="conn-bar">
+    ws:<input id="wsPort" value="8765">
+    <span id="dot"></span>
+    <span id="wslbl">disconnected</span>
+    <span id="mcnt" style="color:var(--dim)">msgs:0</span>
+  </div>
+</header>
+
+<!-- ── MAIN GRID ──────────────────────────────────────────────────────────── -->
+<div class="main">
+
+  <!-- LEFT: tank diagram + controls -->
+  <div class="panel tank-panel">
+    <div class="panel-title">Tank Status</div>
+
+    <div class="level-display">
+      <span id="lvlNum">--.-</span><span class="unit"> %</span>
+    </div>
+
+    <!-- SVG tank diagram -->
+    <svg id="tankSvg" viewBox="0 0 200 300" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <!-- water gradient -->
+        <linearGradient id="waterGrad" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0%" stop-color="#1e9fff" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#0a3d62" stop-opacity="1"/>
+        </linearGradient>
+        <!-- tank wall sheen -->
+        <linearGradient id="wallSheen" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%"   stop-color="#1e2d3d"/>
+          <stop offset="15%"  stop-color="#2a4060"/>
+          <stop offset="85%"  stop-color="#2a4060"/>
+          <stop offset="100%" stop-color="#1e2d3d"/>
+        </linearGradient>
+        <!-- clip for water -->
+        <clipPath id="tankClip">
+          <rect x="24" y="30" width="152" height="230" rx="4"/>
+        </clipPath>
+        <!-- wave filter -->
+        <filter id="waveFilt" x="-5%" y="-5%" width="110%" height="110%">
+          <feTurbulence type="fractalNoise" baseFrequency="0.02 0.05"
+                        numOctaves="2" seed="3" result="noise">
+            <animate attributeName="seed" values="0;100" dur="8s" repeatCount="indefinite"/>
+          </feTurbulence>
+          <feDisplacementMap in="SourceGraphic" in2="noise"
+                             scale="4" xChannelSelector="R" yChannelSelector="G"/>
+        </filter>
+      </defs>
+
+      <!-- tank body -->
+      <rect x="24" y="30" width="152" height="230" rx="6"
+            fill="url(#wallSheen)" stroke="#2a5070" stroke-width="2"/>
+
+      <!-- water fill (clipped) — height animated via JS -->
+      <g clip-path="url(#tankClip)">
+        <!-- water body -->
+        <rect id="waterRect" x="24" y="180" width="152" height="80"
+              fill="url(#waterGrad)" filter="url(#waveFilt)"
+              style="transition: y .8s cubic-bezier(.4,0,.2,1), height .8s cubic-bezier(.4,0,.2,1)"/>
+        <!-- animated wave surface -->
+        <ellipse id="waveSurf" cx="100" cy="180" rx="76" ry="5"
+                 fill="#3ab8ff" opacity="0.5"
+                 style="transition: cy .8s cubic-bezier(.4,0,.2,1)">
+          <animate attributeName="rx" values="76;72;76" dur="2.5s" repeatCount="indefinite"/>
+          <animate attributeName="opacity" values="0.5;0.8;0.5" dur="2.5s" repeatCount="indefinite"/>
+        </ellipse>
+      </g>
+
+      <!-- tank top cap -->
+      <rect x="44" y="22" width="112" height="14" rx="3"
+            fill="#1a2a3a" stroke="#2a5070" stroke-width="1.5"/>
+      <!-- fill pipe (top centre) -->
+      <rect x="88" y="4" width="24" height="20" rx="2" fill="#1a2a3a" stroke="#2a5070" stroke-width="1.5"/>
+      <!-- animated fill droplets (shown when pump ON) -->
+      <g id="fillDrips" opacity="0">
+        <circle cx="100" cy="10" r="2" fill="#3ab8ff" opacity="0.8">
+          <animate attributeName="cy" values="10;28" dur="0.7s" repeatCount="indefinite" begin="0s"/>
+          <animate attributeName="opacity" values="0.8;0" dur="0.7s" repeatCount="indefinite" begin="0s"/>
+        </circle>
+        <circle cx="96" cy="10" r="1.5" fill="#3ab8ff" opacity="0.6">
+          <animate attributeName="cy" values="10;28" dur="0.7s" repeatCount="indefinite" begin="0.25s"/>
+          <animate attributeName="opacity" values="0.6;0" dur="0.7s" repeatCount="indefinite" begin="0.25s"/>
+        </circle>
+        <circle cx="104" cy="10" r="1.5" fill="#3ab8ff" opacity="0.6">
+          <animate attributeName="cy" values="10;28" dur="0.7s" repeatCount="indefinite" begin="0.5s"/>
+          <animate attributeName="opacity" values="0.6;0" dur="0.7s" repeatCount="indefinite" begin="0.5s"/>
+        </circle>
+      </g>
+
+      <!-- outlet pipe (bottom right) -->
+      <rect x="176" y="225" width="20" height="12" rx="2" fill="#1a2a3a" stroke="#2a5070" stroke-width="1.5"/>
+      <!-- drain drips (shown when pump OFF = draining) -->
+      <g id="drainDrips" opacity="0">
+        <circle cx="190" cy="240" r="2" fill="#0a5080" opacity="0.9">
+          <animate attributeName="cy" values="240;258" dur="0.9s" repeatCount="indefinite" begin="0s"/>
+          <animate attributeName="opacity" values="0.9;0" dur="0.9s" repeatCount="indefinite" begin="0s"/>
+        </circle>
+        <circle cx="186" cy="244" r="1.5" fill="#0a5080" opacity="0.7">
+          <animate attributeName="cy" values="244;260" dur="0.9s" repeatCount="indefinite" begin="0.4s"/>
+          <animate attributeName="opacity" values="0.7;0" dur="0.9s" repeatCount="indefinite" begin="0.4s"/>
+        </circle>
+      </g>
+
+      <!-- threshold lines -->
+      <!-- 90% line (danger high) -->
+      <line id="line90" x1="24" y1="53" x2="176" y2="53"
+            stroke="#ff3d3d" stroke-width="1" stroke-dasharray="4 3" opacity="0.6"/>
+      <text x="178" y="57" font-family="'Share Tech Mono'" font-size="9" fill="#ff3d3d" opacity="0.7">90%</text>
+      <!-- 80% line (fill stop) -->
+      <line x1="24" y1="76" x2="176" y2="76"
+            stroke="#ffb300" stroke-width="1" stroke-dasharray="3 3" opacity="0.4"/>
+      <text x="178" y="80" font-family="'Share Tech Mono'" font-size="9" fill="#ffb300" opacity="0.5">80%</text>
+      <!-- 20% line (fill start) -->
+      <line x1="24" y1="214" x2="176" y2="214"
+            stroke="#ffb300" stroke-width="1" stroke-dasharray="3 3" opacity="0.4"/>
+      <text x="178" y="218" font-family="'Share Tech Mono'" font-size="9" fill="#ffb300" opacity="0.5">20%</text>
+      <!-- 10% line (danger low) -->
+      <line id="line10" x1="24" y1="237" x2="176" y2="237"
+            stroke="#ff3d3d" stroke-width="1" stroke-dasharray="4 3" opacity="0.6"/>
+      <text x="178" y="241" font-family="'Share Tech Mono'" font-size="9" fill="#ff3d3d" opacity="0.7">10%</text>
+
+      <!-- level indicator arrow -->
+      <polygon id="levelArrow"
+        points="10,180  20,176  20,184"
+        fill="var(--accent)" opacity="0.8"
+        style="transition: transform .8s cubic-bezier(.4,0,.2,1)"/>
+    </svg>
+
+    <!-- pump indicator -->
+    <div class="pump-indicator">
+      <div id="pumpIcon" class="pump-icon">
+        <svg width="36" height="36" viewBox="0 0 36 36" fill="none">
+          <!-- pump impeller icon -->
+          <circle cx="18" cy="18" r="12" stroke="currentColor" stroke-width="2" opacity=".4"/>
+          <path d="M18 6 C24 6 30 12 30 18 C30 24 24 30 18 30" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" fill="none" id="pumpArc"/>
+          <circle cx="18" cy="18" r="3.5" fill="currentColor"/>
+          <path d="M18 18 L18 8" stroke="currentColor" stroke-width="2" stroke-linecap="round" id="pumpHand">
+            <animateTransform attributeName="transform" type="rotate"
+              from="0 18 18" to="360 18 18"
+              dur="1.2s" repeatCount="indefinite" id="spinAnim" begin="indefinite"/>
+          </path>
+        </svg>
+      </div>
+      <div id="pumpLabel" class="pump-label off">PUMP OFF</div>
+    </div>
+
+    <!-- controls -->
+    <div style="width:100%; margin-top:4px;">
+      <div class="panel-title">Controls</div>
+      <button class="btn btn-fill" id="btnFill" onclick="sendForceFill()" disabled>
+        ▲ Force Fill (→95%)
+      </button>
+      <button class="btn btn-empty" id="btnEmpty" onclick="sendForceEmpty()" disabled>
+        ▼ Force Empty (→5%)
+      </button>
+    </div>
+  </div>
+
+  <!-- CENTRE: chart + message log -->
+  <div class="centre">
+    <div class="chart-wrap">
+      <div class="panel-title">Level History</div>
+      <canvas id="chartCanvas"></canvas>
+      <div class="chart-axis">
+        <span id="axisOld">oldest</span>
+        <span>0%</span>
+        <span>50%</span>
+        <span>100%</span>
+      </div>
+    </div>
+
+    <div class="msg-panel">
+      <div class="panel-title">Message Log <span id="filterHint" style="font-weight:300;color:var(--dim);font-size:10px;letter-spacing:0"> — all tank messages</span></div>
+      <div id="msgLog"></div>
+    </div>
+  </div>
+
+  <!-- RIGHT: alerts + stats -->
+  <div class="right-col">
+    <div class="alert-box">
+      <div class="panel-title">Alert</div>
+      <div id="alertBanner">
+        <div class="alert-title" id="alertTitle">⚠ ALERT</div>
+        <div class="alert-msg" id="alertMsg">—</div>
+        <button class="btn-ack" onclick="ackAlert()">Acknowledge</button>
+      </div>
+      <div class="no-alert" id="noAlert">● System normal</div>
+    </div>
+
+    <div class="stats-panel">
+      <div class="panel-title">Statistics</div>
+      <div class="stat-row">
+        <span class="stat-lbl">CURRENT LEVEL</span>
+        <span class="stat-val hi" id="statLevel">—</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">MIN SEEN</span>
+        <span class="stat-val" id="statMin">—</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">MAX SEEN</span>
+        <span class="stat-val" id="statMax">—</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">PUMP STATE</span>
+        <span class="stat-val" id="statPump">—</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">PUMP CYCLES</span>
+        <span class="stat-val" id="statCycles">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">LOW ALERTS</span>
+        <span class="stat-val" id="statLowCnt">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">HIGH ALERTS</span>
+        <span class="stat-val" id="statHighCnt">0</span>
+      </div>
+      <div class="stat-row">
+        <span class="stat-lbl">MSGS RX</span>
+        <span class="stat-val" id="statMsgs">0</span>
+      </div>
+    </div>
+
+    <div class="alert-hist">
+      <div class="panel-title">Alert History</div>
+      <div id="alertList"></div>
+    </div>
+  </div>
+
+</div><!-- /main -->
+
+<script>
+// ── constants ─────────────────────────────────────────────────────────────────
+const MT = { TANK: 5000, PUMP: 5001 };
+const ST = {
+  LEVEL_REQ:    101,
+  LEVEL_VAL:    102,
+  LEVEL_LOW:    103,
+  LEVEL_HIGH:   104,
+  PUMP_STARTED: 105,
+  PUMP_STOPPED: 106,
+  PUMP_CMD:     101,  // to pump agent
+  PUMP_ECHO:    102,  // from pump agent
+  FORCE_FILL:   201,
+  FORCE_EMPTY:  202,
+};
+
+const CHART_POINTS = 60;
+const LOG_MAX      = 200;
+
+// ── state ─────────────────────────────────────────────────────────────────────
+let ws        = null;
+let mc        = 0;
+let level     = null;
+let pumpOn    = false;
+let minLevel  = Infinity;
+let maxLevel  = -Infinity;
+let pumpCycles   = 0;
+let lowAlertCnt  = 0;
+let highAlertCnt = 0;
+let alertActive  = false;
+let history   = [];   // {t, v} ring buffer
+
+// ── timestamp ─────────────────────────────────────────────────────────────────
+function ts() {
+  const n = new Date();
+  return `${String(n.getHours()).padStart(2,'0')}:${String(n.getMinutes()).padStart(2,'0')}:${String(n.getSeconds()).padStart(2,'0')}`;
+}
+
+// ── logging ───────────────────────────────────────────────────────────────────
+function log(text, cls='sys', icon='·') {
+  const el = document.getElementById('msgLog');
+  const row = document.createElement('div');
+  row.className = `log-row ${cls}`;
+  row.innerHTML = `<span class="log-ts">${ts()}</span><span class="log-type">${icon}</span><span class="log-text">${text}</span>`;
+  el.appendChild(row);
+  while (el.children.length > LOG_MAX) el.removeChild(el.firstChild);
+  el.scrollTop = el.scrollHeight;
+}
+
+// ── alert ─────────────────────────────────────────────────────────────────────
+function triggerAlert(title, msg, cls) {
+  document.getElementById('alertBanner').classList.add('show');
+  document.getElementById('noAlert').style.display = 'none';
+  document.getElementById('alertTitle').textContent = `⚠ ${title}`;
+  document.getElementById('alertMsg').textContent   = msg;
+  alertActive = true;
+
+  // add to history
+  const list = document.getElementById('alertList');
+  const item = document.createElement('div');
+  item.className = `alert-item ${cls}`;
+  item.innerHTML = `<span class="ats">${ts()}</span><span class="atxt">${title}: ${msg}</span>`;
+  list.insertBefore(item, list.firstChild);
+  while (list.children.length > 30) list.removeChild(list.lastChild);
+}
+
+function ackAlert() {
+  document.getElementById('alertBanner').classList.remove('show');
+  document.getElementById('noAlert').style.display = '';
+  alertActive = false;
+}
+
+// ── tank SVG update ───────────────────────────────────────────────────────────
+// Tank body: y=30 (top), height=230, so bottom=260.
+// Level % → y position for water top.
+function updateTank(pct) {
+  const tankTop    = 30;
+  const tankHeight = 230;
+  const waterY     = tankTop + tankHeight * (1 - pct / 100);
+  const waterH     = tankHeight * (pct / 100);
+
+  document.getElementById('waterRect').setAttribute('y',      waterY);
+  document.getElementById('waterRect').setAttribute('height', waterH);
+  document.getElementById('waveSurf').setAttribute('cy', waterY);
+
+  // level indicator arrow (pointing to current water surface)
+  const arrowY = waterY;
+  document.getElementById('levelArrow').setAttribute('points',
+    `10,${arrowY}  20,${arrowY-4}  20,${arrowY+4}`);
+
+  // danger zone tint
+  const wr = document.getElementById('waterRect');
+  if (pct < 10 || pct > 90) {
+    wr.setAttribute('fill', 'url(#waterGrad)');
+    wr.setAttribute('opacity', '0.7');
+  } else {
+    wr.setAttribute('fill', 'url(#waterGrad)');
+    wr.setAttribute('opacity', '1');
+  }
+}
+
+// ── pump SVG update ───────────────────────────────────────────────────────────
+function updatePump(on) {
+  const icon  = document.getElementById('pumpIcon');
+  const label = document.getElementById('pumpLabel');
+  const spin  = document.getElementById('spinAnim');
+  const fills = document.getElementById('fillDrips');
+  const drain = document.getElementById('drainDrips');
+
+  if (on) {
+    icon.classList.add('running');
+    label.classList.replace('off','on');
+    label.textContent = 'PUMP ON';
+    try { spin.beginElement(); } catch(e) {}
+    fills.setAttribute('opacity','1');
+    drain.setAttribute('opacity','0');
+  } else {
+    icon.classList.remove('running');
+    label.classList.replace('on','off');
+    label.textContent = 'PUMP OFF';
+    try { spin.endElement(); } catch(e) {}
+    fills.setAttribute('opacity','0');
+    drain.setAttribute('opacity','1');
+  }
+}
+
+// ── chart ─────────────────────────────────────────────────────────────────────
+function drawChart() {
+  const canvas = document.getElementById('chartCanvas');
+  const W = canvas.offsetWidth;
+  const H = canvas.offsetHeight || 160;
+  canvas.width  = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0, 0, W, H);
+
+  if (history.length < 2) return;
+
+  const PAD = { l:8, r:8, t:8, b:4 };
+  const w = W - PAD.l - PAD.r;
+  const h = H - PAD.t - PAD.b;
+
+  // grid lines at 10%, 20%, 80%, 90%
+  [[90,'#ff3d3d',.25],[80,'#ffb300',.15],[20,'#ffb300',.15],[10,'#ff3d3d',.25]].forEach(([pct,col,a])=>{
+    const y = PAD.t + h * (1 - pct/100);
+    ctx.beginPath(); ctx.strokeStyle = col; ctx.globalAlpha = a; ctx.lineWidth = 1;
+    ctx.setLineDash([3,4]);
+    ctx.moveTo(PAD.l, y); ctx.lineTo(PAD.l+w, y);
+    ctx.stroke();
+  });
+  ctx.globalAlpha = 1; ctx.setLineDash([]);
+
+  // 50% centre line
+  ctx.beginPath(); ctx.strokeStyle = '#1e2d3d'; ctx.lineWidth = 1;
+  const cy = PAD.t + h * .5;
+  ctx.moveTo(PAD.l, cy); ctx.lineTo(PAD.l+w, cy); ctx.stroke();
+
+  // water fill area
+  const pts = history;
+  ctx.beginPath();
+  pts.forEach((p,i) => {
+    const x = PAD.l + (i/(pts.length-1)) * w;
+    const y = PAD.t + h * (1 - p.v/100);
+    i === 0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y);
+  });
+  // close to bottom
+  ctx.lineTo(PAD.l + w, PAD.t + h);
+  ctx.lineTo(PAD.l,     PAD.t + h);
+  ctx.closePath();
+  const grad = ctx.createLinearGradient(0, PAD.t, 0, PAD.t+h);
+  grad.addColorStop(0,   'rgba(30,159,255,.5)');
+  grad.addColorStop(0.5, 'rgba(13,77,122,.35)');
+  grad.addColorStop(1,   'rgba(13,77,122,.05)');
+  ctx.fillStyle = grad;
+  ctx.fill();
+
+  // line
+  ctx.beginPath();
+  pts.forEach((p,i) => {
+    const x = PAD.l + (i/(pts.length-1)) * w;
+    const y = PAD.t + h * (1 - p.v/100);
+    i === 0 ? ctx.moveTo(x,y) : ctx.lineTo(x,y);
+  });
+  ctx.strokeStyle = '#00c8ff';
+  ctx.lineWidth   = 1.5;
+  ctx.stroke();
+
+  // current level dot
+  const last = pts[pts.length-1];
+  const lx = PAD.l + w;
+  const ly = PAD.t + h * (1 - last.v/100);
+  ctx.beginPath();
+  ctx.arc(lx, ly, 4, 0, Math.PI*2);
+  ctx.fillStyle = '#00c8ff';
+  ctx.fill();
+}
+
+// ── stats update ──────────────────────────────────────────────────────────────
+function updateStats() {
+  document.getElementById('statLevel').textContent  = level !== null ? level.toFixed(1)+'%' : '—';
+  document.getElementById('statMin').textContent    = minLevel !== Infinity  ? minLevel.toFixed(1)+'%' : '—';
+  document.getElementById('statMax').textContent    = maxLevel !== -Infinity ? maxLevel.toFixed(1)+'%' : '—';
+  document.getElementById('statPump').textContent   = pumpOn ? 'ON' : 'OFF';
+  document.getElementById('statCycles').textContent = pumpCycles;
+  document.getElementById('statLowCnt').textContent = lowAlertCnt;
+  document.getElementById('statHighCnt').textContent= highAlertCnt;
+  document.getElementById('statMsgs').textContent   = mc;
+  document.getElementById('lvlNum').textContent     = level !== null ? level.toFixed(1) : '--.-';
+}
+
+// ── TLV helpers ───────────────────────────────────────────────────────────────
+function getFloat(tlvs) {
+  if (!tlvs || !tlvs.length) return null;
+  const f = tlvs.find(t => t.type_id === 6 || t.type_name === 'Float');
+  return f ? parseFloat(f.value) : null;
+}
+function getBool(tlvs) {
+  if (!tlvs || !tlvs.length) return null;
+  const b = tlvs.find(t => t.type_id === 7 || t.type_name === 'Bool');
+  if (!b) return null;
+  return b.value === 'true' || b.value === true || b.value === 1;
+}
+
+// ── message handler ───────────────────────────────────────────────────────────
+function onMsg(d) {
+  const mt = d.mtype, st = d.subtype, tlvs = d.tlvs || [];
+
+  if (mt === MT.TANK) {
+
+    if (st === ST.LEVEL_VAL) {
+      const v = getFloat(tlvs);
+      if (v === null) return;
+      level = v;
+      minLevel = Math.min(minLevel, v);
+      maxLevel = Math.max(maxLevel, v);
+      history.push({ t: Date.now(), v });
+      if (history.length > CHART_POINTS) history.shift();
+      updateTank(v);
+      drawChart();
+      updateStats();
+      log(`Level update: ${v.toFixed(1)}%`, 'level', '~');
+    }
+
+    else if (st === ST.LEVEL_LOW) {
+      const v = getFloat(tlvs);
+      lowAlertCnt++;
+      const msg = `Level LOW: ${v !== null ? v.toFixed(1)+'%' : '?'} (threshold 10%)`;
+      log(msg, 'alert', '!');
+      triggerAlert('LEVEL LOW', msg, 'low');
+      updateStats();
+    }
+
+    else if (st === ST.LEVEL_HIGH) {
+      const v = getFloat(tlvs);
+      highAlertCnt++;
+      const msg = `Level HIGH: ${v !== null ? v.toFixed(1)+'%' : '?'} (threshold 90%)`;
+      log(msg, 'alert', '!');
+      triggerAlert('LEVEL HIGH', msg, 'high');
+      updateStats();
+    }
+
+    else if (st === ST.PUMP_STARTED) {
+      pumpOn = true;
+      pumpCycles++;
+      updatePump(true);
+      log('Pump started (filling)', 'pump', '▲');
+      updateStats();
+    }
+
+    else if (st === ST.PUMP_STOPPED) {
+      pumpOn = false;
+      updatePump(false);
+      log('Pump stopped (draining)', 'pumpoff', '▽');
+      updateStats();
+    }
+
+  } else if (mt === MT.PUMP && st === ST.PUMP_ECHO) {
+    // pump agent echo — secondary confirmation
+    const v = getBool(tlvs);
+    if (v !== null) {
+      const wasOn = pumpOn;
+      pumpOn = v;
+      if (v !== wasOn) updatePump(v);
+    }
+  }
+}
+
+// ── send helpers ──────────────────────────────────────────────────────────────
+function snd(mt, st, tlvs=[]) {
+  if (!ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ action:'send', mtype:mt, subtype:st, tlvs }));
+}
+
+function sendForceFill() {
+  snd(MT.TANK, ST.FORCE_FILL, [{ type_id:2, value:'0', meta:4 }, { type_id:6, value:'95.0', meta:100 }]);
+  log('Control: force fill → 95%', 'warn', '►');
+}
+
+function sendForceEmpty() {
+  snd(MT.TANK, ST.FORCE_EMPTY, [{ type_id:2, value:'0', meta:4 }, { type_id:6, value:'5.0', meta:100 }]);
+  log('Control: force empty → 5%', 'warn', '►');
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function connect() {
+  if (ws && ws.readyState < 2) ws.close();
+  const port = document.getElementById('wsPort').value;
+  ws = new WebSocket('ws://localhost:' + port);
+
+  ws.onopen = () => {
+    document.getElementById('dot').classList.add('on');
+    document.getElementById('wslbl').textContent = 'connected';
+    log('Connected to UMM router', 'sys', '○');
+    // subscribe to all tank messages
+    ws.send(JSON.stringify({
+      action:'register', mtype:0, subtype:0,
+      match_tlvs:[], dont_send_self:false, desc:'tank-gui'
+    }));
+    // enable controls
+    document.getElementById('btnFill').disabled  = false;
+    document.getElementById('btnEmpty').disabled = false;
+  };
+
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.type === 'registered') {
+      log('Subscription registered', 'sys', '○');
+      return;
+    }
+    if (m.type !== 'message') return;
+    mc++;
+    document.getElementById('mcnt').textContent = 'msgs:' + mc;
+    onMsg(m.data);
+  };
+
+  ws.onclose = () => {
+    document.getElementById('dot').classList.remove('on');
+    document.getElementById('wslbl').textContent = 'disconnected';
+    document.getElementById('btnFill').disabled  = true;
+    document.getElementById('btnEmpty').disabled = true;
+    log('Disconnected — reconnecting in 3s…', 'sys', '×');
+    setTimeout(connect, 3000);
+  };
+
+  ws.onerror = () => {
+    log('WebSocket error', 'sys', '×');
+  };
+}
+
+// ── init ──────────────────────────────────────────────────────────────────────
+window.addEventListener('load', () => {
+  updateTank(50);   // initial visual state
+  updatePump(false);
+  drawChart();
+  connect();
+});
+
+window.addEventListener('resize', drawChart);
+</script>
+</body>
+</html>

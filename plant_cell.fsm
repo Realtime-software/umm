@@ -1,0 +1,70 @@
+# UMM FSM Example: Plant Cell Controller
+#
+# Controls a manufacturing cell with a conveyor and robot arm.
+# mtypes used:
+#   100,1  - Start command (Int 1=start, 0=stop)
+#   100,2  - Emergency stop
+#   101,1  - Conveyor command (Int 1=on, 0=off)
+#   101,2  - Robot command (Int 1=pick, 2=place, 0=home)
+#   102,1  - Status message (Char)
+#   103,2  - Alarm (severity via M-word)
+#
+STATE Idle
+    # Start command received - begin cycle
+    NEXT_STATE ConveyorRunning
+        RCV_MSG  100,1 Int 1
+        SND_MSG  101,1 Int 1
+        SND_MSG  102,1 Char "Cell starting - conveyor on"
+    # Emergency stop always works from any state
+    NEXT_STATE Idle
+        RCV_MSG  100,2
+        SND_MSG  101,1 Int 0
+        SND_MSG  101,2 Int 0
+        SND_MSG  102,1 Char "Emergency stop from Idle"
+
+STATE ConveyorRunning
+    # Part detected - stop conveyor, start robot pick
+    NEXT_STATE RobotPicking
+        RCV_MSG  100,1 Int 2
+        SND_MSG  101,1 Int 0
+        SND_MSG  101,2 Int 1
+        SND_MSG  102,1 Char "Part detected - robot picking"
+    # Stop command
+    NEXT_STATE Idle
+        RCV_MSG  100,1 Int 0
+        SND_MSG  101,1 Int 0
+        SND_MSG  102,1 Char "Cell stopped"
+    # Emergency stop
+    NEXT_STATE Idle
+        RCV_MSG  100,2
+        SND_MSG  101,1 Int 0
+        SND_MSG  101,2 Int 0
+        SND_MSG  102,1 Char "Emergency stop"
+
+STATE RobotPicking
+    # Pick complete - robot place
+    NEXT_STATE RobotPlacing
+        RCV_MSG  100,1 Int 3
+        SND_MSG  101,2 Int 2
+        SND_MSG  102,1 Char "Pick complete - placing"
+    # Emergency stop
+    NEXT_STATE Idle
+        RCV_MSG  100,2
+        SND_MSG  101,1 Int 0
+        SND_MSG  101,2 Int 0
+        SND_MSG  102,1 Char "Emergency stop during pick"
+
+STATE RobotPlacing
+    # Place complete - home robot, restart conveyor
+    NEXT_STATE ConveyorRunning
+        RCV_MSG  100,1 Int 4
+        SND_MSG  101,2 Int 0
+        SND_MSG  101,1 Int 1
+        SND_MSG  102,1 Char "Place complete - conveyor restarting"
+    # Emergency stop
+    NEXT_STATE Idle
+        RCV_MSG  100,2
+        SND_MSG  101,1 Int 0
+        SND_MSG  101,2 Int 0
+        SND_MSG  102,1 Char "Emergency stop during place"
+# End

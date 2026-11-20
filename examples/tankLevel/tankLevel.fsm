@@ -1,0 +1,31 @@
+# tankLevel.fsm
+# =============
+# Controls the pump based on tank level readings.
+#
+# The FSM receives LevelUpdate (5000, 102) messages and commands the pump
+# on/off via PumpCommand (5001, 101).
+#
+# Normal operating band: pump on at <=20%, pump off at >=80%.
+# Error thresholds (10% / 90%) are handled by the tank agent itself.
+#
+# States:
+#   Start     — initial state, pump state unknown; treat as emptying
+#   Filling   — pump is ON, tank is rising
+#   Emptying  — pump is OFF, tank is draining
+
+STATE Start
+    NEXT_STATE Filling
+        RCV_MSG  5000,102 Float <= 20
+        SND_MSG  5001,101 Bool True
+
+STATE Filling
+    NEXT_STATE Emptying
+        RCV_MSG  5000,102 Float >= 80
+        SND_MSG  5001,101 Bool False
+
+STATE Emptying
+    NEXT_STATE Filling
+        RCV_MSG  5000,102 Float <= 20
+        SND_MSG  5001,101 Bool True
+
+# End

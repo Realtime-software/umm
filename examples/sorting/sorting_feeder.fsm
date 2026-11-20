@@ -1,0 +1,73 @@
+# sorting_feeder.fsm
+# ==================
+# Demand-driven infeed feeder for the parcel sorting demo.
+#
+# A separate conveyor (mtype 1007), shown as a down-slope packed with parcels,
+# drops ONE parcel at a time onto the start of the main feed belt. A dedicated
+# infeed detector (Photocell 1003, subtypes 108/118) sits at the drop point,
+# just in front of the reader belt, and tells this FSM when a parcel has arrived
+# and when it has been carried on.
+#
+# The main belt runs continuously; the feeder runs only long enough to deliver
+# one parcel, then waits until that parcel has moved on before delivering the
+# next. Because feeding is gated on the detector — which only advances while the
+# GUI is animating — the whole line freezes coherently when the browser tab is
+# backgrounded and never piles parcels up. This mirrors the real machine: belt
+# always moving, feeder metering one parcel at a time.
+#
+# Runs as its own agent (umm.modules.fsm), concurrently with the main sorting
+# FSM (sorting.fsm). It handles e-stop for the feeder itself, independently.
+#
+# Mtypes / subtypes used:
+#   1001 Control   : 101=Start  102=EStop  103=Restart
+#   1003 Photocell : 108=InfeedDetected   118=InfeedCleared
+#   1007 Feeder    : 101=FeederCmd  (Bool: true=run, false=stop)
+#
+# States:
+#   Idle      — system not started; feeder stopped.
+#   Feeding   — feeder belt running, advancing a parcel toward the drop point.
+#   Holding   — a parcel has arrived at the infeed; feeder stopped, waiting for
+#               the main belt to carry it on (detector clears).
+#   EStopped  — emergency stop; feeder stopped until Restart.
+
+STATE Idle
+    # System start — begin feeding.
+    NEXT_STATE Feeding
+        RCV_MSG  1001,101
+        SND_MSG  1007,101 Bool true
+
+STATE Feeding
+    # A parcel has reached the infeed drop point — stop and hold it there.
+    NEXT_STATE Holding
+        RCV_MSG  1003,108
+        SND_MSG  1007,101 Bool false
+    # Resync (e.g. the GUI reconnected and reports the zone clear): re-assert RUN
+    # so a freshly attached GUI learns the feeder should be running. Harmless in
+    # normal operation, where InfeedCleared only arrives while Holding.
+    NEXT_STATE Feeding
+        RCV_MSG  1003,118
+        SND_MSG  1007,101 Bool true
+    # Emergency stop.
+    NEXT_STATE EStopped
+        RCV_MSG  1001,102
+        SND_MSG  1007,101 Bool false
+
+STATE Holding
+    # The parcel has been carried onto the main belt (drop point clear) —
+    # release the next one.
+    NEXT_STATE Feeding
+        RCV_MSG  1003,118
+        SND_MSG  1007,101 Bool true
+    # Emergency stop.
+    NEXT_STATE EStopped
+        RCV_MSG  1001,102
+        SND_MSG  1007,101 Bool false
+
+STATE EStopped
+    # Operator restart — resume feeding. If a parcel is still sitting on the
+    # infeed, the next InfeedDetected immediately moves us back to Holding.
+    NEXT_STATE Feeding
+        RCV_MSG  1001,103
+        SND_MSG  1007,101 Bool true
+
+# End

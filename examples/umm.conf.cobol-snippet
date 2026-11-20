@@ -1,0 +1,62 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# COBOL + Python demo agents for runumm — append these [agent.*] sections to
+# umm.conf.
+#
+#   runumm start currency     # COBOL CurrencyService worker + its announcer
+#   runumm start cobol         # all COBOL agents (decimal + currency + announcers)
+#   runumm start currency-py   # the PYTHON CurrencyService (same mtype 1900)
+#   runumm start CurrencyService    # just one agent, by name
+#
+# Notes:
+#  • Build the COBOL binaries first:  (cd umm-cobol && ./build.sh)
+#  • The .py agents need the executable bit + their shebang (already present):
+#        chmod +x examples/decimal/*.py examples/currency/*.py
+#  • The COBOL workers honour --router/--port/--name (falling back to
+#    127.0.0.1:5300), so they run on whatever port this umm.conf uses.
+#  • DO NOT start currency (COBOL) and currency-py (Python) together — both
+#    answer on mtype 1900, so a client would get two replies to every request.
+#    Run one or the other to show the same client driving either language.
+# ─────────────────────────────────────────────────────────────────────────────
+
+[agent.currency-cobol]
+module    = umm-cobol/build/currency-service
+binary    = true
+name      = CurrencyService
+type      = 1900
+group     = cobol currency
+after     = router
+restart   = on-failure
+
+[agent.currency-announcer]
+module    = examples/currency/currency_announcer.py
+binary    = true
+name      = CurrencyAnnouncer
+group     = cobol currency
+after     = currency-cobol
+restart   = on-failure
+
+[agent.currency-py]
+module    = examples/currency/currency_service.py
+binary    = true
+name      = CurrencyServicePy
+type      = 1900
+group     = python
+after     = router
+restart   = on-failure
+
+[agent.decimal-cobol]
+module    = umm-cobol/build/decimal-service
+binary    = true
+name      = DecimalService
+type      = 1800
+group     = cobol
+after     = router
+restart   = on-failure
+
+[agent.decimal-announcer]
+module    = examples/decimal/decimal_announcer.py
+binary    = true
+name      = DecimalAnnouncer
+group     = cobol
+after     = decimal-cobol
+restart   = on-failure

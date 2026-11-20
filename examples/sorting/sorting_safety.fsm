@@ -1,0 +1,26 @@
+# sorting_safety.fsm
+# ===================
+# Emergency stop and restart handling.
+# Runs concurrently with sorting_main.fsm.
+# When e-stop fires it stops both belts regardless of main FSM state.
+# Restart requires operator confirmation that belts are clear.
+
+STATE Running
+    # E-Stop pressed — stop everything immediately
+    NEXT_STATE EStopped
+        RCV_MSG  1001,102
+        SND_MSG  1002,101 Bool false
+        SND_MSG  1002,102 Bool false
+
+STATE EStopped
+    # Operator presses Restart
+    NEXT_STATE RestartPending
+        RCV_MSG  1001,103
+
+STATE RestartPending
+    # Operator confirms belts are clear — return to running
+    # (In a real system this would check photocells are clear)
+    NEXT_STATE Running
+        RCV_MSG  1001,104
+
+# End

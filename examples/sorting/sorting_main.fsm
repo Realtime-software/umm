@@ -1,0 +1,86 @@
+# sorting_main.fsm
+# =================
+# Main parcel sorting sequence.
+#
+# Mtypes:
+#   1001 = ControlAgent   1002 = ConveyorAgent   1003 = PhotocellAgent
+#   1004 = BarcodeAgent   1005 = DiverterAgent   1006 = BinAgent
+#
+# Subtypes (positive = published events, negative = responses to requests):
+#   Control:    1=Start  2=EStop  3=Restart  4=BinCleared
+#   Conveyor:   1=CmdC1  2=CmdC2  3=C1State  4=C2State
+#   Photocell:  1=PC1Det 2=PC2Det 3-6=BinDet  11=PC1Clr 12=PC2Clr
+#   Barcode:    101=ScanReq  102=Success(sort_code,parcel_id,tracking)  103=Failed  104=Record
+#   Diverter:   1=Route  2=Activated
+#   Bin:        1=Full  2=Cleared  3=Level
+#
+# Concurrent FSMs:
+#   sorting_main.fsm    (this file)  — main parcel sequence
+#   sorting_safety.fsm              — e-stop and restart
+#   sorting_bins.fsm                — bin full/empty handling
+
+STATE Idle
+    # Operator presses Start
+    NEXT_STATE C1Running
+        RCV_MSG  1001,101
+        SND_MSG  1002,101 Bool true
+        SND_MSG  1002,102 Bool true
+
+STATE C1Running
+    # Parcel detected at feed entry — it will travel to barcode reader
+    NEXT_STATE WaitingForRead
+        RCV_MSG  1003,101
+        SND_MSG  1002,101 Bool false
+    # E-Stop handled by safety FSM which stops belts directly
+    # Bin full handled by bin FSM which stops belts directly
+
+STATE WaitingForRead
+    # Parcel reaches barcode reader position — stop C2, request scan
+    NEXT_STATE Scanning
+        RCV_MSG  1003,102
+        SND_MSG  1002,102 Bool false
+        SND_MSG  1004,101
+
+STATE Scanning
+    # Sort code read successfully — route based on numeric range
+    # Int[0]=sort_code  Int[1]=parcel_id  Int[2]=tracking_num
+    NEXT_STATE RoutingSuccess
+        RCV_MSG  1004,102 Int >= 0 Int <= 1999   # 0000-1999 → bin 1
+        SND_MSG  1005,101 Int 1
+
+    NEXT_STATE RoutingSuccess
+        RCV_MSG  1004,102 Int >= 2000 Int <= 3999 # 2000-3999 → bin 2
+        SND_MSG  1005,101 Int 2
+
+    NEXT_STATE RoutingSuccess
+        RCV_MSG  1004,102 Int >= 4000 Int <= 5999 # 4000-5999 → bin 3
+        SND_MSG  1005,101 Int 3
+
+    NEXT_STATE RoutingSuccess
+        RCV_MSG  1004,102 Int >= 6000 Int <= 7999 # 6000-7999 → bin 4
+        SND_MSG  1005,101 Int 4
+
+    # 8000-9999 and scan failures → reject bin
+    NEXT_STATE RoutingReject
+        RCV_MSG  1004,102 Int >= 8000             # 8000-9999 → reject
+        SND_MSG  1005,101 Int 0
+
+    NEXT_STATE RoutingReject
+        RCV_MSG  1004,103                         # scan failed → reject
+        SND_MSG  1005,101 Int 0
+
+STATE RoutingSuccess
+    # Diverter fired — restart C2, wait for next parcel
+    NEXT_STATE C1Running
+        RCV_MSG  1005,102
+        SND_MSG  1002,102 Bool true
+        SND_MSG  1002,101 Bool true
+
+STATE RoutingReject
+    # Diverter fired for reject — same restart sequence
+    NEXT_STATE C1Running
+        RCV_MSG  1005,102
+        SND_MSG  1002,102 Bool true
+        SND_MSG  1002,101 Bool true
+
+# End

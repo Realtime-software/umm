@@ -1,0 +1,1306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>UMM Parcel Sorter</title>
+<style>
+@import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@400;500;600;700&display=swap');
+:root{
+  --bg:#080b10;--panel:#0d111a;--border:#1a2035;
+  --accent:#00d4ff;--accent2:#0088aa;
+  --green:#00ff88;--red:#ff2244;--yellow:#ffcc00;--orange:#ff6b35;
+  --text:#dde4f0;--text2:#6b7a99;--text3:#3a4560;
+  --c1col:#00d4ff;--c2col:#7c4dff;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:'Rajdhani',sans-serif;
+     min-height:100vh;display:flex;flex-direction:column;overflow-x:hidden}
+body::before{content:'';position:fixed;inset:0;background:repeating-linear-gradient(
+  0deg,transparent,transparent 2px,rgba(0,0,0,.03) 2px,rgba(0,0,0,.03) 4px);
+  pointer-events:none;z-index:1000}
+header{display:flex;align-items:center;justify-content:space-between;
+       padding:10px 20px;border-bottom:1px solid var(--border);
+       background:linear-gradient(180deg,#0d111a,#080b10)}
+.logo{font-family:'Share Tech Mono',monospace;font-size:11px;
+      color:var(--accent);letter-spacing:4px;text-transform:uppercase}
+.logo span{color:var(--text2)}
+.hdr-right{display:flex;gap:16px;align-items:center;font-size:11px;
+           font-family:'Share Tech Mono',monospace;color:var(--text2)}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--red);
+     box-shadow:0 0 6px var(--red);transition:all .3s}
+.dot.on{background:var(--green);box-shadow:0 0 8px var(--green)}
+.layout{flex:1;display:grid;grid-template-columns:1fr 210px;gap:0}
+.bin-led{width:7px;height:7px;border-radius:50%;transition:all .3s}
+.bin-led.ok{background:var(--green);box-shadow:0 0 5px var(--green)}
+.bin-led.full{background:var(--red);box-shadow:0 0 7px var(--red);animation:blink .5s step-end infinite}
+@keyframes blink{50%{opacity:.2}}
+.bin-btn{font-size:9px;padding:2px 5px;border-radius:3px;border:1px solid var(--text3);
+         font-family:'Share Tech Mono',monospace;cursor:pointer;background:#0a0e18;
+         letter-spacing:1px;color:var(--text2);transition:all .15s}
+.bin-btn:hover{color:var(--text);border-color:var(--text2)}
+.canvas-wrap{padding:14px;display:flex;flex-direction:column;gap:9px;min-width:0}
+canvas{width:100%;border:1px solid var(--border);border-radius:8px;background:#060810;display:block}
+.sb{display:flex;gap:7px;align-items:center;flex-wrap:wrap;padding:6px 10px;
+    background:var(--panel);border:1px solid var(--border);border-radius:5px;
+    font-size:10px;font-family:'Share Tech Mono',monospace}
+.chip{padding:2px 7px;border-radius:3px;font-weight:600;font-size:9px;letter-spacing:1px;text-transform:uppercase}
+.run{background:rgba(0,255,136,.12);color:var(--green);border:1px solid rgba(0,255,136,.25)}
+.stp{background:rgba(255,34,68,.12);color:var(--red);border:1px solid rgba(255,34,68,.25)}
+.est{background:rgba(255,34,68,.25);color:var(--red);border:1px solid var(--red);animation:blink .7s step-end infinite}
+.scn{background:rgba(0,212,255,.12);color:var(--accent);border:1px solid rgba(0,212,255,.25)}
+.idl{background:rgba(107,122,153,.1);color:var(--text2);border:1px solid var(--border)}
+.warn{background:rgba(255,204,0,.12);color:var(--yellow);border:1px solid rgba(255,204,0,.25)}
+.lbl{color:var(--text2)}
+.ctrls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.btn{padding:6px 13px;border-radius:4px;border:1px solid;font-family:'Rajdhani',sans-serif;
+     font-weight:700;font-size:11px;letter-spacing:1px;text-transform:uppercase;
+     cursor:pointer;transition:all .15s}
+.btn:disabled{opacity:.3;cursor:not-allowed}
+.btn.active{animation:pulse-btn 1s ease-in-out infinite}
+@keyframes pulse-btn{0%,100%{opacity:1}50%{opacity:.6}}
+.g{background:rgba(0,255,136,.08);color:var(--green);border-color:rgba(0,255,136,.3)}
+.g:hover:not(:disabled){background:rgba(0,255,136,.18)}
+.er{background:rgba(255,34,68,.2);color:var(--red);border-color:var(--red)}
+.er:hover{background:rgba(255,34,68,.35)}
+.r{background:rgba(255,34,68,.08);color:var(--red);border-color:rgba(255,34,68,.3)}
+.b{background:rgba(0,212,255,.08);color:var(--accent);border-color:rgba(0,212,255,.3)}
+.b:hover:not(:disabled){background:rgba(0,212,255,.18)}
+.log-panel{padding:10px;background:var(--panel);border-left:1px solid var(--border);
+           display:flex;flex-direction:column;gap:7px}
+.log-hdr{font-family:'Share Tech Mono',monospace;font-size:9px;color:var(--text2);letter-spacing:3px;text-transform:uppercase}
+#log{flex:1;overflow-y:auto;font-family:'Share Tech Mono',monospace;font-size:9px;line-height:1.6;max-height:calc(100vh - 110px)}
+.le{padding:2px 0;border-bottom:1px solid rgba(26,32,53,.5)}
+.le.s{color:var(--green)}.le.e{color:var(--red)}.le.w{color:var(--yellow)}
+.le.p{color:var(--accent)}.le.i{color:var(--text2)}.le.r{color:#bb86fc}
+.stats{display:flex;gap:10px;font-family:'Share Tech Mono',monospace;font-size:9px;color:var(--text2)}
+.scan-readout{display:flex;gap:12px;align-items:center;padding:5px 10px;
+    background:var(--panel);border:1px solid var(--border);border-radius:5px;
+    font-family:'Share Tech Mono',monospace;font-size:11px;transition:border-color 0.3s}
+.scan-readout.flash{border-color:var(--accent);box-shadow:0 0 8px rgba(0,120,212,0.4)}
+.scan-field{display:flex;gap:5px;align-items:center}
+.scan-lbl{font-size:9px;color:var(--text2);letter-spacing:1px}
+.scan-val{font-size:13px;font-weight:700;letter-spacing:2px;min-width:90px;color:var(--text)}
+.scan-val.ok{color:var(--green)}.scan-val.fail{color:var(--red)}.scan-val.rej{color:var(--yellow)}
+.stat span{color:var(--text);font-size:11px}
+.ws-row{display:flex;gap:5px;align-items:center;font-size:10px;font-family:'Share Tech Mono',monospace;color:var(--text2)}
+.ws-row input{width:50px;padding:2px 4px;background:#0a0e18;border:1px solid var(--border);
+              border-radius:3px;color:var(--text);font-family:'Share Tech Mono',monospace;font-size:10px}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">UMM <span>//</span> PARCEL SORTER <span>//</span> V2</div>
+  <div class="hdr-right">
+    <div class="ws-row">
+      <div class="dot" id="dot"></div>
+      <span id="wslbl">disconnected</span>
+      ws:<input id="wsPort" value="8765">
+      <button class="btn b" onclick="connect()" style="padding:2px 7px;font-size:9px">CONN</button>
+    </div>
+    <span id="mcnt" style="color:var(--text3)">msgs:0</span>
+  </div>
+</header>
+
+<div class="layout">
+  <!-- Canvas column — bin stubs hidden inside, EMPTY buttons overlaid -->
+  <div class="canvas-wrap" style="position:relative">
+    <!-- Hidden stubs: canvas draws hoppers; IDs kept for setBin() -->
+    <div style="display:none">
+      <div id="bincard1"><div id="bl1" class="bin-led ok"></div><div id="bb1"></div><span id="bc1">0</span></div>
+      <div id="bincard2"><div id="bl2" class="bin-led ok"></div><div id="bb2"></div><span id="bc2">0</span></div>
+      <div id="bincard3"><div id="bl3" class="bin-led ok"></div><div id="bb3"></div><span id="bc3">0</span></div>
+      <div id="bincard4"><div id="bl4" class="bin-led ok"></div><div id="bb4"></div><span id="bc4">0</span></div>
+      <div id="bincard0"><div id="bl0" class="bin-led ok"></div><div id="bb0"></div><span id="bc0">0</span></div>
+    </div>
+    <div style="position:absolute;top:14px;left:14px;pointer-events:none;z-index:10">
+      <button id="ebtn1" class="bin-btn" style="position:absolute;pointer-events:auto;display:none" onclick="emptyBin(1)">EMPTY</button>
+      <button id="ebtn2" class="bin-btn" style="position:absolute;pointer-events:auto;display:none" onclick="emptyBin(2)">EMPTY</button>
+      <button id="ebtn3" class="bin-btn" style="position:absolute;pointer-events:auto;display:none" onclick="emptyBin(3)">EMPTY</button>
+      <button id="ebtn4" class="bin-btn" style="position:absolute;pointer-events:auto;display:none" onclick="emptyBin(4)">EMPTY</button>
+      <button id="ebtn0" class="bin-btn" style="position:absolute;pointer-events:auto;display:none" onclick="emptyBin(0)">EMPTY</button>
+    </div>
+    <div class="ctrls">
+      <button class="btn g"  id="bstart" onclick="doStart()">START</button>
+      <button class="btn er" id="bestop" onclick="doEstop()" disabled>E-STOP</button>
+      <button class="btn r"  id="bclearbelts" style="display:none" onclick="clearBelts()">CLEAR BELTS</button>
+      <span style="color:var(--text2);font-size:10px;font-family:'Share Tech Mono',monospace;margin-left:6px">CAP</span>
+      <input type="number" id="binCap" value="50" min="1" style="width:38px;padding:2px 4px;background:#0a0e18;border:1px solid var(--border);border-radius:3px;color:var(--text);font-family:'Share Tech Mono',monospace;font-size:10px;text-align:center" onchange="updateBinCap()">
+      <span style="color:var(--text2);font-size:10px;font-family:'Share Tech Mono',monospace;margin-left:10px">GAP</span>
+      <span style="color:var(--accent);font-size:13px;font-family:'Share Tech Mono',monospace;margin:0 1px">+</span>
+      <input type="range" id="speedSlider" min="1" max="5" step="1" value="3"
+             title="Infeed gap — slide toward + for more space, − for tighter"
+             style="width:64px;accent-color:var(--accent);cursor:pointer;vertical-align:middle"
+             oninput="updateSpeed(this.value)">
+      <span style="color:var(--accent);font-size:15px;font-family:'Share Tech Mono',monospace;margin:0 1px">−</span>
+    </div>
+    <div class="sb">
+      <span class="lbl">SEQ</span><span class="chip idl" id="cseq">IDLE</span>
+      <span class="lbl">SAFETY</span><span class="chip run" id="csafe">NORMAL</span>
+      <span class="lbl">C1</span><span class="chip stp" id="cc1">STOP</span>
+      <span class="lbl">C2</span><span class="chip stp" id="cc2">STOP</span>
+      <span class="lbl">FEED</span><span class="chip idl" id="cfeed">—</span>
+      <span class="lbl">SCAN</span><span class="chip idl" id="cscan">—</span>
+      <span style="margin-left:auto" class="lbl">c1:</span><span id="cp1" class="chip idl">0</span>
+      <span class="lbl">c2:</span><span id="cp2" class="chip idl">0</span>
+    </div>
+    <div class="scan-readout" id="scanReadout">
+      <div class="scan-field">
+        <span class="scan-lbl">LAST SCAN</span>
+        <span class="scan-val" id="srTrack">—</span>
+      </div>
+      <div class="scan-field">
+        <span class="scan-lbl">SORT</span>
+        <span class="scan-val" id="srSort">—</span>
+      </div>
+      <div class="scan-field">
+        <span class="scan-lbl">BIN</span>
+        <span class="scan-val" id="srBin">—</span>
+      </div>
+      <div class="scan-field" style="margin-left:auto">
+        <span class="scan-lbl">STATUS</span>
+        <span class="scan-val" id="srStatus">IDLE</span>
+      </div>
+    </div>
+    <canvas id="cv"></canvas>
+    <div class="stats">
+      TOTAL <span id="stot">0</span> &nbsp; OK <span id="sok">0</span> &nbsp; FAIL <span id="sfail">0</span>
+    </div>
+  </div>
+
+  <!-- RIGHT: Log -->
+  <div class="log-panel">
+    <div class="log-hdr">Event Log</div>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+// ── Constants ─────────────────────────────────────────────────────────────────
+const MT = {CTRL:1001,CONV:1002,PC:1003,BC:1004,DIV:1005,BIN:1006,FEED:1007};
+const ST = {
+  CTRL_START:101,CTRL_ESTOP:102,CTRL_RESTART:103,CTRL_CLEAR:104,CTRL_OP:199,
+  CONV_STATE1:103,CONV_STATE2:104,CONV_PULSE1:105,CONV_PULSE2:106,
+  PC_C1:101,PC_C2:102,PC_BIN1:103,PC_BIN2:104,PC_BIN3:105,PC_BIN4:106,PC_REJ:107,
+  PC_INFEED_DET:108,PC_INFEED_CLR:118,
+  FEED_CMD:101,
+  BC_OK:102,BC_FAIL:103,BC_RECORD:104,
+  DIV_FIRED:102,
+  BIN_FULL:101,BIN_CLR:102,BIN_LVL:103,BIN_SET_CAP:104,
+};
+const MM_PULSE  = 25;
+const BELT_MM   = 2400;
+const BIN_COLS  = {0:'#ff6b35',1:'#ff4466',2:'#ffaa00',3:'#00e676',4:'#448aff'};
+const ARM_EXTEND_MS=160, ARM_HOLD_MS=260, ARM_RETRACT_MS=520;
+
+// ── State ─────────────────────────────────────────────────────────────────────
+let ws=null,mc=0;
+let c1=false,c2=false,estopped=false;
+let c1Pulse=0,c2Pulse=0;
+let tot=0,ok=0,fail=0;
+let binCounts=[0,0,0,0,0]; // idx 0=reject,1-4=bins
+let binFull=[false,false,false,false,false];
+let binCapacity=50;
+let _rejPcFlash=0;  // performance.now() timestamp when PC_REJ last fired; 0=never
+const _binPcFlash=[0,0,0,0,0]; // idx 0=rej,1-4=bins — timestamp of last PC trigger
+
+// Arms: one per bin position. armPos order: bin1,bin2,bin3,bin4,reject
+const arms=[
+  {angle:0,phase:'idle',t0:0},
+  {angle:0,phase:'idle',t0:0},
+  {angle:0,phase:'idle',t0:0},
+  {angle:0,phase:'idle',t0:0},
+  {angle:0,phase:'idle',t0:0},
+];
+
+// Parcels
+const parcels=[];
+let nextId=1;
+
+function spawnParcel(){
+  const p={id:nextId++,stage:'c1',entryC1:c1Pulse,entryC2:0,
+           destBin:-1,done:false,
+           sortCode:-1,trackingNum:-1,
+           _animX:null,_entryTime:null,_readerFired:false,_waitingAtScanner:false,
+           _cornerStart:null,_pcFired:{},
+           _dropStart:null,_dropBin:-1,_armPending:false};
+  parcels.push(p);return p;
+}
+
+// ── Canvas geometry ───────────────────────────────────────────────────────────
+const cv=document.getElementById('cv');
+const cx=cv.getContext('2d');
+let W=0,H=0;
+// C1 horizontal belt (top) — shortened: starts just before the reader, fed by
+// the infeed feeder slope on its left.
+let c1Y=0,c1Y1=0,c1Y2=0,xEnt=0,xScan=0,xC1End=0,c1BeltW=0;
+// Infeed feeder (down-slope, left of C1) — packed with parcels, drops one at a
+// time onto the main belt entry (xEnt). Geometry set in resize().
+let fxTop=0,fyTop=0,fxLip=0,fyLip=0;
+// C2 vertical belt (right-centre)
+let c2X=0,c2X1=0,c2X2=0,c2BeltW=0,yC2Top=0,yC2Bot=0;
+// Arm positions on C2 (bin1,bin2,bin3,bin4,reject)
+let armY=[];
+let beltOff=0,c2Off=0,lastT=0;
+
+function resize(){
+  cv.width=cv.offsetWidth;
+  cv.height=Math.round(cv.offsetWidth*0.75);
+  W=cv.width;H=cv.height;
+  // C1 belt — shortened so it begins just a short distance before the reader.
+  // The space to its left is the infeed feeder slope.
+  c1Y=H*0.16;c1Y1=c1Y-13;c1Y2=c1Y+13;
+  xEnt=W*0.55;xScan=W*0.76;xC1End=W*0.82;
+  c1BeltW=xC1End-xEnt;
+  // Infeed feeder slope — from upper-left down to the lip just above the C1 entry.
+  fxTop=W*0.07;fyTop=c1Y-H*0.15;
+  fxLip=xEnt-6;fyLip=c1Y-13;
+  // C2 belt — right of canvas, starts immediately after C1 corner
+  c2X=W*0.84;c2X1=c2X-13;c2X2=c2X+13;c2BeltW=26;
+  yC2Top=c1Y+20;yC2Bot=H*0.90;  // leave room below for the reject hopper + label
+  // Arm positions — bins 1-4 spread across C2; reject has NO pusher arm.
+  // armY[4]=yC2Bot so position triggers still fire for the end-of-belt photocell,
+  // but no arm or horizontal chute is drawn for index 4.
+  const span=yC2Bot-yC2Top;
+  armY=[
+    yC2Top+span*0.22,  // bin 1
+    yC2Top+span*0.40,  // bin 2
+    yC2Top+span*0.58,  // bin 3
+    yC2Top+span*0.76,  // bin 4
+    yC2Bot,            // reject — end of belt (no arm)
+  ];
+}
+
+// ── Bin EMPTY button overlay positioning ──────────────────────────────────────
+function positionBinButtons(){
+  const cvs=document.getElementById('cv');
+  if(!cvs||!armY.length)return;
+  // Use the canvas bounding rect so positions are correct regardless of
+  // where the canvas sits in the page or how the window is resized.
+  const cr=cvs.getBoundingClientRect();
+  const pr=cvs.parentElement.getBoundingClientRect();
+  const ox=cr.left-pr.left, oy=cr.top-pr.top;
+  const sx=cr.width/W, sy=cr.height/H;
+  const hw=42,hh=28,hopX=W*0.01+hw/2;
+  for(let i=1;i<=4;i++){
+    const btn=document.getElementById('ebtn'+i);
+    if(!btn)continue;
+    const y=armY[i-1];
+    btn.style.left=Math.round(ox+(hopX-14)*sx)+'px';
+    btn.style.top =Math.round(oy+(y+hh/2+2)*sy)+'px';
+    btn.style.display='';
+  }
+  const rejHw=34,rejHh=28;
+  const b0=document.getElementById('ebtn0');
+  if(b0&&yC2Bot){
+    b0.style.left=Math.round(ox+(c2X+rejHw/2+4)*sx)+'px';
+    b0.style.top =Math.round(oy+(yC2Bot+rejHh/2-6)*sy)+'px';
+    b0.style.display='';
+  }
+}
+
+// ── WebSocket ─────────────────────────────────────────────────────────────────
+function connect(){
+  if(ws&&ws.readyState<2)ws.close();
+  const port=document.getElementById('wsPort').value;
+  ws=new WebSocket('ws://localhost:'+port);
+  ws.onopen=()=>{
+    document.getElementById('dot').classList.add('on');
+    document.getElementById('wslbl').textContent='connected';
+    log('Connected','s');
+    ws.send(JSON.stringify({action:'register',mtype:0,subtype:0,
+      match_tlvs:[],dont_send_self:false,desc:'sorter-v2'}));
+    // Push the current capacity so BinMonitor's BIN_FULL threshold matches the
+    // operator console (otherwise the display scales to one value, the backend
+    // trips at another).
+    setTimeout(()=>snd(MT.BIN,ST.BIN_SET_CAP,
+      [{type_id:2,op:'=',value:String(binCapacity),mword:0}]),150);
+    // Resync the feeder after a GUI reload onto an already-running system: the
+    // GUI starts with no parcels (infeed zone clear), so tell the feeder FSM the
+    // zone is clear. If it was waiting (Holding) it resumes; if already feeding
+    // it re-asserts RUN (via a self-loop), so the fresh GUI learns to run it.
+    setTimeout(()=>snd(MT.PC,ST.PC_INFEED_CLR),200);
+  };
+  ws.onmessage=e=>{
+    const m=JSON.parse(e.data);
+    if(m.type==='registered')return;
+    if(m.type!=='message')return;
+    mc++;document.getElementById('mcnt').textContent='msgs:'+mc;
+    onMsg(m.data);
+  };
+  ws.onclose=()=>{
+    document.getElementById('dot').classList.remove('on');
+    document.getElementById('wslbl').textContent='disconnected';
+    setTimeout(connect,3000);
+  };
+}
+
+function snd(mt,st,tlvs=[]){
+  if(!ws||ws.readyState!==1)return;
+  ws.send(JSON.stringify({action:'send',mtype:mt,subtype:st,tlvs}));
+}
+
+// ── Message handler ───────────────────────────────────────────────────────────
+function onMsg(d){
+  const mt=d.mtype,st=d.subtype,tlvs=d.tlvs||[];
+
+  if(mt===MT.CONV){
+    if(st===ST.CONV_STATE1){c1=getBool(tlvs);setChip('cc1',c1?'RUN':'STOP',c1?'run':'stp');}
+    if(st===ST.CONV_STATE2){c2=getBool(tlvs);setChip('cc2',c2?'RUN':'STOP',c2?'run':'stp');}
+    if(st===ST.CONV_PULSE1){c1Pulse=getInt(tlvs,0);setChip('cp1',String(c1Pulse),'run');
+      if(!c1){c1=true;setChip('cc1','RUN','run');}}   // pulses ⟹ belt running (resync)
+    if(st===ST.CONV_PULSE2){c2Pulse=getInt(tlvs,0);setChip('cp2',String(c2Pulse),'run');
+      if(!c2){c2=true;setChip('cc2','RUN','run');}}
+  }
+
+  if(mt===MT.PC){
+    if(st===ST.PC_C1){
+      const p=spawnParcel();
+      log('Parcel #'+p.id+' at entry','p');
+    }
+    if(st===ST.PC_C2){
+      setChip('cscan','SCANNING','scn');
+      // Assign a tracking number now so it can be displayed during the scan wait
+      const sp=frontAt('scanner')||frontAt('corner');
+      if(sp&&sp.trackingNum<0){
+        sp.trackingNum=100000+Math.floor(Math.random()*900000);
+      }
+      log('Parcel at scanner','p');
+    }
+    // Bin-entry photocells — flash only; counts come from BIN_LVL (BinMonitor).
+    if(st===ST.PC_BIN1||st===ST.PC_BIN2||st===ST.PC_BIN3||st===ST.PC_BIN4||st===ST.PC_REJ){
+      if(st===ST.PC_REJ){_rejPcFlash=performance.now();_binPcFlash[0]=_rejPcFlash;}
+      else{const bi=st-ST.PC_BIN1+1;if(bi>=1&&bi<=4)_binPcFlash[bi]=performance.now();}
+    }
+  }
+
+  if(mt===MT.BC){
+    if(st===ST.BC_OK){
+      tot++;ok++;updateStats();
+      const sortCode=getInt(tlvs,0);   // single Int = sort code only
+      const p=frontAt('scanner');
+      // The FSM/diverter decides the bin.  Advance the parcel onto C2 and wait
+      // for DIV_FIRED to set destBin — single source of truth, no local sortBin.
+      if(p){p.stage='c2';p._animX=null;p.sortCode=sortCode;p.destBin=-1;p._armPending=false;}
+      setChip('cscan','—','idl');
+      log('Scan OK: sort='+String(sortCode).padStart(4,'0')+' → routing…','s');
+    }
+    if(st===ST.BC_FAIL){
+      tot++;fail++;updateStats();
+      const p=frontAt('scanner');
+      // Scan failed — the FSM still routes it (to reject) via the diverter, so
+      // advance onto C2 and wait for DIV_FIRED rather than deciding the bin here.
+      if(p){p.stage='c2';p._animX=null;p.destBin=-1;p._armPending=false;}
+      setChip('cscan','FAILED','warn');
+      setTimeout(()=>setChip('cscan','—','idl'),1500);
+      log('Scan FAILED → routing to reject…','w');
+    }
+  }
+
+  if(mt===MT.BC&&st===ST.BC_RECORD){
+    const sc =getInt(tlvs,0);   // sort_code (0 if scan failed)
+    const bin=getInt(tlvs,1);   // destination bin (0 = reject)
+    const trk=getInt(tlvs,2);   // tracking number
+    // Update readout panel
+    const isFail=(sc===0&&bin===0);
+    const binLabel=bin===0?'REJECT':'BIN '+bin;
+    const valCls=isFail?'fail':(bin===0?'rej':'ok');
+    const statusLabel=isFail?'READ FAIL':binLabel;
+    setScanReadout(String(trk).padStart(6,'0'),
+                   isFail?'——':String(sc).padStart(4,'0'),
+                   binLabel, statusLabel, valCls);
+    log('Record │ sort='+String(sc).padStart(4,'0')+
+        ' bin='+(bin?bin:'R')+
+        ' track='+String(trk).padStart(6,'0'),'r');
+  }
+
+  if(mt===MT.DIV&&st===ST.DIV_FIRED){
+    const b=getInt(tlvs,0);
+    // Diverter is the single source of truth for the destination bin.  Bind to
+    // the oldest parcel on C2 still awaiting its route (FIFO — the diverter
+    // fires in scan order), and set its destBin from the diverter, not sortBin.
+    const p=parcels.find(q=>!q.done&&(q.stage==='c2'||q.stage==='scanner')&&q.destBin<0);
+    if(p){
+      p.destBin=b;
+      if(b===0){
+        // Reject: no arm — parcel just continues to end of belt.
+        // Mark _armPending so the draw loop triggers 'dropping' at yC2Bot.
+        p._armPending=true;
+      } else {
+        const bidx=b-1;
+        const py=p._c2Y!==undefined?p._c2Y:armY[bidx];
+        // Allow a small overshoot window (20px). Beyond that the parcel has
+        // passed the arm and the push would miss — let it fall to reject.
+        if(py>=armY[bidx]-4&&py<=armY[bidx]+20){
+          // Parcel is at or just past the arm — fire immediately
+          arms[bidx].phase='extending';arms[bidx].t0=performance.now();
+          p.stage='dropping';
+          p._dropBin=b;
+          p._dropStart=performance.now();
+          p._dropStartY=Math.min(py,armY[bidx]);
+          // Fire bin-entry photocell (same as the _armPending path)
+          const pcST=[ST.PC_BIN1,ST.PC_BIN2,ST.PC_BIN3,ST.PC_BIN4][bidx];
+          if(pcST)snd(MT.PC,pcST);
+        } else {
+          p._armPending=true;
+        }
+      }
+    }
+    log('Arm fired → '+(b?'Bin '+b:'Reject'),'p');
+  }
+
+  if(mt===MT.BIN){
+    const n=getInt(tlvs,0);
+    if(st===ST.BIN_FULL){
+      setBin(n,binCounts[n]||binCapacity,true);log('Bin '+(n||'R')+' FULL','e');
+      // Clear all in-flight parcels — operator will remove them while emptying bin.
+      // The belts stop (main FSM), so the feeder is interlocked off (gated on c1).
+      clearAllParcels();
+    }
+    if(st===ST.BIN_CLR){
+      setBin(n,0,false);log('Bin '+(n||'R')+' emptied — line resuming','s');
+    }
+    if(st===ST.BIN_LVL){setBin(n,getInt(tlvs,1),binFull[n]||false);}
+  }
+
+  if(mt===MT.FEED){
+    if(st===ST.FEED_CMD){
+      const was=feederRunning;
+      feederRunning=getBool(tlvs);
+      // On resume (e.g. after restart), re-arm the detector edge so a parcel
+      // still sitting on the infeed re-publishes InfeedDetected and the FSM
+      // settles into Holding rather than dropping a second parcel.
+      if(feederRunning&&!was)_infeedOccupied=false;
+      setChip('cfeed',feederRunning?'RUN':'HOLD',feederRunning?'run':'warn');
+    }
+  }
+
+  if(mt===MT.CTRL){
+    if(st===ST.CTRL_START){
+      setChip('cseq','RUNNING','run');setChip('csafe','NORMAL','run');
+      setButtons('running');
+      log('System STARTED','s');
+    }
+    if(st===ST.CTRL_ESTOP){
+      setChip('csafe','E-STOP','est');setChip('cseq','IDLE','stp');
+      // Feeder FSM also commands STOP; freeze locally too as a backstop.
+      feederRunning=false;setChip('cfeed','HOLD','warn');
+      setButtons('stopped');
+      log('EMERGENCY STOP','e');
+    }
+    if(st===ST.CTRL_RESTART){
+      // CLEAR BELTS: the FSM clears the e-stop in one step (EStopped → Idle,Running).
+      setChip('csafe','NORMAL','run');setChip('cseq','IDLE','stp');
+      setButtons('idle');
+      log('Belts cleared — press Start','s');
+    }
+    if(st===ST.CTRL_OP){const t=getStr(tlvs);if(t)log(t,'w');}
+  }
+}
+
+// ── Controls ──────────────────────────────────────────────────────────────────
+
+// ── Infeed feeder (demand-driven) ─────────────────────────────────────────────
+// The feeder belt is commanded RUN/STOP by the feeder FSM (Feeder 1007,101).
+// While running it advances its packed parcels down the slope; when the lead
+// parcel reaches the lip it drops one onto the main belt entry (by firing the
+// feed-entry photocell PC_C1, which the GUI already turns into a visual parcel).
+// A drop is gated on the infeed drop-zone being clear, so we never stack two.
+let feederRunning=false;   // set by FeederCmd (1007,101) from the feeder FSM
+let feederPhase=0;         // 0..1 — lead parcel's progress from one slot back to the lip
+const FEED_SLOT=0.18;      // slope fraction occupied by one parcel (visual packing)
+const FEED_ADVANCE_S=0.10; // seconds to bring the next parcel to the lip (kept short
+                           // so the cleared parcel doesn't run far before the next drop)
+
+// Infeed drop-zone detector (the new Photocell 1003,108/118). Computed from the
+// on-belt parcel positions every frame; edges are published to the bus so the
+// feeder FSM knows when to release the next parcel. _gapPx sets how far a parcel
+// must travel past the drop point before the zone reads clear → the visible gap.
+let _infeedOccupied=false;
+// px clearance past the drop point before the zone reads clear. The cleared
+// parcel keeps moving during the (short) feed delay, so the visible gap is a
+// little larger than this. Index 1 = tightest (parcels nearly touching).
+const GAP_LEVELS=[null,10,18,30,46,66];
+let _gapLevel=3;                           // matches the slider default (value 3, mid)
+function _gapPx(){ return GAP_LEVELS[_gapLevel]; }
+function updateSpeed(v){           // slider tunes the gap: left/+ = wider, right/− = tighter
+  _gapLevel = 6 - parseInt(v);
+}
+
+// Advance the feeder while it is running; drop one parcel when the lead reaches
+// the lip and the drop zone is clear.
+function updateFeeder(dt){
+  if(!feederRunning||!c1){ return; }   // commanded to run AND main belt moving
+  feederPhase += dt / FEED_ADVANCE_S;
+  if(feederPhase>=1){
+    if(!_infeedOccupied){
+      snd(MT.PC,ST.PC_C1);   // drop → spawns the visual parcel at the entry
+      feederPhase=0;         // next parcel is now one slot back from the lip
+    } else {
+      feederPhase=1;         // hold at the lip until the zone clears (backstop)
+    }
+  }
+}
+
+// Infeed detector: occupied while any C1 parcel sits within the drop zone
+// [xEnt, xEnt + gap]. Publishes InfeedDetected (108) on the rising edge and
+// InfeedCleared (118) on the falling edge.
+function updateInfeedDetector(){
+  const lo=xEnt-12, hi=xEnt+_gapPx();
+  const occ=parcels.some(p=>!p.done&&p.stage==='c1'&&p.x!==undefined&&p.x>=lo&&p.x<=hi);
+  if(occ&&!_infeedOccupied){ _infeedOccupied=true;  snd(MT.PC,ST.PC_INFEED_DET); }
+  else if(!occ&&_infeedOccupied){ _infeedOccupied=false; snd(MT.PC,ST.PC_INFEED_CLR); }
+}
+
+function doEstop(){
+  snd(MT.CTRL,ST.CTRL_ESTOP);
+}
+function clearBelts(){
+  // Single recovery action: wipe the belts and clear the e-stop in the FSM
+  // (EStopped → Idle,Running via Restart).  START re-enables when the
+  // round-tripped CTRL_RESTART confirms it.
+  clearAllParcels();
+  snd(MT.CTRL,ST.CTRL_RESTART);
+}
+function setButtons(state){
+  const start=document.getElementById('bstart');
+  const estop=document.getElementById('bestop');
+  const clr  =document.getElementById('bclearbelts');
+  if(state==='running'){      start.disabled=true;  estop.disabled=false; clr.style.display='none'; }
+  else if(state==='stopped'){ start.disabled=true;  estop.disabled=true;  clr.style.display='';     }
+  else {                      start.disabled=false; estop.disabled=true;  clr.style.display='none'; } // idle
+}
+function clearAllParcels(){
+  parcels.length=0;nextId=1;
+  log('All parcels cleared','w');
+}
+function updateBinCap(){
+  const v=parseInt(document.getElementById('binCap').value)||5;
+  binCapacity=v;
+  // Tell BinMonitor agent the new capacity so BIN_FULL triggers at the right count
+  snd(MT.BIN,ST.BIN_SET_CAP,[{type_id:2,op:'=',value:String(v),mword:0}]);
+}
+function emptyBin(n){
+  snd(MT.CTRL,ST.CTRL_CLEAR,[{type_id:2,op:'=',value:String(n),mword:0}]);
+  snd(MT.BIN,ST.BIN_CLR,[{type_id:2,op:'=',value:String(n),mword:0}]);
+  setBin(n,0,false);
+  log('Bin '+(n||'R')+' emptied','s');
+}
+function doStart(){
+  // Plain start: ask the FSM to begin running.  Works from the initial
+  // (Idle, Running) state and from (Idle, Running) after an EStop has been
+  // cleared via RESTART → ALL CLEAR.  It deliberately does NOT force a
+  // restart — if the machine is in EStop you must clear it first
+  // (RESTART → ALL CLEAR), which is the correct safety interlock.
+  snd(MT.CTRL,ST.CTRL_START);
+  clearAllParcels();c1Pulse=0;c2Pulse=0;tot=0;ok=0;fail=0;updateStats();
+  // Start the feeder running now so it begins dropping parcels as soon as the
+  // main belt is moving — the GUI drives the infeed, not a round-trip to the FSM.
+  // _infeedOccupied still meters (one parcel at a time) and c1 interlocks it off
+  // when the belt stops; the FSM's FeederCmd continues to toggle it thereafter.
+  feederRunning=true;feederPhase=0;_infeedOccupied=false;
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function getBool(tlvs){const t=(tlvs||[]).find(t=>t.type_id===7||t.type_id===3);if(!t)return false;
+  const v=t.value;return v===true||v==='true'||v==='1'||v==='01'||v==='00000001'||v===1;}
+function getInt(tlvs,idx=0){const t=(tlvs||[]).filter(t=>t.type_id===2);return t[idx]?parseInt(t[idx].value):0;}
+function getStr(tlvs){const t=(tlvs||[]).find(t=>t.type_id===8||t.type_id===14);
+  if(!t)return '';
+  return String(t.value).replace(/\0/g,'').replace(/^"|"$/g,'').trim();}
+// NOTE: the bin thresholds live solely in sorting.fsm now.  The GUI no longer
+// computes the destination bin (the old sortBin/pcBin helpers were removed);
+// it takes each parcel's bin from the diverter's DIV_FIRED message instead.
+function setScanReadout(track, sort, bin, status, cls){
+  document.getElementById('srTrack').textContent=track;
+  document.getElementById('srSort').textContent=sort;
+  document.getElementById('srBin').textContent=bin;
+  const srStatus=document.getElementById('srStatus');
+  srStatus.textContent=status;
+  srStatus.className='scan-val '+cls;
+  // Flash the border
+  const panel=document.getElementById('scanReadout');
+  panel.classList.add('flash');
+  setTimeout(()=>panel.classList.remove('flash'),800);
+}
+function frontAt(stage){return parcels.find(p=>!p.done&&p.stage===stage);}
+function setChip(id,txt,cls){const e=document.getElementById(id);if(!e)return;e.textContent=txt;e.className='chip '+cls;}
+function updateStats(){document.getElementById('stot').textContent=tot;
+  document.getElementById('sok').textContent=ok;document.getElementById('sfail').textContent=fail;}
+function log(msg,cls='i'){const el=document.getElementById('log');
+  const ts=new Date().toLocaleTimeString('en-AU',{hour12:false});
+  const d=document.createElement('div');d.className='le '+cls;
+  d.textContent=ts+' '+msg;el.insertBefore(d,el.firstChild);
+  while(el.children.length>120)el.removeChild(el.lastChild);}
+
+function setBin(n,count,full){
+  if(n<0||n>4)return;
+  binCounts[n]=count;binFull[n]=full;
+  const sfx=n===0?'0':String(n);
+  const pct=Math.min(count/binCapacity*100,100);
+  document.getElementById('bc'+sfx).textContent=count;
+  const bar=document.getElementById('bb'+sfx);
+  bar.style.width=pct+'%';
+  const hue=Math.round(120*(1-pct/100));
+  bar.style.background=full?'#ff2244':`hsl(${hue},100%,55%)`;
+  document.getElementById('bl'+sfx).className='bin-led '+(full?'full':'ok');
+  document.getElementById('bincard'+sfx).classList.toggle('full',full);
+}
+
+// ── Arm animation ─────────────────────────────────────────────────────────────
+// armIdx: 0=bin1,1=bin2,2=bin3,3=bin4,4=reject
+function fireArm(binNumber){
+  // Arm animation only — parcel drop triggered by position in draw loop.
+  // Reject (bin 0) has no arm; count is updated when PC_REJ fires.
+  if(binNumber!==0){
+    const idx=binNumber-1;
+    if(idx<0||idx>3)return;
+    arms[idx].phase='extending';arms[idx].t0=performance.now();
+  }
+  // bin counts are updated by PC_* photocell messages, not here
+}
+
+
+function c2ParcelY(p){
+  const delta=c2Pulse-p.entryC2;
+  // Use BELT_MM*0.35 as scale so parcels traverse C2 in ~34 pulses
+  // (vs 48 previously) — bins are more reachable within diverter timing
+  return yC2Top+(delta*MM_PULSE/(BELT_MM*0.35))*(yC2Bot-yC2Top);
+}
+
+// ── Draw loop ─────────────────────────────────────────────────────────────────
+function draw(ts){
+  const dt=Math.min((ts-lastT)/1000,0.05);lastT=ts;
+  const pxPerPulse1=c1BeltW/(BELT_MM/MM_PULSE/2);
+  const pxPerPulse2=(yC2Bot-yC2Top)/(BELT_MM/MM_PULSE/2);
+  if(c1)beltOff=(c1Pulse*pxPerPulse1)%28;
+  if(c2)c2Off=(c2Pulse*pxPerPulse2)%28;
+
+  cx.clearRect(0,0,W,H);
+
+  // Grid
+  cx.strokeStyle='rgba(255,255,255,0.01)';cx.lineWidth=1;
+  for(let x=0;x<W;x+=48){cx.beginPath();cx.moveTo(x,0);cx.lineTo(x,H);cx.stroke();}
+  for(let y=0;y<H;y+=48){cx.beginPath();cx.moveTo(0,y);cx.lineTo(W,y);cx.stroke();}
+
+  drawFeeder(ts);
+  drawC1(pxPerPulse1);
+  drawCorner();
+  drawC2(pxPerPulse2);
+  drawChutes();
+  positionBinButtons();
+  updateArms(ts);
+  drawArmsCanvas(ts);
+  updateFeeder(dt);
+  drawParcels(ts,pxPerPulse1);
+  updateInfeedDetector();
+
+  requestAnimationFrame(draw);
+}
+
+function drawC1(pxpp){
+  // (The infeed feeder slope to the left is drawn by drawFeeder.)
+
+  // Belt body
+  cx.fillStyle='#0b0f1c';
+  cx.fillRect(xEnt,c1Y1,xC1End-xEnt,c1Y2-c1Y1);
+  // Chevrons — more visible when belt is running
+  cx.save();cx.beginPath();cx.rect(xEnt,c1Y1,c1BeltW,c1Y2-c1Y1);cx.clip();
+  cx.strokeStyle=c1?'rgba(0,212,255,0.22)':'rgba(0,212,255,0.04)';cx.lineWidth=1.5;
+  const bh=c1Y2-c1Y1;
+  for(let x=xEnt-28+beltOff;x<xC1End+28;x+=28){
+    cx.beginPath();cx.moveTo(x,c1Y1);cx.lineTo(x+bh*0.55,c1Y2);cx.stroke();
+  }
+  cx.restore();
+  // Edges
+  cx.fillStyle=c1?'rgba(0,100,180,0.6)':'rgba(26,32,53,0.8)';
+  cx.fillRect(xEnt,c1Y1,c1BeltW,3);
+  cx.fillRect(xEnt,c1Y2-3,c1BeltW,3);
+  // Entry roller
+  drawRollerV(xEnt,c1Y,bh);
+  // Infeed detector — sits just past the drop point; lit while a parcel occupies
+  // the drop zone (publishes InfeedDetected/InfeedCleared, gates the feeder).
+  drawSensorV(xEnt+Math.max(10,_gapPx()*0.5),c1Y1,c1Y2,'INFEED',_infeedOccupied);
+  // Active (lit) while parcel is physically at the scanner position:
+  // 'corner' = just arrived, starting scan; 'scanner' = scan in progress.
+  drawSensorV(xScan,c1Y1,c1Y2,'SCAN',parcels.some(p=>p.stage==='corner'||p.stage==='scanner'));
+  // Label
+  cx.fillStyle='rgba(0,212,255,0.18)';
+  cx.font='8px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='top';
+  cx.fillText('C1 ──────►',(xEnt+xC1End)/2,c1Y2+5);
+}
+
+function drawFeeder(ts){
+  const dx=fxLip-fxTop, dy=fyLip-fyTop;
+  const L=Math.hypot(dx,dy)||1;
+  const ux=dx/L, uy=dy/L;       // along-slope unit (top → lip)
+  const nx=-uy, ny=ux;          // perpendicular unit
+  const hw=11;                  // belt half-width
+  const running=feederRunning&&c1;
+
+  // Belt body
+  cx.beginPath();
+  cx.moveTo(fxTop+nx*hw, fyTop+ny*hw);
+  cx.lineTo(fxLip+nx*hw, fyLip+ny*hw);
+  cx.lineTo(fxLip-nx*hw, fyLip-ny*hw);
+  cx.lineTo(fxTop-nx*hw, fyTop-ny*hw);
+  cx.closePath();
+  cx.fillStyle='#0b0f1c';cx.fill();
+
+  // Belt rungs (move down-slope when running)
+  cx.save();cx.clip();
+  cx.strokeStyle=running?'rgba(0,212,255,0.22)':'rgba(0,212,255,0.05)';cx.lineWidth=1.5;
+  const off=running?(ts*0.05)%18:0;
+  for(let d=-18+off; d<L+18; d+=18){
+    const cxp=fxTop+ux*d, cyp=fyTop+uy*d;
+    cx.beginPath();
+    cx.moveTo(cxp+nx*hw, cyp+ny*hw);
+    cx.lineTo(cxp-nx*hw, cyp-ny*hw);
+    cx.stroke();
+  }
+  cx.restore();
+
+  // Side edges
+  cx.strokeStyle=running?'rgba(0,100,180,0.7)':'rgba(26,32,53,0.9)';cx.lineWidth=2;
+  cx.beginPath();cx.moveTo(fxTop+nx*hw,fyTop+ny*hw);cx.lineTo(fxLip+nx*hw,fyLip+ny*hw);cx.stroke();
+  cx.beginPath();cx.moveTo(fxTop-nx*hw,fyTop-ny*hw);cx.lineTo(fxLip-nx*hw,fyLip-ny*hw);cx.stroke();
+
+  // Rollers at top and lip
+  cx.fillStyle='#18223a';cx.strokeStyle='#252d4a';cx.lineWidth=1.5;
+  cx.beginPath();cx.arc(fxTop,fyTop,hw*0.7,0,Math.PI*2);cx.fill();cx.stroke();
+  cx.beginPath();cx.arc(fxLip,fyLip,hw*0.7,0,Math.PI*2);cx.fill();cx.stroke();
+
+  // Packed parcels riding the slope (effectively infinite supply)
+  const N=Math.ceil(1/FEED_SLOT)+2;
+  for(let k=0;k<N;k++){
+    const u=1-FEED_SLOT*(k+1-feederPhase);
+    if(u<0.04||u>1.001)continue;
+    const px=fxTop+dx*u, py=fyTop+dy*u;
+    cx.save();cx.globalAlpha=0.92;
+    cx.shadowColor='#4a5568';cx.shadowBlur=3;
+    cx.fillStyle='#4a5568bb';cx.strokeStyle='#5a6578';cx.lineWidth=1.2;
+    rrect(px-9,py-7,18,14,3);cx.fill();cx.stroke();
+    cx.restore();
+  }
+
+  // Drop guide from the lip down to the belt entry
+  cx.strokeStyle='rgba(0,212,255,0.10)';cx.lineWidth=1;cx.setLineDash([3,4]);
+  cx.beginPath();cx.moveTo(fxLip,fyLip+hw*0.5);cx.lineTo(xEnt,c1Y1-2);cx.stroke();
+  cx.setLineDash([]);
+
+  // Label + running indicator
+  cx.fillStyle=running?'rgba(0,212,255,0.6)':'rgba(0,212,255,0.3)';
+  cx.font='8px Share Tech Mono,monospace';cx.textAlign='left';cx.textBaseline='bottom';
+  cx.fillText('FEEDER '+(running?'\u25B6':'\u25FC'), fxTop-2, fyTop-hw-3);
+}
+
+function drawCorner(){
+  // Fill the corner block connecting C1 to C2
+  cx.fillStyle='#0b0f1c';
+  cx.beginPath();
+  cx.moveTo(xC1End,c1Y1);
+  cx.lineTo(c2X2,c1Y1);
+  cx.lineTo(c2X2,yC2Top);
+  cx.lineTo(c2X1,yC2Top);
+  cx.lineTo(c2X1,c1Y2);
+  cx.lineTo(xC1End,c1Y2);
+  cx.closePath();cx.fill();
+  // Outer guide arc (outer radius of corner)
+  cx.strokeStyle='rgba(0,212,255,0.1)';cx.lineWidth=1.5;
+  cx.beginPath();
+  cx.moveTo(xC1End,c1Y1);
+  cx.quadraticCurveTo(c2X1,c1Y1,c2X1,yC2Top+4);
+  cx.stroke();
+  cx.beginPath();
+  cx.moveTo(xC1End,c1Y2);
+  cx.quadraticCurveTo(c2X2+4,c1Y2,c2X2,yC2Top+4);
+  cx.stroke();
+}
+
+function drawC2(pxpp){
+  // Belt body
+  cx.fillStyle='#0b0f1c';
+  cx.fillRect(c2X1,yC2Top,c2BeltW,yC2Bot-yC2Top);
+  // Chevrons (downward)
+  cx.save();cx.beginPath();cx.rect(c2X1,yC2Top,c2BeltW,yC2Bot-yC2Top);cx.clip();
+  cx.strokeStyle=c2?'rgba(124,77,255,0.25)':'rgba(124,77,255,0.04)';cx.lineWidth=1.5;
+  for(let y=yC2Top-28+c2Off;y<yC2Bot+28;y+=28){
+    cx.beginPath();cx.moveTo(c2X1,y);cx.lineTo(c2X2,y+c2BeltW*0.55);cx.stroke();
+  }
+  cx.restore();
+  // Edges
+  cx.fillStyle=c2?'rgba(80,40,180,0.6)':'rgba(26,32,53,0.8)';
+  cx.fillRect(c2X1,yC2Top,3,yC2Bot-yC2Top);
+  cx.fillRect(c2X2-3,yC2Top,3,yC2Bot-yC2Top);
+  // Bottom roller
+  drawRollerH(c2X,yC2Bot,c2BeltW);
+  // Sensor beams across C2 at each arm position
+  const names=['BIN1','BIN2','BIN3','BIN4'];
+  for(let i=0;i<4;i++){
+    drawSensorH(armY[i],c2X1,c2X2,names[i]);
+  }
+  // REJ photocell drawn by drawRejectHopper() at yC2Bot
+  // Label
+  cx.fillStyle='rgba(124,77,255,0.25)';
+  cx.font='8px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='middle';
+  cx.save();cx.translate(c2X2+11,(yC2Top+yC2Bot)/2);cx.rotate(Math.PI/2);
+  cx.fillText('C2 ▼',0,0);cx.restore();
+}
+
+function drawChutes(){
+  const cols=['#ff4466','#ffaa00','#00e676','#448aff'];
+  const names=['BIN 1','BIN 2','BIN 3','BIN 4'];
+  const FLASH_MS=400;
+  const hw=42,hh=28,slope=9;
+  const hopX=W*0.01+hw/2;
+
+  for(let i=0;i<4;i++){
+    const y=armY[i],col=cols[i],binN=i+1;
+    const xR=c2X1-6;
+    const full=binFull[binN];
+    const chuteLeft=hopX+hw/2;
+
+    // ── Chute channel ──────────────────────────────────────────────────────
+    const ch=7;
+    cx.fillStyle=hexAlpha(col,0.07);
+    cx.fillRect(chuteLeft,y-ch/2,xR-chuteLeft,ch);
+    cx.strokeStyle=hexAlpha(col,0.22);cx.lineWidth=0.8;
+    cx.beginPath();cx.moveTo(chuteLeft,y-ch/2);cx.lineTo(xR,y-ch/2);cx.stroke();
+    cx.beginPath();cx.moveTo(chuteLeft,y+ch/2);cx.lineTo(xR,y+ch/2);cx.stroke();
+
+    // ── Entry photocell dot (flashes on PC hit) ────────────────────────────
+    const elapsed=_binPcFlash[binN]>0?performance.now()-_binPcFlash[binN]:Infinity;
+    const pcActive=elapsed<FLASH_MS;
+    const fade=pcActive?Math.max(0,1-elapsed/FLASH_MS):0;
+    if(pcActive){cx.shadowColor='rgba(0,212,255,0.9)';cx.shadowBlur=3+fade*5;}
+    cx.fillStyle=`rgba(0,212,255,${pcActive?(0.4+fade*0.6):0.25})`;
+    cx.beginPath();cx.arc(chuteLeft,y,pcActive?2.8:1.8,0,Math.PI*2);cx.fill();
+    cx.shadowBlur=0;
+
+    // ── Hopper body ────────────────────────────────────────────────────────
+    cx.beginPath();
+    cx.moveTo(hopX-hw/2,y-hh/2);
+    cx.lineTo(hopX+hw/2,y-hh/2);
+    cx.lineTo(hopX+hw/2-slope,y+hh/2);
+    cx.lineTo(hopX-hw/2+slope,y+hh/2);
+    cx.closePath();
+    cx.fillStyle=hexAlpha(col,full?0.30:0.09);cx.fill();
+    cx.strokeStyle=hexAlpha(col,full?0.9:0.38);cx.lineWidth=1.2;cx.stroke();
+
+    // ── Fill bar (clipped inside hopper) ──────────────────────────────────
+    const pct=Math.min((binCounts[binN]||0)/Math.max(binCapacity,1),1);
+    if(pct>0){
+      const innerH=hh-8,barH=innerH*pct,barY=y+hh/2-4-barH;
+      const hue=Math.round(120*(1-pct));
+      cx.save();
+      cx.beginPath();
+      cx.moveTo(hopX-hw/2,y-hh/2);cx.lineTo(hopX+hw/2,y-hh/2);
+      cx.lineTo(hopX+hw/2-slope,y+hh/2);cx.lineTo(hopX-hw/2+slope,y+hh/2);
+      cx.closePath();cx.clip();
+      cx.fillStyle=full?'rgba(255,34,68,0.45)':`hsla(${hue},100%,55%,0.38)`;
+      cx.fillRect(hopX-hw/2+1,barY,hw-2,barH+2);
+      cx.restore();
+    }
+
+    // ── Count and name ─────────────────────────────────────────────────────
+    const cnt=binCounts[binN]||0;
+    cx.fillStyle=hexAlpha(col,0.9);
+    cx.font='bold 8px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='middle';
+    cx.fillText(cnt>0?String(cnt):names[i],hopX,y-(cnt>0?3:0));
+    if(cnt>0){
+      cx.font='6px Share Tech Mono,monospace';cx.fillStyle=hexAlpha(col,0.5);
+      cx.fillText(names[i],hopX,y+7);
+    }
+
+    // ── Full LED ───────────────────────────────────────────────────────────
+    if(full){
+      cx.fillStyle='#ff2244';cx.shadowColor='#ff2244';cx.shadowBlur=5;
+      cx.beginPath();cx.arc(hopX+hw/2-slope-3,y-hh/2+4,3,0,Math.PI*2);cx.fill();
+      cx.shadowBlur=0;
+    }
+  }
+  drawRejectHopper();
+}
+
+function drawRejectHopper(){
+  const col='#ff6b35';
+  const bx=c2X,by=yC2Bot;
+  const hw=34,hh=28,slope=10;
+
+  // ── Photocell beam across belt at yC2Bot ─────────────────────────────────
+  // Fades from bright cyan back to dim over 400ms after PC_REJ fires.
+  const FLASH_MS=400;
+  const elapsed=_rejPcFlash>0?performance.now()-_rejPcFlash:Infinity;
+  const active=elapsed<FLASH_MS;
+  const fade=active?Math.max(0,1-elapsed/FLASH_MS):0; // 1→0 over flash window
+  const beamAlpha=active?(0.3+fade*0.7):0.28;
+  const dotAlpha =active?(0.5+fade*0.5):0.35;
+
+  // Beam line
+  cx.strokeStyle=`rgba(0,212,255,${beamAlpha})`;
+  cx.lineWidth=active?1.6:0.8;
+  cx.setLineDash(active?[]:[2,3]);
+  cx.beginPath();cx.moveTo(c2X1,by);cx.lineTo(c2X2,by);cx.stroke();
+  cx.setLineDash([]);
+
+  // Sensor emitter/receiver dots — glow when active
+  if(active){
+    cx.shadowColor='rgba(0,212,255,0.9)';
+    cx.shadowBlur=4+fade*6;
+  }
+  cx.fillStyle=`rgba(0,212,255,${dotAlpha})`;
+  cx.beginPath();cx.arc(c2X1,by,active?3:2,0,Math.PI*2);cx.fill();
+  cx.beginPath();cx.arc(c2X2,by,active?3:2,0,Math.PI*2);cx.fill();
+  cx.shadowBlur=0;
+
+  // Label — brightens on trigger
+  cx.fillStyle=active?`rgba(0,212,255,${0.6+fade*0.4})`:'rgba(0,212,255,0.45)';
+  cx.font=(active?'bold ':'')+'7px Share Tech Mono,monospace';
+  cx.textAlign='right';cx.textBaseline='bottom';
+  cx.fillText('PC-REJ',c2X1-5,by-2);
+
+  // ── Hopper funnel ─────────────────────────────────────────────────────────
+  cx.beginPath();
+  cx.moveTo(bx-hw/2,by+2);
+  cx.lineTo(bx+hw/2,by+2);
+  cx.lineTo(bx+hw/2-slope,by+hh);
+  cx.lineTo(bx-hw/2+slope,by+hh);
+  cx.closePath();
+  cx.fillStyle=hexAlpha(col,binFull[0]?0.35:0.12);
+  cx.fill();
+  cx.strokeStyle=hexAlpha(col,binFull[0]?0.9:0.45);cx.lineWidth=1.2;
+  cx.stroke();
+
+  // ── REJ label and count ───────────────────────────────────────────────────
+  cx.fillStyle=hexAlpha(col,0.8);
+  cx.font='bold 7px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='top';
+  cx.fillText('REJ',bx,by+hh+2);
+  const cnt=binCounts[0]||0;
+  if(cnt>0){
+    cx.fillStyle=hexAlpha(col,0.9);
+    cx.font='bold 8px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='middle';
+    cx.fillText(String(cnt),bx,by+hh/2+2);
+  }
+
+  // ── Full indicator LED ────────────────────────────────────────────────────
+  if(binFull[0]){
+    cx.fillStyle='#ff2244';
+    cx.shadowColor='#ff2244';cx.shadowBlur=6;
+    cx.beginPath();cx.arc(bx+hw/2-slope+8,by+hh/2,3.5,0,Math.PI*2);cx.fill();
+    cx.shadowBlur=0;
+  }
+}
+
+function updateArms(ts){
+  for(let _ai=0;_ai<arms.length;_ai++){
+    if(_ai===4)continue; // reject has no arm
+    const arm=arms[_ai];
+    const el=ts-arm.t0;
+    if(arm.phase==='extending'){
+      arm.angle=Math.min(el/ARM_EXTEND_MS,1);
+      if(el>=ARM_EXTEND_MS){arm.phase='holding';arm.t0=ts;}
+    } else if(arm.phase==='holding'){
+      arm.angle=1;
+      if(el>=ARM_HOLD_MS){arm.phase='retracting';arm.t0=ts;}
+    } else if(arm.phase==='retracting'){
+      arm.angle=Math.max(1-el/ARM_RETRACT_MS,0);
+      if(el>=ARM_RETRACT_MS){arm.phase='idle';arm.angle=0;}
+    }
+  }
+}
+
+function drawArmsCanvas(ts){
+  for(let i=0;i<4;i++){  // reject (i=4) has no arm
+    const arm=arms[i];
+    const py=armY[i];
+
+    // T-shaped pusher:
+    // - Rod: horizontal, extends from right wall (c2X2) leftward
+    // - Push face: vertical bar (the top of the T) perpendicular to rod
+    //   wide enough to span the parcel (±16px from rod tip)
+    //
+    // Retracted: rod tip at c2X2+2 (hidden behind right wall)
+    // Extended:  rod tip at c2X1-4 (push face crosses full belt width)
+
+    const rodRetractX = c2X2+4;    // fully retracted (hidden)
+    const rodExtendX  = c2X1-6;    // fully extended (past left belt edge)
+    const faceHalfH   = 16;        // half-height of push face
+    const rodY        = py;
+
+    const tipX = rodRetractX + (rodExtendX - rodRetractX) * arm.angle;
+    const alpha = arm.phase==='idle' ? 0 : 0.3+arm.angle*0.7;
+
+    if(arm.angle < 0.02) continue;
+
+    // Glow
+    cx.strokeStyle=`rgba(200,210,220,${arm.angle*0.08})`;
+    cx.lineWidth=8;cx.lineCap='butt';
+    cx.beginPath();cx.moveTo(c2X2,rodY);cx.lineTo(tipX,rodY);cx.stroke();
+
+    // Rod body — steel grey
+    const rodGrad=cx.createLinearGradient(c2X2,rodY,tipX,rodY);
+    rodGrad.addColorStop(0,`rgba(140,155,165,${alpha*0.6})`);
+    rodGrad.addColorStop(1,`rgba(210,220,228,${alpha})`);
+    cx.strokeStyle=rodGrad;
+    cx.lineWidth=4;cx.lineCap='butt';
+    cx.beginPath();cx.moveTo(c2X2,rodY);cx.lineTo(tipX,rodY);cx.stroke();
+
+    // Push face (the horizontal bar of the T)
+    const faceAlpha=Math.min(arm.angle*2,1)*alpha;
+    cx.fillStyle=`rgba(220,228,235,${faceAlpha})`;
+    cx.strokeStyle=`rgba(180,190,200,${faceAlpha*0.8})`;
+    cx.lineWidth=1.5;
+    const fw=5, fh=faceHalfH*2;
+    rrect(tipX-fw/2, py-fh/2, fw, fh, 2);
+    cx.fill();cx.stroke();
+
+    // Rod base plate on right wall
+    cx.fillStyle=`rgba(100,110,120,${arm.phase==='idle'?0.2:0.6})`;
+    cx.strokeStyle=`rgba(180,190,200,${arm.phase==='idle'?0.2:0.5})`;
+    cx.lineWidth=1;
+    rrect(c2X2-1, py-5, 6, 10, 2);cx.fill();cx.stroke();
+  }
+}
+
+// ── Parcel rendering ──────────────────────────────────────────────────────────
+function drawParcels(ts,pxpp){
+  const now=ts;
+  const MIN_GAP=26;
+
+  // Build sorted list of active C1 parcels FIRST (needed by frontC1 and queue blocking)
+  // Sort ascending by entryC1: lowest entryC1 = added first = furthest forward on belt
+  const c1Active=parcels.filter(p=>!p.done&&p.stage==='c1')
+    .sort((a,b)=>a.entryC1-b.entryC1);
+
+  // C1 advance and scanner PC trigger
+  const frontC1=c1Active.length>0?c1Active[0]:null;
+  const scannerOccupied=parcels.some(q=>!q.done&&(q.stage==='scanner'||q.stage==='corner'));
+  for(const p of parcels){
+    if(p.done||p.stage!=='c1'||p._readerFired)continue;
+    if(p!==frontC1)continue;
+    const mm=(c1Pulse-p.entryC1)*MM_PULSE;
+    const rawX=xEnt+(mm/(BELT_MM*0.5))*c1BeltW;
+    // If parcel was waiting at scanner and scanner just cleared, fire immediately
+    if(p._waitingAtScanner&&!scannerOccupied){
+      p._readerFired=true;p._waitingAtScanner=false;p.stage='corner';p._cornerStart=now;
+      snd(MT.PC,ST.PC_C2);
+      continue;
+    }
+    // Pulse-based trigger: parcel reached scanner
+    if(rawX>=xScan-4&&!p._readerFired){
+      if(!scannerOccupied){
+        p._readerFired=true;p.stage='corner';p._cornerStart=now;
+        snd(MT.PC,ST.PC_C2);
+      } else {
+        // Scanner occupied -- hold parcel at scanner position and wait
+        p._waitingAtScanner=true;
+        p._animX=xScan-4;
+      }
+    }
+    // Time-based fallback when C1 stopped before parcel reached scanner
+    if(!c1&&rawX>xScan-80&&!p._readerFired&&!p._waitingAtScanner){
+      if(!p._entryTime)p._entryTime=now;
+      const el=now-p._entryTime;
+      p._animX=rawX+Math.min(el/2500,1)*(xScan-rawX);
+      if(el>2500){
+        if(!scannerOccupied){
+          p._readerFired=true;p.stage='corner';p._cornerStart=now;
+          snd(MT.PC,ST.PC_C2);
+        } else {
+          p._waitingAtScanner=true;
+          p._animX=xScan-4;
+        }
+      }
+    }
+  }
+  // Corner → scanner
+  for(const p of parcels){
+    if(p.done||p.stage!=='corner')continue;
+    if(now-p._cornerStart>550){p.stage='scanner';p.entryC2=c2Pulse;}
+  }
+  // Queue blocking: each parcel can't overtake the one ahead
+  for(let i=0;i<c1Active.length;i++){
+    const p=c1Active[i];
+    const mm=(c1Pulse-p.entryC1)*MM_PULSE;
+    let px=p._animX!==null?p._animX:xEnt+(mm/(BELT_MM*0.5))*c1BeltW;
+    // Block by parcel ahead (i-1 is the one further forward — lower index)
+    if(i>0){
+      const ahead=c1Active[i-1];
+      const aheadX=ahead._queueX!==undefined?ahead._queueX:(ahead.x||xScan);
+      px=Math.min(px,aheadX-MIN_GAP);
+    }
+    // Block by scanner if occupied
+    if(parcels.some(q=>!q.done&&(q.stage==='scanner'||q.stage==='corner'))){
+      px=Math.min(px,xScan-MIN_GAP);
+    } else {
+      px=Math.min(px,xScan);
+    }
+    p._queueX=px;
+  }
+
+  // C2 queue blocking — parcels can't overtake each other
+  const c2Active=parcels.filter(p=>!p.done&&(p.stage==='c2'||p.stage==='scanner'))
+    .sort((a,b)=>a.entryC2-b.entryC2); // lowest entryC2 = entered C2 first = furthest down
+  for(let i=0;i<c2Active.length;i++){
+    const p=c2Active[i];
+    let py=Math.min(c2ParcelY(p),yC2Bot-10);
+    if(i>0){const ahead=c2Active[i-1];py=Math.min(py,(ahead._c2Y||py)-MIN_GAP);}
+    p._c2Y=py;
+    // Fallback: any parcel that reaches end of belt without being diverted
+    // (missed divert, or no divert command received) falls into reject bin.
+    // destBin<0 means no route ever arrived; destBin>=1 means it missed its arm.
+    if(!p._armPending&&(p.destBin>=1||p.destBin<0)&&py>=yC2Bot-12){
+      // Parcel passed its divert point — treat as missed, goes to reject
+      p.destBin=0;p._armPending=true;
+      log('Parcel #'+p.id+' missed divert → REJ','w');
+    }
+    // Trigger drop when parcel reaches its arm position
+    if(p._armPending&&p.destBin>=0){
+      if(p.destBin===0){
+        // Reject: trigger drop when parcel reaches end of belt.
+        // C2 queue loop clamps py to yC2Bot-10, so threshold must be <= that.
+        if(py>=yC2Bot-12){
+          p._armPending=false;
+          p.stage='dropping';
+          p._dropBin=0;
+          p._dropStart=performance.now();
+          p._dropStartY=py;
+          // Fire end-of-belt photocell — counts the parcel entering reject bin
+          snd(MT.PC,ST.PC_REJ);
+        }
+      } else {
+        const bidx=p.destBin-1;
+        if(py>=armY[bidx]-4){
+          p._armPending=false;
+          arms[bidx].phase='extending';arms[bidx].t0=performance.now();
+          p.stage='dropping';
+          p._dropBin=p.destBin;
+          p._dropStart=performance.now();
+          p._dropStartY=Math.min(py,armY[bidx]);
+          // Fire bin-entry photocell — this is the authoritative count moment
+          const pcST=[ST.PC_BIN1,ST.PC_BIN2,ST.PC_BIN3,ST.PC_BIN4][bidx];
+          if(pcST)snd(MT.PC,pcST);
+        }
+      }
+    }
+  }
+
+  for(const p of parcels){
+    if(p.done)continue;
+    let px,py,col,alpha=1;
+    col=p.destBin>=0?BIN_COLS[p.destBin]:'#4a5568';
+
+    if(p.stage==='c1'){
+      px=p._queueX!==undefined?p._queueX:(()=>{
+        const mm=(c1Pulse-p.entryC1)*MM_PULSE;
+        return Math.min(xEnt+(mm/(BELT_MM*0.5))*c1BeltW,xScan);
+      })();
+      py=c1Y;
+    } else if(p.stage==='corner'){
+      const t=Math.min((now-p._cornerStart)/500,1);
+      px=(1-t)*(1-t)*xScan+2*(1-t)*t*xC1End+t*t*c2X;
+      py=(1-t)*(1-t)*c1Y+2*(1-t)*t*c1Y+t*t*yC2Top;
+    } else if(p.stage==='scanner'){
+      // Parcel is on C2 being scanned — travels down belt while scan runs
+      px=c2X;py=Math.min(c2ParcelY(p),yC2Bot-10);
+    } else if(p.stage==='c2'){
+      px=c2X;
+      py=p._c2Y!==undefined?p._c2Y:Math.min(c2ParcelY(p),yC2Bot-10);
+    } else if(p.stage==='dropping'){
+      const el=now-p._dropStart;
+      const prog=Math.min(el/400,1);
+      const bidx=p._dropBin===0?4:p._dropBin-1;
+      const startY=p._dropStartY!==undefined?p._dropStartY:armY[bidx];
+      if(p._dropBin===0){
+        // Reject: parcel continues down and falls into hopper below roller
+        px=c2X;
+        py=startY+prog*(yC2Bot+20-startY);
+        alpha=1-Math.max(0,(prog-0.6)/0.4);
+      } else {
+        // Bins 1-4: pushed left by arm into horizontal chute
+        px=c2X-prog*(c2X-W*0.03);
+        py=startY+prog*(armY[bidx]-startY);
+        alpha=1-Math.max(0,(prog-0.65)/0.35);
+      }
+      if(el>500){p.done=true;continue;}
+    } else continue;
+
+    p.x=px;p.y=py;
+
+    // Draw parcel
+    cx.save();cx.globalAlpha=alpha;
+    cx.shadowColor=col;cx.shadowBlur=p.stage==='scanner'?16:4;
+    cx.fillStyle=col+'bb';cx.strokeStyle=col;cx.lineWidth=1.5;
+    rrect(px-11,py-8,22,16,3);cx.fill();cx.stroke();
+    cx.shadowBlur=0;
+    cx.fillStyle='rgba(0,0,0,.75)';
+    cx.textAlign='center';cx.textBaseline='middle';
+    // Parcel label: bin number (or R for reject, # for unscanned)
+    cx.font='bold 8px Share Tech Mono,monospace';
+    cx.fillStyle='rgba(0,0,0,0.85)';
+    const lbl=p.destBin>=0?(p.destBin===0?'R':String(p.destBin)):'#'+p.id;
+    cx.fillText(lbl,px,py);
+    // Pulsing scanner frame while at scanner
+    if(p.stage==='scanner'){
+      const pulse=Math.sin(now*0.008)*0.5+0.5;
+      cx.strokeStyle=`rgba(0,212,255,${pulse*0.6})`;cx.lineWidth=1;
+      cx.beginPath();cx.rect(px-15,py-11,30,22);cx.stroke();
+    }
+    cx.restore();
+  }
+
+  for(let i=parcels.length-1;i>=0;i--)
+    if(parcels[i].done)parcels.splice(i,1);
+}
+
+// ── Drawing utilities ─────────────────────────────────────────────────────────
+function drawRollerV(x,midY,h){
+  cx.fillStyle='#18223a';cx.strokeStyle='#252d4a';cx.lineWidth=1.5;
+  cx.beginPath();cx.rect(x-5,midY-h/2,10,h);cx.fill();cx.stroke();
+}
+function drawRollerH(x,y,w){
+  cx.fillStyle='#18223a';cx.strokeStyle='#252d4a';cx.lineWidth=1.5;
+  cx.beginPath();cx.rect(x-w/2,y-4,w,8);cx.fill();cx.stroke();
+}
+function drawSensorV(x,y1,y2,label,active){
+  const col=active?'rgba(0,212,255,0.9)':'rgba(0,212,255,0.28)';
+  cx.strokeStyle=col;cx.lineWidth=active?1.8:1;
+  cx.beginPath();cx.moveTo(x,y1-11);cx.lineTo(x,y2+11);cx.stroke();
+  cx.fillStyle=col;
+  cx.beginPath();cx.arc(x,y1-5,2.5,0,Math.PI*2);cx.fill();
+  cx.beginPath();cx.arc(x,y2+5,2.5,0,Math.PI*2);cx.fill();
+  if(active){
+    cx.strokeStyle='rgba(0,212,255,0.18)';cx.lineWidth=1;cx.setLineDash([2,4]);
+    cx.beginPath();cx.moveTo(x-18,y1-5);cx.lineTo(x+18,y1-5);cx.stroke();
+    cx.setLineDash([]);
+  }
+  cx.fillStyle=active?'rgba(0,212,255,0.9)':'rgba(0,212,255,0.4)';
+  cx.font='7px Share Tech Mono,monospace';cx.textAlign='center';cx.textBaseline='bottom';
+  cx.fillText(label,x,y1-13);
+}
+function drawSensorH(y,x1,x2,label){
+  cx.strokeStyle='rgba(0,212,255,0.18)';cx.lineWidth=0.8;cx.setLineDash([2,5]);
+  cx.beginPath();cx.moveTo(x1,y);cx.lineTo(x2,y);cx.stroke();cx.setLineDash([]);
+  cx.fillStyle='rgba(0,212,255,0.35)';
+  cx.beginPath();cx.arc(x1-3,y,2,0,Math.PI*2);cx.fill();
+  cx.beginPath();cx.arc(x2+3,y,2,0,Math.PI*2);cx.fill();
+}
+function rrect(x,y,w,h,r){
+  cx.beginPath();cx.moveTo(x+r,y);cx.lineTo(x+w-r,y);
+  cx.arcTo(x+w,y,x+w,y+r,r);cx.lineTo(x+w,y+h-r);
+  cx.arcTo(x+w,y+h,x+w-r,y+h,r);cx.lineTo(x+r,y+h);
+  cx.arcTo(x,y+h,x,y+h-r,r);cx.lineTo(x,y+r);
+  cx.arcTo(x,y,x+r,y,r);cx.closePath();
+}
+function hexAlpha(hex,a){
+  if(!hex.startsWith('#'))return `rgba(128,128,128,${a})`;
+  const r=parseInt(hex.slice(1,3),16),g=parseInt(hex.slice(3,5),16),b=parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a})`;
+}
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+window.addEventListener('resize',()=>resize());
+resize();connect();
+requestAnimationFrame(draw);
+</script>
+</body>
+</html>

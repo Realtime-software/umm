@@ -1,0 +1,73 @@
+# UMM C Router and Library
+# © Realtime Software Pty Ltd.  MIT licence.
+
+CC      = gcc
+CFLAGS  = -std=c11 -Wall -Wextra -Wpedantic -O2 -I include -D_POSIX_C_SOURCE=200112L -D_DEFAULT_SOURCE
+LDFLAGS =
+
+# Optional: enable Bluetooth RFCOMM support (Linux BlueZ)
+# Uncomment and ensure bluez development headers are installed:
+# CFLAGS  += -DUMM_HAVE_BLUETOOTH
+# LDFLAGS += -lbluetooth
+
+SRC_DIR  = src
+INC_DIR  = include
+OBJS_DIR = build
+
+SRCS     = $(SRC_DIR)/umm_tlv.c    \
+           $(SRC_DIR)/umm_msg.c    \
+           $(SRC_DIR)/umm_agent.c  \
+           $(SRC_DIR)/umm_router.c
+
+OBJS     = $(patsubst $(SRC_DIR)/%.c, $(OBJS_DIR)/%.o, $(SRCS))
+
+LIB      = $(OBJS_DIR)/libumm.a
+
+.PHONY: all clean router examples
+
+all: $(OBJS_DIR) $(LIB) router examples
+
+$(OBJS_DIR):
+	mkdir -p $(OBJS_DIR)
+
+# ── static library ───────────────────────────────────────────────────────────
+
+$(LIB): $(OBJS)
+	ar rcs $@ $^
+
+$(OBJS_DIR)/%.o: $(SRC_DIR)/%.c $(INC_DIR)/umm_types.h $(INC_DIR)/umm_tlv.h \
+                                  $(INC_DIR)/umm_agent.h $(INC_DIR)/umm_router.h
+	$(CC) $(CFLAGS) -c $< -o $@
+
+# ── router binary ─────────────────────────────────────────────────────────────
+
+router: $(OBJS_DIR)/umm_router_bin
+
+$(OBJS_DIR)/umm_router_bin: $(SRC_DIR)/router_main.c $(LIB)
+	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
+
+# ── examples ──────────────────────────────────────────────────────────────────
+
+examples: $(OBJS_DIR)/example_sensor
+
+$(OBJS_DIR)/example_sensor: examples/example_sensor.c $(LIB)
+	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS) -lm
+
+# ── clean ─────────────────────────────────────────────────────────────────────
+
+clean:
+	rm -rf $(OBJS_DIR)
+
+# ── install (optional) ────────────────────────────────────────────────────────
+# make install PREFIX=/usr/local
+
+PREFIX  ?= /usr/local
+
+install: $(LIB) router
+	install -d $(PREFIX)/lib $(PREFIX)/include $(PREFIX)/bin
+	install -m 644 $(LIB) $(PREFIX)/lib/
+	install -m 644 $(INC_DIR)/umm_types.h  $(PREFIX)/include/
+	install -m 644 $(INC_DIR)/umm_tlv.h    $(PREFIX)/include/
+	install -m 644 $(INC_DIR)/umm_agent.h  $(PREFIX)/include/
+	install -m 644 $(INC_DIR)/umm_router.h $(PREFIX)/include/
+	install -m 755 $(OBJS_DIR)/umm_router_bin $(PREFIX)/bin/umm_router
