@@ -77,7 +77,7 @@ bool tlv_encode_string(uint8_t *buf, size_t buf_size, size_t *offset,
                        const char *str, uint32_t match, uint32_t meta);
 
 /**
- * Encode a boolean TLV (TLV_BOOL, 1 byte: 0x00 or 0x01).
+ * Encode a boolean TLV (TLV_BOOL, 4 bytes big-endian: 0 or 1).
  */
 bool tlv_encode_bool(uint8_t *buf, size_t buf_size, size_t *offset,
                      bool value);
@@ -152,8 +152,12 @@ bool tlv_get_float(const UMMTLV *tlv, double *out);
  */
 bool tlv_get_string(const UMMTLV *tlv, char *out, size_t out_size);
 
-/** Extract bool from a TLV_BOOL value (1 byte). */
+/** Extract bool from a TLV_BOOL value: true if any byte is non-zero
+ *  (accepts the 4-byte form and the 1-byte form older agents sent). */
 bool tlv_get_bool(const UMMTLV *tlv, bool *out);
+
+/** True if any of the len value bytes is non-zero (the Bool rule). */
+bool tlv_bool_value(const uint8_t *value, uint32_t len);
 
 #ifdef __cplusplus
 }

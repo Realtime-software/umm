@@ -386,8 +386,8 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
     }
     case TLV_BOOL: {
         if (!msg_tlv->length || !sub_tlv->length) return false;
-        bool mv = msg_tlv->value[0] != 0;
-        bool sv = sub_tlv->value[0] != 0;
+        bool mv = tlv_bool_value(msg_tlv->value, msg_tlv->length);
+        bool sv = tlv_bool_value(sub_tlv->value, sub_tlv->length);
         return (op == MATCH_EQ) ? (mv == sv) : (mv != sv);
     }
     case TLV_STRING:

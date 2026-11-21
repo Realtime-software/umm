@@ -662,8 +662,8 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
             try:
                 tlvs = decode_all(msg.tdata.value)
                 for tlv in tlvs:
-                    if tlv.type_id == TLV_BOOL and len(tlv.value) >= 4:
-                        enabled = bool(struct.unpack('!I', tlv.value[:4])[0])
+                    if tlv.type_id == TLV_BOOL and tlv.value:
+                        enabled = any(tlv.value)    # 4 bytes, or 1 from older C agents
                         break
                     # Also accept Int as convenience
                     if tlv.type_id == TLV_INT and len(tlv.value) >= 4:

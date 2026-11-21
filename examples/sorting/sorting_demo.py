@@ -51,6 +51,7 @@ Run manually::
 from __future__ import annotations
 
 import random
+import struct
 import sys
 import threading
 import time
@@ -504,13 +505,13 @@ class ConveyorSim(CapabilityMixin, DebugMixin, VersionMixin):
 
     def _send_state(self, subtype: int, running: bool, reason: str) -> None:
         buf = TLVBuffer()
-        buf.add(TLV(type_id=7, value=bytes([1 if running else 0])))
+        buf.add(TLV(type_id=7, value=struct.pack('!I', 1 if running else 0)))
         buf.add(TLV(type_id=8, value=reason.encode() + b'\x00'))
         self._send(mtype=MT_CONVEYOR, subtype=subtype, tlvs=list(buf))
 
     def _send_ack(self, subtype: int, ok: bool, reason: str) -> None:
         buf = TLVBuffer()
-        buf.add(TLV(type_id=7, value=bytes([1 if ok else 0])))
+        buf.add(TLV(type_id=7, value=struct.pack('!I', 1 if ok else 0)))
         if reason:
             buf.add(TLV(type_id=8, value=reason.encode() + b'\x00'))
         self._send(mtype=MT_CONVEYOR, subtype=subtype, tlvs=list(buf))

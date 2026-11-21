@@ -255,7 +255,8 @@ class BoolType(BaseUMMType):
         return struct.pack('!I', 1 if value else 0)
 
     def unpack(self, data: bytes) -> bool:
-        return struct.unpack('!I', data)[0] != 0
+        # Sent as 4 bytes; older C agents sent 1. Any non-zero byte is true.
+        return any(data)
 
     def to_text(self, value: bool) -> str:
         return "true" if value else "false"

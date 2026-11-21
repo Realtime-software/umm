@@ -115,8 +115,9 @@ bool tlv_encode_string(uint8_t *buf, size_t buf_size, size_t *offset,
 
 bool tlv_encode_bool(uint8_t *buf, size_t buf_size, size_t *offset, bool value)
 {
-    uint8_t b = value ? 1 : 0;
-    return tlv_encode(buf, buf_size, offset, TLV_BOOL, 0, 0, &b, 1);
+    /* 32-bit big-endian 0 or 1, as the Python library sends it. */
+    uint8_t b[4] = { 0, 0, 0, value ? 1 : 0 };
+    return tlv_encode(buf, buf_size, offset, TLV_BOOL, 0, 0, b, 4);
 }
 
 bool tlv_encode_attid(uint8_t *buf, size_t buf_size, size_t *offset,
@@ -279,8 +280,15 @@ bool tlv_get_string(const UMMTLV *tlv, char *out, size_t out_size) {
     return true;
 }
 
+bool tlv_bool_value(const uint8_t *value, uint32_t len) {
+    /* A Bool is 4 bytes (older C agents sent 1): any non-zero byte is true. */
+    for (uint32_t i = 0; i < len; i++)
+        if (value[i]) return true;
+    return false;
+}
+
 bool tlv_get_bool(const UMMTLV *tlv, bool *out) {
     if (!tlv || tlv->length < 1) return false;
-    *out = tlv->value[0] != 0;
+    *out = tlv_bool_value(tlv->value, tlv->length);
     return true;
 }

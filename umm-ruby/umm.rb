@@ -71,7 +71,7 @@ module UMM
       when SHORT  then value.unpack1('s>')
       when USHORT then value.unpack1('n')
       when FLOAT  then value.unpack1('G')
-      when BOOL   then value.each_byte.any? { |b| b != 0 }   # 4 bytes from Python, 1 from C
+      when BOOL   then value.each_byte.any? { |b| b != 0 }   # 4 bytes; older C agents sent 1
       when CHAR, JSON_T then value.sub(/\0+\z/, '').force_encoding('UTF-8')
       else value
       end
