@@ -6,7 +6,7 @@ umm-send — inject messages into a UMM system from the command line.
 Usage
 -----
 Single message:
-    python3 -m umm.tools.send --router localhost --port 5100 \\
+    python3 -m umm.tools.send --router localhost --port 5300 \\
         100,1 Float 85.3  Char "sensor_1"
 
 With match operator (for testing subscriptions):
@@ -29,8 +29,8 @@ Replay a parser recording:
     python3 -m umm.tools.send --replay session.json --timestamps original
 
 Interactive REPL mode:
-    python3 -m umm.tools.send --router localhost --port 5100 --interactive
-    python3 -m umm.tools.send --router localhost --port 5100 --trusted --interactive
+    python3 -m umm.tools.send --router localhost --port 5300 --interactive
+    python3 -m umm.tools.send --router localhost --port 5300 --trusted --interactive
 
 Script file format
 ------------------
@@ -737,19 +737,19 @@ def _main() -> None:
         epilog="""
 Examples:
   # Send a temperature reading (with meta qualifier)
-  python3 -m umm.tools.send --port 5100 100,1 Float[temperature] 85.3
+  python3 -m umm.tools.send --port 5300 100,1 Float[temperature] 85.3
 
   # Send with a filename string (meta qualifier)
-  python3 -m umm.tools.send --port 5100 100,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
+  python3 -m umm.tools.send --port 5300 100,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
 
   # Send a timer request (every 5 seconds, forever)
-  python3 -m umm.tools.send --port 5100 --timer 5.0 --timer-mtype 100 --timer-subtype 1 Float 1.0
+  python3 -m umm.tools.send --port 5300 --timer 5.0 --timer-mtype 100 --timer-subtype 1 Float 1.0
 
   # Interactive mode
-  python3 -m umm.tools.send --port 5100 --interactive
+  python3 -m umm.tools.send --port 5300 --interactive
 
   # Run a script
-  python3 -m umm.tools.send --port 5100 --file scenario.umm
+  python3 -m umm.tools.send --port 5300 --file scenario.umm
 """)
 
     p.add_argument('--mtype',   type=int, default=None,

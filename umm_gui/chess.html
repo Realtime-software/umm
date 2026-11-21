@@ -273,6 +273,8 @@
 
 <div id="promo"><div class="box"></div></div>
 
+<script>/* Talk to the server this page came from: gui_port need not be 8765. */
+if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementById(id);if(e)e.value=location.port}const h=document.getElementById('wh');if(h)h.value=location.hostname;const u=document.getElementById('wsUrl');if(u)u.value=location.host}</script>
 <script>
 'use strict';
 

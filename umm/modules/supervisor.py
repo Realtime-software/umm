@@ -66,13 +66,13 @@ Messages accepted by the supervisor
 Run standalone::
 
     python3 -m umm.modules.supervisor \\
-        --router localhost --port 5100 \\
+        --router localhost --port 5300 \\
         --config supervisor.conf
 
 Or programmatically::
 
     from umm.modules.supervisor import SupervisorModule
-    sup = SupervisorModule(host='localhost', port=5100,
+    sup = SupervisorModule(host='localhost', port=5300,
                            config='supervisor.conf')
     sup.run()
 """
@@ -365,7 +365,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
     Parameters
     ----------
-    host, port   : router connection (default localhost:5100)
+    host, port   : router connection (default localhost:5300)
     config       : path to supervisor.conf
     max_restarts : give-up threshold per agent (default 5)
     name         : process name shown on the bus

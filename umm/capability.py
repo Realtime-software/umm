@@ -82,8 +82,8 @@ Querying a live agent:
 
 CLI:
 
-    python3 -m umm.capability --mtype 2 --router localhost --port 5100
-    python3 -m umm.capability --discover --router localhost --port 5100
+    python3 -m umm.capability --mtype 2 --router localhost --port 5300
+    python3 -m umm.capability --discover --router localhost --port 5300
 """
 
 from __future__ import annotations
@@ -660,14 +660,14 @@ TIMER_CAPABILITY = make_capability(
                         description="Fire interval or absolute start time. "
                                     "Values < 1,000,000,000 = relative seconds from now."),
                 TLVSpec(type_id=2,  name="Int",   required=True,
-                        description="Repeat count. -1 = forever, 1 = once, N = N times."),
+                        description="Repeat count. 0 = forever, 1 = once, N = N times."),
                 TLVSpec(type_id=9,  name="UTime", required=False, unit="seconds",
                         description="Optional repeat interval if different from start delay."),
                 TLVSpec(type_id=11, name="Msg",   required=True,
                         description="Message to fire: mtype(4 bytes NBO) + subtype(4 bytes NBO) + TLV payload.",
                         notes="The entire inner message is re-sent unchanged each time."),
             ],
-            notes="Timer agent must be running: python3 -m umm.modules.timer --port 5100",
+            notes="Timer agent must be running: python3 -m umm.modules.timer --port 5300",
         ),
         SubtypeSpec(
             subtype          = 102,

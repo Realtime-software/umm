@@ -34,7 +34,7 @@ Config file format (INI-style)::
 
     [settings]
     router  = localhost
-    port    = 5100
+    port    = 5300
 
     [agent.router]
     module   = umm.router      # python module to run with -m
@@ -523,7 +523,7 @@ class Config:
     """Parsed configuration."""
     router:        str           = 'localhost'   # address clients use to connect
     bind:          str           = ''            # address router binds to (from config only)
-    port:          int           = 5100
+    port:          int           = 5300
     router_id:     str           = '1.1'      # site.node format
     log_dir:       Path          = Path('logs')
     gui_port:      int           = 8765

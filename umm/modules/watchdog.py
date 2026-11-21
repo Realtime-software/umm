@@ -18,7 +18,7 @@ The watchdog ignores expected detaches (clean shutdown via DETACH message)
 Usage::
 
     python3 -m umm.modules.watchdog \\
-        --router localhost --port 5100 \\
+        --router localhost --port 5300 \\
         --watch 1002 "python3 examples/sorting/sorting_demo.py" \\
         --watch 1004 \\
         --alert-mtype 400 --alert-subtype 1
@@ -27,7 +27,7 @@ Or programmatically::
 
     from umm.modules.watchdog import WatchdogModule
 
-    watcher = WatchdogModule(host='localhost', port=5100)
+    watcher = WatchdogModule(host='localhost', port=5300)
     watcher.watch(mtype=1002,
                   name="ConveyorAgent",
                   restart_cmd="./umm.sh conveyor",

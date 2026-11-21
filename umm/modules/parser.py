@@ -22,7 +22,7 @@ Features:
 
 Run standalone::
 
-    python -m umm.modules.parser --router localhost --port 5100
+    python -m umm.modules.parser --router localhost --port 5300
 
     # Filter: only show mtype=100
     python -m umm.modules.parser --router localhost --mtype 100
@@ -820,6 +820,7 @@ class ParserModule:
         print("-" * 70)
         for w in self._config_warnings:
             print(f"  [parser.conf] {w}")
+        sys.stdout.flush()
 
         try:
             self._client.run()

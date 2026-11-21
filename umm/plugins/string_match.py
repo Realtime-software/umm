@@ -23,7 +23,7 @@ Operators
 
 Usage
 -----
-    python3 -m umm.plugins.string_match --router localhost --port 5100
+    python3 -m umm.plugins.string_match --router localhost --port 5300
 """
 
 from __future__ import annotations

@@ -77,10 +77,10 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 .tg{font-size:11px;padding:2px 7px;border-radius:4px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text2);cursor:pointer}
 .tg.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
 #log{flex:1;overflow-y:auto;font-family:var(--mono);font-size:11.5px}
-.le{display:grid;grid-template-columns:70px 170px 36px 1fr;gap:0 8px;padding:3px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;align-items:baseline}
+.le{display:grid;grid-template-columns:70px 220px 36px 1fr;gap:0 8px;padding:3px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;align-items:baseline}
 .le:hover{background:var(--surface2)}.le.sel{background:var(--info-bg)}
 .lts{color:var(--text3);font-size:10.5px}
-.lty{font-weight:500}
+.lty{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
 .lty.t100,.lty.t101{color:var(--accent)}
 .lty.t102{color:var(--danger)}
 .lty.t1{color:var(--text3)}
@@ -254,7 +254,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       </div>
       <div style="margin-top:12px;padding:10px;background:var(--surface2);border-radius:8px;border:0.5px solid var(--border)">
         <div style="font-size:11px;color:var(--text3);line-height:1.6">Timer agent must be running:<br>
-          <code style="font-family:var(--mono);font-size:10px;color:var(--text2)">python3 -m umm.modules.timer --port 5100</code><br>
+          <code style="font-family:var(--mono);font-size:10px;color:var(--text2)">python3 -m umm.modules.timer --port 5300</code><br>
           Outstanding timers are tracked automatically. A ch2 (Confirm) subscription is added when the first timer request is sent.
         </div>
       </div>
@@ -335,6 +335,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 
 </div>
 
+<script>/* Talk to the server this page came from: gui_port need not be 8765. */
+if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementById(id);if(e)e.value=location.port}const h=document.getElementById('wh');if(h)h.value=location.hostname;const u=document.getElementById('wsUrl');if(u)u.value=location.host}</script>
 <script>
 const MN={[-4]:'Heartbeat',[-3]:'Meta',[-2]:'Debug',[-1]:'Confirm',0:'NULL',1:'UMM',2:'Timer',3:'Command',4:'Metadata',5:'FSM',6:'FileSend',7:'FileRecv',8:'Database',9:'MicroBill',10:'TypeDir',11:'Bridge',12:'Supervisor',13:'GUI',100:'Sensor',101:'Actuator',102:'Alarm',103:'Process',104:'Console'};
 // Channel names (channel field in header, replacing negative mtype convention)

@@ -576,7 +576,7 @@ class UMMRouter:
     Parameters
     ----------
     port : int
-        TCP port to listen on.  Default 5100.
+        TCP port to listen on.  Default 5300.
     host : str
         Bind address.  Default '' (all interfaces).
     router_id : int

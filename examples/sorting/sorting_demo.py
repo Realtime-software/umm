@@ -39,13 +39,13 @@ Run manually::
     python3 -m examples.sorting.sorting_demo --router localhost --port 5300
 
     # Terminal 3: simulation agents
-    python3 examples/sorting/sorting_demo.py --router localhost --port 5100
+    python3 examples/sorting/sorting_demo.py --router localhost --port 5300
 
     # Terminal 4: parser (watch all messages)
-    python3 -m umm.modules.parser --router localhost --port 5100
+    python3 -m umm.modules.parser --router localhost --port 5300
 
     # Terminal 5: send messages to drive the simulation
-    python3 -m umm.tools.send --port 5100 --interactive
+    python3 -m umm.tools.send --port 5300 --interactive
 """
 
 from __future__ import annotations

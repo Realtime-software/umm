@@ -13,8 +13,8 @@ defaults.
 
 Environment variables
 ---------------------
-UMM_ROUTER      Router host:port  e.g. ``localhost:5100``
-                (host only → port defaults to 5100)
+UMM_ROUTER      Router host:port  e.g. ``localhost:5300``
+                (host only → port defaults to 5300)
 UMM_ROUTER_ID   Router ID as site.node  e.g. ``1.3``
                 (overrides umm.conf ``router_id``)
 
@@ -46,7 +46,7 @@ HERE = Path(__file__).parent.resolve()
 # ── defaults ──────────────────────────────────────────────────────────────────
 
 DEFAULT_HOST      = 'localhost'
-DEFAULT_PORT      = 5100
+DEFAULT_PORT      = 5300
 DEFAULT_ROUTER_ID = '1.1'
 DEFAULT_PYTHON    = 'python3'
 DEFAULT_SUP_CONF  = str(HERE / 'supervisor.conf')

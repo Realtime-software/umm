@@ -619,7 +619,7 @@ class ResequenceMixin:
         class MyAgent(ResequenceMixin, UMMAgent):
             ...
 
-        agent = MyAgent(host='localhost', port=5100, agent_mtype=1002)
+        agent = MyAgent(host='localhost', port=5300, agent_mtype=1002)
         agent.connect()
         agent.enable_resequencing(window=0.1)
 

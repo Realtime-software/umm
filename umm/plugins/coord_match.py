@@ -35,7 +35,7 @@ Adding new operators
 
 Usage
 -----
-    python3 -m umm.plugins.coord_match --router localhost --port 5100
+    python3 -m umm.plugins.coord_match --router localhost --port 5300
     # plugin port defaults to agent_port + 1 (5101)
 
     python3 -m umm.plugins.coord_match --router localhost --plugin-port 5101

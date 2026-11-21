@@ -187,6 +187,8 @@
 
 </div>
 
+<script>/* Talk to the server this page came from: gui_port need not be 8765. */
+if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementById(id);if(e)e.value=location.port}const h=document.getElementById('wh');if(h)h.value=location.hostname;const u=document.getElementById('wsUrl');if(u)u.value=location.host}</script>
 <script>
 /* ── 1. constants — mirror your .conf ─────────────────────────────────
    Every UMM GUI opens with a constants block that mirrors the message

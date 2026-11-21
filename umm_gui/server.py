@@ -7,7 +7,7 @@ The browser connects via WebSocket and sends/receives JSON.
 This server translates JSON commands to UMM calls via UMMAgent.
 
 Run::
-    python3 umm_gui/server.py --router localhost --port 5100 --gui-port 8765
+    python3 umm_gui/server.py --router localhost --port 5300 --gui-port 8765
     Open http://localhost:8765
 """
 from __future__ import annotations
