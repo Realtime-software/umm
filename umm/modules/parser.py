@@ -865,7 +865,7 @@ class ParserModule:
                                       show_channel=self.show_channel,
                                       show_json=self.show_json,
                                       show_reg=self.show_reg)
-        print(text)
+        print(text, flush=True)     # one line per message, even into a pipe
 
         if self._record:
             self._record.write(msg)
