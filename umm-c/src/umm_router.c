@@ -343,11 +343,25 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
     case TLV_UINT:
     case TLV_SHORT:
     case TLV_USHORT: {
-        if (msg_tlv->length < 4 || sub_tlv->length < 4) return false;
-        int32_t mv, sv;
-        int32_t t;
-        memcpy(&t, msg_tlv->value, 4); mv = (int32_t)ntohl((uint32_t)t);
-        memcpy(&t, sub_tlv->value, 4); sv = (int32_t)ntohl((uint32_t)t);
+        /* Each type by its own width and sign, as in the Python types:
+         * Int/UInt are 4 bytes, Short/UShort 2; UInt and UShort are
+         * unsigned.  Widened to 64 bits so one comparison serves all. */
+        uint32_t width = (tid == TLV_SHORT || tid == TLV_USHORT) ? 2 : 4;
+        if (msg_tlv->length < width || sub_tlv->length < width) return false;
+        int64_t mv, sv;
+        if (width == 4) {
+            uint32_t a, b;
+            memcpy(&a, msg_tlv->value, 4); a = ntohl(a);
+            memcpy(&b, sub_tlv->value, 4); b = ntohl(b);
+            if (tid == TLV_UINT) { mv = a;          sv = b; }
+            else                 { mv = (int32_t)a; sv = (int32_t)b; }
+        } else {
+            uint16_t a, b;
+            memcpy(&a, msg_tlv->value, 2); a = ntohs(a);
+            memcpy(&b, sub_tlv->value, 2); b = ntohs(b);
+            if (tid == TLV_USHORT) { mv = a;          sv = b; }
+            else                   { mv = (int16_t)a; sv = (int16_t)b; }
+        }
         switch (op) {
         case MATCH_EQ: return mv == sv;
         case MATCH_NE: return mv != sv;
