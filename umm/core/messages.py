@@ -440,6 +440,8 @@ class UMMSubType(IntEnum):
     ATTACH_FACTS        = 116  # link plug-in → R, on the link control socket only:
                                #      AttId(device) Char("key=value")…
     AGENT_FACTS         = 117  # R→*  AttId(device) Char("key=value")… — facts were set
+    MESSAGE_DENIED      = 118  # R→*  AttId(sender) Int(mtype) Int(subtype) Char(tier needed)
+                               #      — a message refused by [permissions]
 
 
 class AttachFlag(IntFlag):

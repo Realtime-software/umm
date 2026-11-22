@@ -66,6 +66,7 @@ static void print_usage(const char *prog) {
         "  --link-dir DIR    Open the link sockets (link.sock, link-control.sock)\n"
         "                    in DIR for link plug-ins such as umm_link\n"
         "  --checks MODE     Basic message checks: enforce (default) or warn\n"
+        "  --permissions F   Who may send what: runumm's compiled [permissions]\n"
         "  --max-queue N     Messages that may wait for one client (default 10000)\n"
         "  --write-timeout S Disconnect a client that reads nothing for S seconds\n"
         "                    (default 30; 0 = never)\n"
@@ -85,6 +86,7 @@ int main(int argc, char *argv[]) {
     const char *name      = "UMMRouter";
     const char *unix_path = NULL;
     const char *link_dir  = NULL;
+    const char *perm_file = NULL;
     bool        checks_warn = false;
     int         max_queue   = 10000;
     double      write_timeout = 30.0;
@@ -108,6 +110,8 @@ int main(int argc, char *argv[]) {
             unix_path = argv[++i];
         } else if (strcmp(argv[i], "--link-dir") == 0 && i + 1 < argc) {
             link_dir = argv[++i];
+        } else if (strcmp(argv[i], "--permissions") == 0 && i + 1 < argc) {
+            perm_file = argv[++i];
         } else if (strcmp(argv[i], "--checks") == 0 && i + 1 < argc) {
             const char *mode = argv[++i];
             if (strcmp(mode, "warn") == 0)         checks_warn = true;
@@ -153,6 +157,11 @@ int main(int argc, char *argv[]) {
 
     umm_router_set_checks_warn(g_router, checks_warn);
     umm_router_set_limits(g_router, max_queue, write_timeout);
+    if (perm_file && !umm_router_load_permissions(g_router, perm_file)) {
+        /* refuse to start open when rules were asked for */
+        umm_router_destroy(g_router);
+        return 1;
+    }
 
     /* TCP listener (always) */
     UMMListener *tcp_l = umm_listener_tcp(host, port);

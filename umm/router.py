@@ -90,6 +90,7 @@ ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.SYS_DENIED,
     UMMSubType.LIST_AGENTS_RESPONSE, UMMSubType.LIST_TYPES_RESPONSE,
     UMMSubType.LIST_SUBS_RESPONSE, UMMSubType.AGENT_FACTS,
+    UMMSubType.MESSAGE_DENIED,
 ))
 
 # Read-only questions the router also answers on the SERVICE channel (8),
@@ -643,7 +644,8 @@ class UMMRouter:
                  max_msg_size:  int   = MAX_MSG_SIZE,
                  max_offline_queue: int = DEFAULT_MAX_OFFLINE_QUEUE,
                  checks:        str   = 'enforce',
-                 link_dir:      Optional[str] = None) -> None:
+                 link_dir:      Optional[str] = None,
+                 permissions=None) -> None:
         self.port      = port
         self.host      = host
         self.router_id = router_id
@@ -659,6 +661,8 @@ class UMMRouter:
         self.plugin_port = plugin_port if plugin_port != 0 else port + 1
         # Link directory: where the link sockets live (None = no link sockets)
         self.link_dir = link_dir
+        # Who may send what (umm.core.permissions.Permissions); None = anyone
+        self.permissions = permissions if (permissions is not None and permissions.active) else None
         self._link_servers: List[asyncio.AbstractServer] = []
 
         self._registry = _global_registry
@@ -853,6 +857,12 @@ class UMMRouter:
                     self._report_violation(info, attach_id, msg, problem)
                     if self.checks == 'enforce':
                         continue
+
+            # ── permissions — the sender's tier against [permissions] ──────
+            if self.permissions is not None and info is not None:
+                if not self.permissions.allows(info.facts.get('tier'), msg.mtype, msg.subtype):
+                    await self._deny_message(info, attach_id, msg)
+                    continue
 
             # ── dispatch — errors here are non-fatal ───────────────────────
             try:
@@ -1227,18 +1237,46 @@ class UMMRouter:
         await self._process_msg(resp, 0)
 
     def _is_trusted(self, attach_id: int) -> bool:
-        """Return True if the attached agent has AttachFlag.TRUSTED set."""
+        """May this agent give privileged router commands (SystemShutdown)?
+
+        With [permissions] in force, only a privileged identity may — the
+        self-set TRUSTED attach flag no longer counts.  Without permissions,
+        the TRUSTED flag, as before."""
         info = self._attaches.get(attach_id)
-        return info is not None and bool(info.attach_flags & AttachFlag.TRUSTED)
+        if info is None:
+            return False
+        if self.permissions is not None:
+            return info.facts.get('tier') == 'privileged'
+        return bool(info.attach_flags & AttachFlag.TRUSTED)
+
+    async def _deny_message(self, info: AttachInfo, attach_id: int, msg: UMMMsg) -> None:
+        """Refuse a message the sender's tier does not allow: SysDenied to the
+        sender, MESSAGE_DENIED for any monitor.  Logged, rate-limited."""
+        need = self.permissions.required(msg.mtype, msg.subtype)
+        tier = info.facts.get('tier', 'open')
+        info.denied = getattr(info, 'denied', 0) + 1
+        if info.denied <= 10 or info.denied % 100 == 0:
+            name = info.login.process_name if info.login else f"agent{attach_id}"
+            logger.warning("DENIED %s (attach %d, %s): mtype=%d subtype=%d needs %s [%d so far]",
+                           name, attach_id, tier, msg.mtype, msg.subtype, need, info.denied)
+            self._send_denied(attach_id, f"message ({msg.mtype},{msg.subtype}) needs "
+                                         f"{need}; you are {tier}")
+        buf = TLVBuffer()
+        buf.add(TLV(type_id=TLV_ATTID, value=struct.pack('!II', self.router_id, attach_id)))
+        buf.add(TLV(type_id=TLV_INT, value=struct.pack('!i', msg.mtype)))
+        buf.add(TLV(type_id=TLV_INT, value=struct.pack('!i', msg.subtype)))
+        buf.add(TLV(type_id=TLV_STRING, value=need.encode() + b'\x00'))
+        await self._process_msg(self._make_router_msg(0, UMMSubType.MESSAGE_DENIED, buf), 0)
 
     def _send_denied(self, to_attach: int, message: str) -> None:
         """Send a SYS_DENIED (103) message directly to one client."""
-        import struct as _struct
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_STRING,
                     value=message.encode('utf-8') + b'\x00'))
         msg = self._make_router_msg(to_attach, UMMSubType.SYS_DENIED, buf)
-        asyncio.ensure_future(self._process_msg(msg, 0))
+        # To the refused agent only (as _send_error) — never to whoever
+        # subscribes to (UMM, SYS_DENIED); monitors get MESSAGE_DENIED.
+        asyncio.ensure_future(self._deliver(to_attach, msg))
 
     async def _svc_system_shutdown(self, msg: UMMMsg, from_attach: int) -> None:
         """
@@ -2755,6 +2793,15 @@ class UMMRouter:
 
 # ── CLI entry point ───────────────────────────────────────────────────────────
 
+def _load_permissions(path):
+    if not path:
+        return None
+    from .core.permissions import Permissions
+    perms = Permissions.load(path)
+    logger.info("Permissions: %d rule(s), default %s", len(perms.rules), perms.default)
+    return perms
+
+
 def _main() -> None:
     import argparse, sys, faulthandler
 
@@ -2799,6 +2846,9 @@ def _main() -> None:
                         help='Extra type plugin directories (repeatable)')
     parser.add_argument('--plugin-port', type=int, default=0, dest='plugin_port',
                         help='Plugin port (default: agent port + 1; -1 to disable)')
+    parser.add_argument('--permissions', default=None, metavar='FILE',
+                        help='Who may send what: the compiled [permissions] rules '
+                             '(runumm writes and passes this)')
     parser.add_argument('--link-dir', default=None, dest='link_dir', metavar='DIR',
                         help='Open the link sockets (link.sock, link-control.sock) in DIR '
                              'for link plug-ins such as umm_link (Unix only)')
@@ -2915,6 +2965,7 @@ def _main() -> None:
         max_offline_queue = args.max_offline_queue,
         checks        = args.checks,
         link_dir      = args.link_dir,
+        permissions   = _load_permissions(args.permissions),
     )
 
     try:

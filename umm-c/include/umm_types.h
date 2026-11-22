@@ -219,6 +219,7 @@ typedef enum {
     ST_LIST_SUBS_RESPONSE     = 115,
     ST_ATTACH_FACTS           = 116,  /* link plug-in → R, link control socket only */
     ST_AGENT_FACTS            = 117,  /* R→*  facts about a connection were set */
+    ST_MESSAGE_DENIED         = 118,  /* R→*  AttId Int(mtype) Int(subtype) Char(tier needed) */
 } UMMSubType;
 
 /* ── confirm subtypes (mtype = MTYPE_CONFIRM, channel = CHAN_CONFIRM) ─────── */

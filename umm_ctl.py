@@ -544,6 +544,8 @@ class Config:
     pid_dir:       Path          = Path('.pids')
     log_file:      Optional[Path] = None
     config_files:  List[Path]    = field(default_factory=list)  # umm.conf, then any local overlay
+    permissions:   Optional[object] = None   # umm.core.permissions.Permissions, from [permissions]
+    permissions_error: str        = ''       # why [permissions] could not be read
 
     @property
     def link_dir(self) -> Optional[str]:
@@ -595,6 +597,8 @@ class Config:
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
+        if self.permissions_error:
+            issues.append(f"ERROR  {self.permissions_error}")
 
         # Check dependencies exist
         for agent in self.agents.values():
@@ -802,6 +806,15 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             pid_file      = pid_file,
         )
         cfg.agents[aname] = agent
+
+    # [permissions] — who may send what (security stage 3); umm.local.conf
+    # can add or tighten rules for one machine (keys merge as usual)
+    if cfg_parser.has_section('permissions'):
+        from umm.core.permissions import parse_section
+        try:
+            cfg.permissions = parse_section(cfg_parser.items('permissions'))
+        except ValueError as exc:
+            cfg.permissions_error = str(exc)
 
     # Parse [group.<name>] sections — per-group config (startup messages etc.)
     for section in cfg_parser.sections():
@@ -1018,6 +1031,16 @@ class ProcessManager:
         'umm_gui.server',   # uses --router and --port but different flag names
     }
 
+    def _permissions_args(self, agent: AgentDef) -> List[str]:
+        """['--permissions', FILE] for the router, writing the compiled rules
+        from [permissions] into the pid directory; [] if nothing is restricted."""
+        perms = self.cfg.permissions
+        if perms is None or not perms.active or '--permissions' in agent.options:
+            return []
+        path = self.cfg.pid_dir / 'permissions'
+        path.write_text(perms.compiled(), encoding='utf-8')
+        return ['--permissions', str(path)]
+
     def build_command(self, agent: AgentDef,
                       extra_args: Optional[List[str]] = None) -> List[str]:
         """Build the command list for an agent."""
@@ -1040,6 +1063,7 @@ class ProcessManager:
                     cmd += ['--host', cfg.bind]
                 if cfg.link_dir and '--link-dir' not in agent.options:
                     cmd += ['--link-dir', cfg.link_dir]
+                cmd += self._permissions_args(agent)
             else:
                 cmd += ['--router', cfg.router, '--port', str(cfg.port)]
                 cmd += ['--name', agent.display_name]
@@ -1079,6 +1103,7 @@ class ProcessManager:
                 cmd += ['--host', cfg.bind]
             if cfg.link_dir and '--link-dir' not in agent.options:
                 cmd += ['--link-dir', cfg.link_dir]
+            cmd += self._permissions_args(agent)
         elif mod == 'umm.modules.bridge':
             # Bridge takes --router-a/--router-b instead of --router/--port.
             # Values come from three sources in increasing priority:

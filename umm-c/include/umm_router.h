@@ -215,6 +215,16 @@ void umm_router_set_checks_warn(UMMRouter *r, bool warn);
  */
 void umm_router_set_limits(UMMRouter *r, int max_queue, double write_timeout);
 
+/**
+ * Who may send what (security stage 3): load runumm's compiled [permissions]
+ * file — "default TIER" and "MTYPE LO HI TIER" lines, tiers open,
+ * authenticated, privileged.  A sender's tier is its "tier" fact; a message
+ * needing a higher tier is refused with SYS_DENIED and announced as
+ * MESSAGE_DENIED.  Returns false (rules unchanged) if the file is unreadable
+ * or malformed.
+ */
+bool umm_router_load_permissions(UMMRouter *r, const char *path);
+
 /* ── advanced: programmatic attach for embedded modules ──────────────────── */
 
 /**

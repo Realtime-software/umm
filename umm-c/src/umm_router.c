@@ -555,6 +555,7 @@ typedef struct {
 
     bool      attached;        /* ATTACH accepted on this connection */
     uint32_t  violations;      /* messages that failed the basic checks */
+    uint32_t  denied;          /* messages refused by [permissions] */
 
     /* Input: a message is assembled as bytes arrive (non-blocking socket). */
     int       in_state;                 /* IN_HEADER / IN_BODY / IN_DISCARD */
@@ -851,6 +852,28 @@ UMMListener *umm_listener_unix(const char *path) {
 #define MAX_CLIENTS     UMM_MAX_ATTACHES
 #define MAX_POLL_FDS    (MAX_LISTENERS + MAX_CLIENTS + 4)
 
+/* ── permissions (security stage 3) ──────────────────────────────────────
+ * Three tiers, lowest first.  A sender's tier is its "tier" fact, set by a
+ * link plug-in after an identity proof; anything else is open.  The rules
+ * come from runumm's compiled [permissions] file (--permissions FILE), as
+ * umm.core.permissions:  "default TIER" and "MTYPE LO HI TIER" lines.  The
+ * most specific rule (narrowest subtype range) wins. */
+
+enum { TIER_OPEN = 0, TIER_AUTHENTICATED = 1, TIER_PRIVILEGED = 2 };
+static const char *TIER_NAMES[] = { "open", "authenticated", "privileged" };
+
+typedef struct {
+    int32_t  mtype;
+    uint32_t lo, hi;
+    int      tier;
+} PermRule;
+
+static int tier_from_name(const char *s) {
+    for (int i = 0; i < 3; i++)
+        if (s && strcmp(s, TIER_NAMES[i]) == 0) return i;
+    return -1;
+}
+
 struct UMMRouter {
     uint32_t   router_id;
     char       name[UMM_MAX_NAME_LEN];
@@ -868,6 +891,13 @@ struct UMMRouter {
     bool       checks_warn;    /* basic checks: false = enforce, true = warn */
     int        max_queue;      /* messages that may wait for one client */
     double     write_timeout;  /* seconds a client may read nothing; 0 = off */
+
+    /* [permissions] (security stage 3): who may send what.  perm_active is
+     * false when nothing is restricted. */
+    bool       perm_active;
+    int        perm_default;   /* TIER_* */
+    PermRule  *perm_rules;
+    int        perm_count;
 
     /* scratch buffers */
     uint8_t send_buf[UMM_MAX_BUFF_SIZE];
@@ -888,6 +918,7 @@ UMMRouter *umm_router_create(uint32_t router_id, const char *name) {
 
 void umm_router_destroy(UMMRouter *r) {
     if (!r) return;
+    free(r->perm_rules);
     for (int i = 0; i < r->listener_count; i++) {
         r->listeners[i]->stop(r->listeners[i]);
         umm_listener_destroy(r->listeners[i]);
@@ -913,6 +944,83 @@ bool umm_router_add_listener(UMMRouter *r, UMMListener *l) {
 uint32_t umm_router_id(const UMMRouter *r)         { return r->router_id; }
 
 void umm_router_set_checks_warn(UMMRouter *r, bool warn) { r->checks_warn = warn; }
+
+bool umm_router_load_permissions(UMMRouter *r, const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "[UMMRouter] permissions: cannot open %s\n", path);
+        return false;
+    }
+    char line[256];
+    int n = 0, def = TIER_OPEN, count = 0, cap = 0;
+    PermRule *rules = NULL;
+    bool ok = true;
+    while (fgets(line, sizeof line, f)) {
+        n++;
+        char *hash = strchr(line, '#');
+        if (hash) *hash = '\0';
+        char a[32], b[32], c[32], d[32], extra[2];
+        int k = sscanf(line, "%31s %31s %31s %31s %1s", a, b, c, d, extra);
+        if (k <= 0) continue;
+        if (k == 2 && strcmp(a, "default") == 0 && tier_from_name(b) >= 0) {
+            def = tier_from_name(b);
+        } else if (k == 4 && tier_from_name(d) >= 0) {
+            if (count == cap) {
+                cap = cap ? cap * 2 : 16;
+                PermRule *nr = realloc(rules, (size_t)cap * sizeof *nr);
+                if (!nr) { ok = false; break; }
+                rules = nr;
+            }
+            rules[count].mtype = (int32_t)strtol(a, NULL, 0);
+            rules[count].lo    = (uint32_t)strtoul(b, NULL, 0);
+            rules[count].hi    = (uint32_t)strtoul(c, NULL, 0);
+            rules[count].tier  = tier_from_name(d);
+            count++;
+        } else {
+            fprintf(stderr, "[UMMRouter] permissions: %s line %d: expected "
+                            "'default TIER' or 'MTYPE LO HI TIER'\n", path, n);
+            ok = false;
+            break;
+        }
+    }
+    fclose(f);
+    if (!ok) { free(rules); return false; }
+    free(r->perm_rules);
+    r->perm_rules   = rules;
+    r->perm_count   = count;
+    r->perm_default = def;
+    r->perm_active  = count > 0 || def != TIER_OPEN;
+    fprintf(stderr, "[UMMRouter] permissions: %d rule(s), default %s%s\n",
+            count, TIER_NAMES[def], r->perm_active ? "" : " (nothing restricted)");
+    return true;
+}
+
+/* The tier needed to send (mtype, subtype).  ATTACH, DETACH, REGISTER and
+ * UNREGISTER are never refused (as umm.core.permissions.EXEMPT). */
+static int perm_required(const UMMRouter *r, int32_t mtype, int32_t subtype) {
+    if (mtype == MTYPE_UMM &&
+        (subtype == ST_ATTACH || subtype == ST_DETACH ||
+         subtype == ST_REGISTER || subtype == ST_UNREGISTER))
+        return TIER_OPEN;
+    uint32_t st = (uint32_t)subtype;
+    const PermRule *best = NULL;
+    for (int i = 0; i < r->perm_count; i++) {
+        const PermRule *p = &r->perm_rules[i];
+        if (p->mtype == mtype && p->lo <= st && st <= p->hi &&
+            (!best || (p->hi - p->lo) < (best->hi - best->lo)))
+            best = p;
+    }
+    return best ? best->tier : r->perm_default;
+}
+
+static int attach_tier(const AttachInfo *a) {
+    for (int i = 0; i < a->fact_count; i++)
+        if (strcmp(a->fact_key[i], "tier") == 0) {
+            int t = tier_from_name(a->fact_val[i]);
+            return t < 0 ? TIER_OPEN : t;
+        }
+    return TIER_OPEN;
+}
 
 void umm_router_set_limits(UMMRouter *r, int max_queue, double write_timeout) {
     r->max_queue     = max_queue > 0 ? max_queue : 1;
@@ -1982,7 +2090,7 @@ static bool router_only_subtype(int32_t st) {
     case ST_STATUS_RESPONSE: case ST_MATCH_RESULT:
     case ST_SYS_ERROR: case ST_SYS_INFO: case ST_SYS_WARN: case ST_SYS_DENIED:
     case ST_LIST_AGENTS_RESPONSE: case ST_LIST_TYPES_RESPONSE:
-    case ST_LIST_SUBS_RESPONSE: case ST_AGENT_FACTS:
+    case ST_LIST_SUBS_RESPONSE: case ST_AGENT_FACTS: case ST_MESSAGE_DENIED:
         return true;
     default:
         return false;
@@ -2025,6 +2133,32 @@ static void report_violation(UMMRouter *r, int attach_idx,
     }
 }
 
+/* Refuse a message the sender's tier does not allow: SysDenied to the
+ * sender (rate-limited), MESSAGE_DENIED for any monitor — AttId(sender)
+ * Int(mtype) Int(subtype) Char(tier needed).  As UMMRouter._deny_message. */
+static void deny_message(UMMRouter *r, int attach_idx, const UMMHeader *h,
+                         int need, int tier)
+{
+    AttachInfo *a = &r->attaches[attach_idx];
+    uint32_t n = ++a->denied;
+    if (n <= 10 || n % 100 == 0) {
+        fprintf(stderr, "[UMMRouter] DENIED %s (attach %u, %s): mtype=%d subtype=%d "
+                        "needs %s [%u so far]\n",
+                a->process_name[0] ? a->process_name : "anon", a->attach_id,
+                TIER_NAMES[tier], h->mtype, h->subtype, TIER_NAMES[need], n);
+        char text[160];
+        snprintf(text, sizeof text, "message (%d,%d) needs %s; you are %s",
+                 h->mtype, h->subtype, TIER_NAMES[need], TIER_NAMES[tier]);
+        send_denied(r, attach_idx, text);
+    }
+    uint8_t pay[128]; size_t plen = 0;
+    tlv_encode_attid(pay, sizeof pay, &plen, r->router_id, a->attach_id);
+    tlv_encode_int(pay, sizeof pay, &plen, h->mtype, MWORD_NONE, META_NONE);
+    tlv_encode_int(pay, sizeof pay, &plen, h->subtype, MWORD_NONE, META_NONE);
+    tlv_encode_string(pay, sizeof pay, &plen, TIER_NAMES[need], MWORD_NONE, META_NONE);
+    router_publish(r, MTYPE_UMM, ST_MESSAGE_DENIED, CHAN_APP, 0, pay, plen);
+}
+
 /* Read-only questions: also answered on the SERVICE channel (see dispatch).
  * The C router implements these four of the Python router's seven. */
 static bool query_subtype(int32_t st) {
@@ -2055,6 +2189,16 @@ static void dispatch(UMMRouter *r, int attach_idx,
     if (problem) {
         report_violation(r, attach_idx, &stamped, problem);
         if (!r->checks_warn) return;
+    }
+
+    /* Permissions: the sender's tier against [permissions]. */
+    if (r->perm_active) {
+        int need = perm_required(r, stamped.mtype, stamped.subtype);
+        int tier = attach_tier(a);
+        if (tier < need) {
+            deny_message(r, attach_idx, &stamped, need, tier);
+            return;
+        }
     }
 
     /* Router-control subtypes are recognised only on the app bus, except

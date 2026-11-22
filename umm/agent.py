@@ -44,12 +44,13 @@ Async usage::
 from __future__ import annotations
 
 import asyncio
+import collections
 import logging
 import struct
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Deque, Dict, List, Optional, Tuple
 
 from .core.tlv import (
     TLV, TLVBuffer, decode_one, decode_all,
@@ -181,6 +182,8 @@ class UMMAgent:
         self.identity: Optional[str] = None
         self._identity_seed: Optional[bytes] = None
         self._challenge: Optional[bytes] = None
+        # SysDenied texts the router sent this agent (newest last; the last 50)
+        self.denials: Deque[str] = collections.deque(maxlen=50)
         self.attach_flags    = flags
         self.reconnect       = reconnect
         self.reconnect_delay = reconnect_delay
@@ -1105,10 +1108,14 @@ class UMMAgent:
             if self._attach_callback:
                 self._attach_callback(msg)
 
-        elif st in (UMMSubType.SYS_ERROR, UMMSubType.SYS_WARN, UMMSubType.SYS_INFO):
+        elif st in (UMMSubType.SYS_ERROR, UMMSubType.SYS_WARN, UMMSubType.SYS_INFO,
+                    UMMSubType.SYS_DENIED):
             # Router system message — extract text and log at appropriate level
             text = self._extract_string(msg)
+            if st == UMMSubType.SYS_DENIED:
+                self.denials.append(text)
             level = {UMMSubType.SYS_ERROR: logger.error,
+                     UMMSubType.SYS_DENIED: logger.warning,
                      UMMSubType.SYS_WARN:  logger.warning,
                      UMMSubType.SYS_INFO:  logger.info}.get(st, logger.info)
             level("Router: %s", text)
