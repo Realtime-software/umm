@@ -37,8 +37,14 @@ typedef struct UMMClient   UMMClient;
  *
  * Example: TCP listener on port 5300 + RFCOMM listener on channel 1.
  */
+/* How a connection reached the router (UMMListener.via).  A link plug-in
+ * relays devices through a VIA_LINK socket and sets facts about them from a
+ * VIA_LINK_CONTROL socket — the only place ATTACH_FACTS is accepted. */
+enum { VIA_TCP = 0, VIA_LINK = 1, VIA_LINK_CONTROL = 2 };
+
 struct UMMListener {
     const char *name;       /* e.g. "tcp:5300", "rfcomm:1" */
+    int         via;        /* VIA_* for connections accepted here (default VIA_TCP) */
 
     /**
      * Start listening.
@@ -121,6 +127,12 @@ UMMListener *umm_listener_tcp(const char *host, uint16_t port);
  * @param path  Socket path.
  */
 UMMListener *umm_listener_unix(const char *path);
+
+/**
+ * Create a link socket listener: an owner-only (0600) UNIX domain socket
+ * whose connections are marked VIA_LINK or VIA_LINK_CONTROL.
+ */
+UMMListener *umm_listener_link(const char *path, int via);
 
 /**
  * Create a Bluetooth RFCOMM listener.

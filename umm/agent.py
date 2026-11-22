@@ -158,6 +158,9 @@ class UMMAgent:
         """
         self.host            = host
         self.port            = port
+        # A Unix socket path instead of host:port — for agents on the router's
+        # own machine, such as link plug-ins on the link control socket.
+        self.unix_path: Optional[str] = None
         self.process_name    = process_name
         self.login           = login
         self.password        = password
@@ -828,14 +831,22 @@ class UMMAgent:
 
     # ── async internals ───────────────────────────────────────────────────────
 
+    async def _open_connection(self):
+        """Open the connection: the Unix socket if unix_path is set, else TCP."""
+        if self.unix_path:
+            return await asyncio.open_unix_connection(self.unix_path)
+        return await asyncio.open_connection(self.host, self.port)
+
+    def _where(self) -> str:
+        return self.unix_path or f"{self.host}:{self.port}"
+
     async def _async_connect_and_attach(self,
                                          ready: threading.Event,
                                          error_box: list) -> None:
         try:
-            self._reader, self._writer = await asyncio.open_connection(
-                self.host, self.port)
+            self._reader, self._writer = await self._open_connection()
             self._connected = True
-            logger.info("Connected to router at %s:%d", self.host, self.port)
+            logger.info("Connected to router at %s", self._where())
 
             # Start background reader
             asyncio.get_event_loop().create_task(self._read_loop())
@@ -1195,8 +1206,7 @@ class UMMAgent:
             await asyncio.sleep(self.reconnect_delay)
             logger.info("Attempting reconnect to %s:%d", self.host, self.port)
             try:
-                self._reader, self._writer = await asyncio.open_connection(
-                    self.host, self.port)
+                self._reader, self._writer = await self._open_connection()
                 self._connected = True
                 await self._wait_for_init()
                 await self._async_attach()

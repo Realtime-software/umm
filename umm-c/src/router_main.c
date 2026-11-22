@@ -20,6 +20,7 @@
 #include <sys/socket.h>
 #include <netdb.h>
 #include <ifaddrs.h>
+#include <sys/stat.h>
 
 static UMMRouter *g_router = NULL;
 
@@ -62,6 +63,8 @@ static void print_usage(const char *prog) {
         "  --id SITE.NODE    Router ID in site.node format (default: auto)\n"
         "  --name NAME       Router name (default: UMMRouter)\n"
         "  --unix PATH       Also listen on a UNIX domain socket\n"
+        "  --link-dir DIR    Open the link sockets (link.sock, link-control.sock)\n"
+        "                    in DIR for link plug-ins such as umm_link\n"
         "  --checks MODE     Basic message checks: enforce (default) or warn\n"
         "  --max-queue N     Messages that may wait for one client (default 10000)\n"
         "  --write-timeout S Disconnect a client that reads nothing for S seconds\n"
@@ -81,6 +84,7 @@ int main(int argc, char *argv[]) {
     uint32_t    router_id = 0;      /* 0 = auto-detect */
     const char *name      = "UMMRouter";
     const char *unix_path = NULL;
+    const char *link_dir  = NULL;
     bool        checks_warn = false;
     int         max_queue   = 10000;
     double      write_timeout = 30.0;
@@ -102,6 +106,8 @@ int main(int argc, char *argv[]) {
             name = argv[++i];
         } else if (strcmp(argv[i], "--unix") == 0 && i + 1 < argc) {
             unix_path = argv[++i];
+        } else if (strcmp(argv[i], "--link-dir") == 0 && i + 1 < argc) {
+            link_dir = argv[++i];
         } else if (strcmp(argv[i], "--checks") == 0 && i + 1 < argc) {
             const char *mode = argv[++i];
             if (strcmp(mode, "warn") == 0)         checks_warn = true;
@@ -160,6 +166,20 @@ int main(int argc, char *argv[]) {
     if (unix_path) {
         UMMListener *unix_l = umm_listener_unix(unix_path);
         if (unix_l) umm_router_add_listener(g_router, unix_l);
+    }
+
+    /* Link sockets: owner-only, in an owner-only directory */
+    if (link_dir) {
+        mkdir(link_dir, 0700);
+        chmod(link_dir, 0700);
+        char path[512];
+        snprintf(path, sizeof path, "%s/link.sock", link_dir);
+        UMMListener *ll = umm_listener_link(path, VIA_LINK);
+        snprintf(path, sizeof path, "%s/link-control.sock", link_dir);
+        UMMListener *lc = umm_listener_link(path, VIA_LINK_CONTROL);
+        if (!ll || !lc || !umm_router_add_listener(g_router, ll)
+                       || !umm_router_add_listener(g_router, lc))
+            fprintf(stderr, "Failed to add the link sockets in %s\n", link_dir);
     }
 
     /* Signal handlers */

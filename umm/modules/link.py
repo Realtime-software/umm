@@ -1,17 +1,25 @@
 """
-umm.modules.relay — umm_relay
-=============================
-Let agents reach the router over links other than TCP/IP: Bluetooth today,
-and the same way for anything else that carries a stream of bytes.
+umm.modules.link — umm_link
+===========================
+Let agents reach the router over links other than its own TCP port —
+Bluetooth today, and the same way for anything else that carries a stream of
+bytes.  A link plug-in: later ones add checks (authentication) to a link.
 
-    python3 -m umm.modules.relay --listen rfcomm:22
-    python3 -m umm.modules.relay --listen rfcomm:22 --listen tcp:5310
+    python3 -m umm.modules.link --link-dir .pids --listen rfcomm:22
+    python3 -m umm.modules.link --link-dir .pids --listen rfcomm:22 --listen tcp:5320
 
-For every device that connects on a ``--listen`` link, the relay opens an
-ordinary TCP connection to the router and copies bytes both ways, unchanged.
-The device speaks UMM itself — INIT, ATTACH, REGISTER, its own messages — so
-to the router and every other agent it is simply another agent.  The router
-needs no change, and it can be the Python router or the C router.
+For every device that connects on a ``--listen`` link, umm_link opens a
+connection to the router and copies bytes both ways, unchanged.  The device
+speaks UMM itself — INIT, ATTACH, REGISTER, its own messages — so to the
+router and every other agent it is simply another agent.
+
+With ``--link-dir`` (the router's link directory; runumm passes it) devices
+are connected through the router's link socket, and umm_link, on the link
+control socket, tells the router facts about each one — ``link=rfcomm:22``,
+``address=5C:1B:F4:98:47:95`` — which appear in ListAgents and are announced
+as AgentFacts (UMM, 117).  A device cannot set facts about itself: its bytes
+never reach the control socket.  Without ``--link-dir`` devices are connected
+to the router's TCP port and no facts are recorded.
 
 Links (repeat ``--listen`` for several):
 
@@ -24,7 +32,7 @@ headset profile).  22 is a good choice.
 
 Bluetooth is Linux only (BlueZ).  Where the dbus and gi Python modules are
 present (Raspberry Pi OS has them) an rfcomm link is registered with BlueZ as
-a "UMM relay" Serial Port service, so clients can find it — macOS will not
+a "UMM link" Serial Port service, so clients can find it — macOS will not
 open an RFCOMM channel that has no service record.  Otherwise, or with
 --no-sdp, it is a plain socket and nothing needs to be installed.  RFCOMM carries a stream of bytes, as
 TCP does, so UMM's framing goes over it unchanged.  Bluetooth Low Energy
@@ -52,6 +60,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import socket
 import struct
 import sys
@@ -63,7 +72,7 @@ from ..agent import UMMAgent, UMMConnectionError
 from ..capability import (make_capability, register_capability_handler,
                           SubtypeSpec, TLVSpec)
 from ..cli import standard_parser, parse_standard, apply_permanent
-from ..core.messages import MType
+from ..core.messages import MType, UMMSubType
 from ..core.tlv import TLV, TLV_ATTID, TLV_STRING, TLV_JSON, TLV_MSG, decode_all
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
 
@@ -81,7 +90,7 @@ def capability(mtype: int, name: str):
     addr = TLVSpec(TLV_STRING, 'address', "The device's address: Bluetooth address, or ip:port.")
     att = TLVSpec(TLV_ATTID, 'device', 'The attach id the router gave the device.')
     return make_capability(
-        what='Relay', instance=name, mtype=mtype,
+        what='Link', instance=name, mtype=mtype,
         description='Lets agents reach the router over other links (Bluetooth): '
                     'copies each connection to the router unchanged, and reports '
                     'which device is which agent.',
@@ -178,7 +187,7 @@ class BluezProfile:
     def __init__(self, relay: 'Relay', link: Link) -> None:
         self.relay, self.link = relay, link
         self.channel = link.addr[1]
-        self.path = f'/net/braham/umm/relay/rfcomm{self.channel}'
+        self.path = f'/net/braham/umm/link/rfcomm{self.channel}'
 
     def register(self) -> None:
         import dbus
@@ -209,7 +218,7 @@ class BluezProfile:
         manager = dbus.Interface(bus.get_object('org.bluez', '/org/bluez'),
                                  'org.bluez.ProfileManager1')
         manager.RegisterProfile(self.path, self.SPP_UUID, {
-            'Name': 'UMM relay',
+            'Name': 'UMM link',
             'Role': 'server',
             'Channel': dbus.UInt16(self.channel),
             'RequireAuthentication': False,
@@ -237,9 +246,17 @@ class Connection:
 
     def run(self) -> None:
         try:
-            self.router = socket.create_connection((self.relay.host, self.relay.port), timeout=10)
+            if self.relay.link_socket:
+                # The router's link socket: it knows the device came through
+                # a link plug-in, and will accept facts about it.
+                self.router = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.router.settimeout(10)
+                self.router.connect(self.relay.link_socket)
+            else:
+                self.router = socket.create_connection((self.relay.host, self.relay.port),
+                                                       timeout=10)
+                self.router.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             self.router.settimeout(None)
-            self.router.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             first = self._read_message(self.router)      # the router's INIT
             if first is None:
                 raise OSError('router closed before INIT')
@@ -247,8 +264,8 @@ class Connection:
             self.dev.sendall(first)
             self.bytes_out += len(first)
         except OSError as exc:
-            logger.warning("%s from %s: cannot reach the router at %s:%d: %s",
-                           self.link.bound, self.address, self.relay.host, self.relay.port, exc)
+            logger.warning("%s from %s: cannot reach the router at %s: %s",
+                           self.link.bound, self.address, self.relay.router_where, exc)
             self.close()
             return
         self.relay.connected(self)
@@ -339,6 +356,16 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                               agent_mtype=self.mtype, reconnect=True)
         apply_permanent(self.agent, args)
+        # The router's link sockets, if we were given its link directory:
+        # devices go through link.sock, and this agent attaches on
+        # link-control.sock so the router accepts our facts.
+        self.link_socket: Optional[str] = None
+        if args.link_dir:
+            if not hasattr(socket, 'AF_UNIX'):
+                raise ValueError("--link-dir needs Unix sockets, which this platform lacks")
+            self.link_socket = os.path.join(args.link_dir, 'link.sock')
+            self.agent.unix_path = os.path.join(args.link_dir, 'link-control.sock')
+        self.router_where = self.link_socket or f"{self.host}:{self.port}"
 
     @staticmethod
     def _load_allow(path: str) -> set:
@@ -364,8 +391,9 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
                 continue
             link.open()
             threading.Thread(target=self._accept, args=(link,), daemon=True).start()
-        logger.info("umm_relay on mtype %d: %s -> router %s:%d%s", self.mtype,
-                    ', '.join(l.describe() for l in self.links), self.host, self.port,
+        logger.info("umm_link on mtype %d: %s -> router %s%s%s", self.mtype,
+                    ', '.join(l.describe() for l in self.links), self.router_where,
+                    '' if self.link_socket else ' (no --link-dir: facts are not recorded)',
                     '' if self.allow is None else f" ({len(self.allow)} allowed device(s))")
         print("listening: " + ' '.join(l.bound for l in self.links), flush=True)
 
@@ -394,6 +422,7 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         with self.lock:
             self.conns.append(conn)
         logger.info("%s from %s is attach %d.%d", conn.link.bound, conn.address, *conn.attach)
+        self._facts(conn)
         self._event(ST_CONNECTED, conn)
 
     def disconnected(self, conn: Connection) -> None:
@@ -403,6 +432,17 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         logger.info("%s from %s (attach %d.%d) disconnected", conn.link.bound, conn.address,
                     *conn.attach)
         self._event(ST_DISCONNECTED, conn)
+
+    def _facts(self, conn: Connection) -> None:
+        """Tell the router what we know about the device (AttachFacts, UMM 116)."""
+        if not self.link_socket:
+            return
+        try:
+            self.agent.send(int(MType.UMM), int(UMMSubType.ATTACH_FACTS), [
+                TLV(type_id=TLV_ATTID, value=struct.pack('!II', *conn.attach)),
+                _text(f"link={conn.link.bound}"), _text(f"address={conn.address}")])
+        except Exception as exc:
+            logger.warning("facts for attach %d.%d not sent: %s", *conn.attach, exc)
 
     def _event(self, subtype: int, conn: Connection) -> None:
         try:
@@ -431,10 +471,13 @@ def _text(s: str) -> TLV:
 
 def main(argv=None) -> int:
     p = standard_parser('Let agents reach the router over Bluetooth and other links '
-                        '(umm_relay).', default_type=int(MType.RELAY), default_name='umm_relay')
+                        '(umm_link).', default_type=int(MType.LINK), default_name='umm_link')
     p.add_argument('--listen', action='append', default=[], metavar='KIND:VALUE',
                    help='A link to accept devices on: tcp:PORT[@HOST] or rfcomm:CHANNEL '
                         '(repeatable)')
+    p.add_argument('--link-dir', metavar='DIR',
+                   help="The router's link directory (runumm passes it): devices are "
+                        "connected through its link socket and their facts recorded")
     p.add_argument('--allow', metavar='FILE',
                    help='Accept only the device addresses listed in FILE')
     p.add_argument('--no-sdp', action='store_true',
@@ -443,20 +486,20 @@ def main(argv=None) -> int:
     args = parse_standard(p, argv)
     logger.setLevel(logging.INFO)
     if not args.listen:
-        print("umm_relay: give at least one --listen, e.g. --listen rfcomm:22", file=sys.stderr)
+        print("umm_link: give at least one --listen, e.g. --listen rfcomm:22", file=sys.stderr)
         return 2
     try:
         relay = Relay(args)
     except (ValueError, OSError) as exc:
-        print(f"umm_relay: {exc}", file=sys.stderr)
+        print(f"umm_link: {exc}", file=sys.stderr)
         return 2
     try:
         relay.start()
     except UMMConnectionError as exc:
-        print(f"umm_relay: {exc}", file=sys.stderr)
+        print(f"umm_link: {exc}", file=sys.stderr)
         return 1
     except OSError as exc:
-        print(f"umm_relay: cannot listen: {exc}", file=sys.stderr)
+        print(f"umm_link: cannot listen: {exc}", file=sys.stderr)
         return 1
     try:
         relay.run()

@@ -207,7 +207,7 @@ class MType(IntEnum):
     FEED_ITEM   = 15   # Feed agent — one message per new RSS/Atom item
     MS          = 16   # umm_ms  — standard input (or a pipe) as messages
     CMD         = 17   # umm_cmd — runs command lines, reports start/exit/errors
-    RELAY       = 18   # umm_relay — agents over Bluetooth and other links
+    LINK        = 18   # umm_link — agents over Bluetooth and other links
     # 19 reserved for future system use
     UTILITY     = 20   # Miscellaneous utility / information messages
 
@@ -427,6 +427,11 @@ class UMMSubType(IntEnum):
     # Subscription table (subtypes 114–115)
     LIST_SUBS           = 114  # C→R  request all current subscriptions
     LIST_SUBS_RESPONSE  = 115  # R→C  Char(json) subscription list
+
+    # Facts about a connection (subtypes 116–117) — see umm_link
+    ATTACH_FACTS        = 116  # link plug-in → R, on the link control socket only:
+                               #      AttId(device) Char("key=value")…
+    AGENT_FACTS         = 117  # R→*  AttId(device) Char("key=value")… — facts were set
 
 
 class AttachFlag(IntFlag):

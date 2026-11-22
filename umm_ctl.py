@@ -545,6 +545,23 @@ class Config:
     log_file:      Optional[Path] = None
     config_files:  List[Path]    = field(default_factory=list)  # umm.conf, then any local overlay
 
+    @property
+    def link_dir(self) -> Optional[str]:
+        """Where the router opens its link sockets for link plug-ins (umm_link).
+
+        A private directory beside the pid files; if that path is too long for
+        a Unix socket name (about 100 bytes), a per-installation directory in
+        the system temporary folder.  None on Windows (no Unix sockets).
+        """
+        if sys.platform == 'win32':
+            return None
+        d = str(self.pid_dir / 'link')
+        if len(d) + len('/link-control.sock') >= 100:
+            import hashlib, tempfile
+            tag = hashlib.sha1(str(self.pid_dir.resolve()).encode()).hexdigest()[:10]
+            d = os.path.join(tempfile.gettempdir(), f'umm-link-{os.getuid()}-{tag}')
+        return d
+
     def get_group(self, group: str) -> List[AgentDef]:
         """Return agents in a group, in dependency order."""
         members = [a for a in self.agents.values()
@@ -1021,6 +1038,8 @@ class ProcessManager:
                         '--id',   cfg.router_id]
                 if cfg.bind and cfg.bind not in ('localhost', '127.0.0.1'):
                     cmd += ['--host', cfg.bind]
+                if cfg.link_dir and '--link-dir' not in agent.options:
+                    cmd += ['--link-dir', cfg.link_dir]
             else:
                 cmd += ['--router', cfg.router, '--port', str(cfg.port)]
                 cmd += ['--name', agent.display_name]
@@ -1058,6 +1077,8 @@ class ProcessManager:
                     '--id',   cfg.router_id]
             if cfg.bind and cfg.bind not in ('localhost', '127.0.0.1'):
                 cmd += ['--host', cfg.bind]
+            if cfg.link_dir and '--link-dir' not in agent.options:
+                cmd += ['--link-dir', cfg.link_dir]
         elif mod == 'umm.modules.bridge':
             # Bridge takes --router-a/--router-b instead of --router/--port.
             # Values come from three sources in increasing priority:
@@ -1144,6 +1165,10 @@ class ProcessManager:
             return cmd
         else:
             cmd += ['--router', cfg.router, '--port', str(cfg.port)]
+            # A link plug-in relays through the router's link sockets
+            if mod == 'umm.modules.link' and cfg.link_dir \
+                    and '--link-dir' not in agent.options:
+                cmd += ['--link-dir', cfg.link_dir]
 
         # --name (most modules accept this)
         if mod not in self.NO_NAME_ARG:

@@ -30,6 +30,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/stat.h>
 #include <netdb.h>
 #include <time.h>
 #include <sys/time.h>
@@ -530,6 +531,10 @@ typedef struct OutMsg {
 
 enum { IN_HEADER = 0, IN_BODY, IN_DISCARD };
 
+#define MAX_FACTS     8
+#define FACT_KEY_LEN  32
+#define FACT_VAL_LEN  128
+
 typedef struct {
     bool     active;
     uint32_t status;           /* EAS_* flags */
@@ -570,6 +575,12 @@ typedef struct {
 
     bool      closing;                  /* close at the end of this loop pass */
     char      close_reason[96];
+
+    /* How it connected, and facts a link plug-in recorded about it */
+    int       via;                      /* VIA_TCP / VIA_LINK / VIA_LINK_CONTROL */
+    int       fact_count;
+    char      fact_key[MAX_FACTS][FACT_KEY_LEN];
+    char      fact_val[MAX_FACTS][FACT_VAL_LEN];
 } AttachInfo;
 
 static void attach_enqueue(AttachInfo *a, const uint8_t *buf, size_t len) {
@@ -761,6 +772,7 @@ static bool unix_listener_start(UMMListener *l, UMMRouter *r) {
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s", ul->path);
 
     if (bind(fd, (struct sockaddr *)&sa, sizeof sa) != 0) { close(fd); return false; }
+    chmod(ul->path, 0600);                     /* this user only */
     if (listen(fd, 16) != 0) { close(fd); return false; }
 
     ul->server_fd = fd;
@@ -808,6 +820,15 @@ static void unix_listener_destroy(UMMListener *l) {
     UnixListener *ul = (UnixListener *)l;
     if (ul->server_fd >= 0) { close(ul->server_fd); unlink(ul->path); }
     free(ul);
+}
+
+UMMListener *umm_listener_link(const char *path, int via) {
+    UMMListener *l = umm_listener_unix(path);
+    if (l) {
+        l->via  = via;
+        l->name = via == VIA_LINK_CONTROL ? "link-control" : "link";
+    }
+    return l;
 }
 
 UMMListener *umm_listener_unix(const char *path) {
@@ -1346,36 +1367,157 @@ static void handle_detach(UMMRouter *r, int attach_idx) {
             a->attach_id, a->process_name);
 }
 
+static size_t json_escape(char *out, size_t cap, const char *in);
+
+static const char *via_name(int via) {
+    return via == VIA_LINK ? "link" : via == VIA_LINK_CONTROL ? "link-control" : "tcp";
+}
+
+/* ── ATTACH_FACTS ─────────────────────────────────────────────────────────
+ * A link plug-in records facts about a device it relays: AttId(device) then
+ * Char("key=value") per fact.  Accepted only from the link control socket,
+ * and only about a device that arrived on the link socket — so neither an
+ * ordinary agent nor a relayed device can set facts.  A key replaces its
+ * earlier value; an empty value removes it.  Announced as AGENT_FACTS with
+ * the device's full set, keys in order.  As UMMRouter._svc_attach_facts. */
+
+static void send_denied(UMMRouter *r, int attach_idx, const char *text) {
+    uint8_t pay[256]; size_t plen = 0;
+    tlv_encode_string(pay, sizeof pay, &plen, text, MWORD_NONE, META_NONE);
+    router_send_to(r, attach_idx, MTYPE_UMM, ST_SYS_DENIED, CHAN_APP, 0, 0, pay, plen);
+}
+
+static void set_fact(AttachInfo *a, const char *key, const char *val) {
+    int i;
+    for (i = 0; i < a->fact_count; i++)
+        if (strcmp(a->fact_key[i], key) == 0) break;
+    if (i < a->fact_count) {                      /* existing key */
+        if (!*val) {                              /* remove it */
+            for (int j = i; j + 1 < a->fact_count; j++) {
+                memcpy(a->fact_key[j], a->fact_key[j + 1], FACT_KEY_LEN);
+                memcpy(a->fact_val[j], a->fact_val[j + 1], FACT_VAL_LEN);
+            }
+            a->fact_count--;
+        } else {
+            snprintf(a->fact_val[i], FACT_VAL_LEN, "%s", val);
+        }
+        return;
+    }
+    if (!*val || a->fact_count >= MAX_FACTS) return;
+    /* insert keeping keys sorted, so AGENT_FACTS lists them in order */
+    int at = a->fact_count;
+    while (at > 0 && strcmp(a->fact_key[at - 1], key) > 0) {
+        memcpy(a->fact_key[at], a->fact_key[at - 1], FACT_KEY_LEN);
+        memcpy(a->fact_val[at], a->fact_val[at - 1], FACT_VAL_LEN);
+        at--;
+    }
+    snprintf(a->fact_key[at], FACT_KEY_LEN, "%s", key);
+    snprintf(a->fact_val[at], FACT_VAL_LEN, "%s", val);
+    a->fact_count++;
+}
+
+static void handle_attach_facts(UMMRouter *r, int attach_idx,
+                                const uint8_t *payload, size_t pay_len) {
+    AttachInfo *sender = &r->attaches[attach_idx];
+    if (sender->via != VIA_LINK_CONTROL) {
+        fprintf(stderr, "[UMMRouter] ATTACH_FACTS from attach %u refused: not a link "
+                        "plug-in (only the link control socket may set facts)\n",
+                sender->attach_id);
+        send_denied(r, attach_idx, "AttachFacts is accepted only from a link plug-in");
+        return;
+    }
+    UMMTLV tlvs[MAX_FACTS + 2];
+    int n = tlv_decode_all(payload, pay_len, tlvs, MAX_FACTS + 2);
+    uint32_t target = 0; bool have_target = false;
+    for (int i = 0; i < n; i++)
+        if (tlvs[i].type_id == TLV_ATTID && tlvs[i].length >= 8 && !have_target) {
+            uint32_t v; memcpy(&v, tlvs[i].value + 4, 4);
+            target = ntohl(v); have_target = true;
+        }
+    AttachInfo *dev = NULL;
+    for (int i = 0; have_target && i < MAX_CLIENTS; i++)
+        if (r->attaches[i].active && r->attaches[i].attach_id == target) {
+            dev = &r->attaches[i]; break;
+        }
+    if (!dev || dev->via != VIA_LINK) {
+        char text[128];
+        snprintf(text, sizeof text, "attach %u did not arrive through a link plug-in", target);
+        fprintf(stderr, "[UMMRouter] ATTACH_FACTS from attach %u refused: %s\n",
+                sender->attach_id, text);
+        send_denied(r, attach_idx, text);
+        return;
+    }
+    for (int i = 0; i < n; i++) {
+        if (tlvs[i].type_id != TLV_STRING) continue;
+        char text[FACT_KEY_LEN + FACT_VAL_LEN + 2];
+        if (!tlv_get_string(&tlvs[i], text, sizeof text)) continue;
+        char *eq = strchr(text, '=');
+        if (!eq || eq == text) continue;
+        *eq = '\0';
+        if (strlen(text) >= FACT_KEY_LEN) continue;
+        set_fact(dev, text, eq + 1);
+    }
+    uint8_t pay[16 + MAX_FACTS * (16 + FACT_KEY_LEN + FACT_VAL_LEN + 8)]; size_t plen = 0;
+    tlv_encode_attid(pay, sizeof pay, &plen, r->router_id, dev->attach_id);
+    for (int i = 0; i < dev->fact_count; i++) {
+        char kv[FACT_KEY_LEN + FACT_VAL_LEN + 2];
+        snprintf(kv, sizeof kv, "%s=%s", dev->fact_key[i], dev->fact_val[i]);
+        tlv_encode_string(pay, sizeof pay, &plen, kv, MWORD_NONE, META_NONE);
+    }
+    fprintf(stderr, "[UMMRouter] Facts for attach %u: %d set\n", dev->attach_id, dev->fact_count);
+    router_publish(r, MTYPE_UMM, ST_AGENT_FACTS, CHAN_APP, 0, pay, plen);
+}
+
+/* ── LIST_AGENTS ──────────────────────────────────────────────────────────
+ * As the Python router: each agent with how it connected ("via") and any
+ * facts a link plug-in recorded.  The reply must fit one message; agents
+ * that would not fit are left out rather than overrunning the buffer. */
+
 static void handle_list_agents(UMMRouter *r, int attach_idx) {
     (void)attach_idx;
-    /* Build a simple JSON response.
-       For brevity we use a fixed-size buffer — sufficient for UMM_MAX_ATTACHES. */
-    char     json[8192];
-    int      pos = 0;
+    enum { JSON_CAP = UMM_MAX_BUFF_SIZE - 256 };
+    char *json = malloc(JSON_CAP);
+    if (!json) return;
+    size_t pos = 0;
+    char   esc[2 * FACT_VAL_LEN + 8], esc2[2 * MAX_PROCESS_NAME + 8];
 
-    pos += snprintf(json + pos, sizeof json - pos,
-                    "{\"router_id\":%u,\"router_name\":\"%s\",\"agents\":[",
-                    r->router_id, r->name);
+#define JPUT(...) do { int _n = snprintf(json + pos, JSON_CAP - pos, __VA_ARGS__); \
+                       if (_n > 0) pos += (size_t)_n < JSON_CAP - pos ? (size_t)_n : JSON_CAP - pos - 1; } while (0)
 
-    /* router itself as entry 0 */
-    pos += snprintf(json + pos, sizeof json - pos,
-                    "{\"attach_id\":0,\"name\":\"%s\",\"mtype\":1,\"online\":true}",
-                    r->name);
+    json_escape(esc2, sizeof esc2, r->name);
+    JPUT("{\"router_id\":%u,\"router_name\":\"%s\",\"agents\":[", r->router_id, esc2);
+    JPUT("{\"attach_id\":0,\"name\":\"%s\",\"mtype\":1,\"online\":true}", esc2);
 
     for (int i = 0; i < MAX_CLIENTS; i++) {
         AttachInfo *a = &r->attaches[i];
         if (!a->active) continue;
         bool online = (a->status & EAS_INUSE) && !(a->status & EAS_OFFLINE);
         if (!online) continue;
-        pos += snprintf(json + pos, sizeof json - pos,
-                        ",{\"attach_id\":%u,\"name\":\"%s\",\"mtype\":%d,\"online\":true}",
-                        a->attach_id, a->process_name, a->agent_mtype);
+        if (pos + 64 + (size_t)a->fact_count * (2 * (FACT_KEY_LEN + FACT_VAL_LEN) + 8)
+                + sizeof esc2 > JSON_CAP - 4)
+            break;                                    /* no room: stop, keep JSON valid */
+        json_escape(esc2, sizeof esc2, a->process_name);
+        JPUT(",{\"attach_id\":%u,\"name\":\"%s\",\"mtype\":%d,\"online\":true,"
+             "\"via\":\"%s\",\"facts\":{",
+             a->attach_id, esc2, a->agent_mtype, via_name(a->via));
+        for (int f = 0; f < a->fact_count; f++) {
+            json_escape(esc, sizeof esc, a->fact_val[f]);
+            json_escape(esc2, sizeof esc2, a->fact_key[f]);
+            JPUT("%s\"%s\":\"%s\"", f ? "," : "", esc2, esc);
+        }
+        JPUT("}}");
     }
-    pos += snprintf(json + pos, sizeof json - pos, "]}");
+    JPUT("]}");
+#undef JPUT
 
-    uint8_t pay[8256]; size_t plen = 0;
-    tlv_encode_string(pay, sizeof pay, &plen, json, MWORD_NONE, META_NONE);
-    router_publish(r, MTYPE_UMM, ST_LIST_AGENTS_RESPONSE, CHAN_APP, 0, pay, plen);
+    uint8_t *pay = malloc(JSON_CAP + 64);
+    if (pay) {
+        size_t plen = 0;
+        tlv_encode_string(pay, JSON_CAP + 64, &plen, json, MWORD_NONE, META_NONE);
+        router_publish(r, MTYPE_UMM, ST_LIST_AGENTS_RESPONSE, CHAN_APP, 0, pay, plen);
+        free(pay);
+    }
+    free(json);
 }
 
 /* ── LIST_SUBS ────────────────────────────────────────────────────────────
@@ -1819,7 +1961,7 @@ static bool router_only_subtype(int32_t st) {
     case ST_STATUS_RESPONSE: case ST_MATCH_RESULT:
     case ST_SYS_ERROR: case ST_SYS_INFO: case ST_SYS_WARN: case ST_SYS_DENIED:
     case ST_LIST_AGENTS_RESPONSE: case ST_LIST_TYPES_RESPONSE:
-    case ST_LIST_SUBS_RESPONSE:
+    case ST_LIST_SUBS_RESPONSE: case ST_AGENT_FACTS:
         return true;
     default:
         return false;
@@ -1896,6 +2038,12 @@ static void dispatch(UMMRouter *r, int attach_idx,
                     stamped.subtype == ST_REGISTER ||
                     stamped.subtype == ST_UNREGISTER);
 
+    if (control && stamped.subtype == ST_ATTACH_FACTS) {
+        /* announced as AGENT_FACTS, not passed on as sent */
+        handle_attach_facts(r, attach_idx, payload, pay_len);
+        return;
+    }
+
     if (control) {
         /* intercept control subtypes */
         switch (stamped.subtype) {
@@ -1940,7 +2088,7 @@ static void dispatch(UMMRouter *r, int attach_idx,
 
 /* ── main event loop ──────────────────────────────────────────────────────── */
 
-void umm_router_accept_client(UMMRouter *r, UMMClient *client) {
+static void accept_client_via(UMMRouter *r, UMMClient *client, int via) {
     int idx = alloc_attach(r, client);
     if (idx < 0) {
         fprintf(stderr, "[UMMRouter] Too many clients — rejecting %s\n",
@@ -1948,12 +2096,17 @@ void umm_router_accept_client(UMMRouter *r, UMMClient *client) {
         client->destroy(client);
         return;
     }
+    r->attaches[idx].via = via;
     int fd = client->fd(client);
     if (fd >= 0) set_nonblock(fd);
     fprintf(stderr, "[UMMRouter] Client connected from %s → attach_id=%u\n",
             client->peer_addr ? client->peer_addr(client) : "?",
             r->attaches[idx].attach_id);
     send_init(r, idx);
+}
+
+void umm_router_accept_client(UMMRouter *r, UMMClient *client) {
+    accept_client_via(r, client, VIA_TCP);
 }
 
 /* Close a client: on EOF, a write error, a full queue, a write timeout, or a
@@ -2148,7 +2301,7 @@ void umm_router_step(UMMRouter *r, int timeout_ms) {
             if (ev & POLLIN) {
                 int li = -(map + 1);
                 UMMClient *c = r->listeners[li]->accept(r->listeners[li], r);
-                if (c) umm_router_accept_client(r, c);
+                if (c) accept_client_via(r, c, r->listeners[li]->via);
             }
             continue;
         }

@@ -29,6 +29,7 @@ import asyncio
 import copy
 import json
 import logging
+import os
 import struct
 import time
 from collections import deque
@@ -38,6 +39,7 @@ from typing import Callable, Dict, List, Optional, Set, Tuple
 from .core.tlv import (
     TLV, TLVBuffer, decode_one, decode_all,
     TLV_TERM, TLV_INT, TLV_STRING, TLV_JSON, TLV_MSG, TLV_SUBSPEC, TLV_MSGREF, TLV_BOOL,
+    TLV_ATTID,
     HEADER_SIZE, MWORD_IGNORE_MATCH, META_NONE,
 )
 from .core.messages import (
@@ -87,8 +89,17 @@ ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.SYS_ERROR, UMMSubType.SYS_INFO, UMMSubType.SYS_WARN,
     UMMSubType.SYS_DENIED,
     UMMSubType.LIST_AGENTS_RESPONSE, UMMSubType.LIST_TYPES_RESPONSE,
-    UMMSubType.LIST_SUBS_RESPONSE,
+    UMMSubType.LIST_SUBS_RESPONSE, UMMSubType.AGENT_FACTS,
 ))
+
+# Link sockets (see umm_link): local Unix sockets in the router's link
+# directory.  Devices a link plug-in relays connect on LINK_SOCKET; the
+# plug-in itself connects on LINK_CONTROL_SOCKET, the only place AttachFacts
+# is accepted.  Device bytes never reach the control socket, so a device
+# cannot set facts about itself.
+LINK_SOCKET         = 'link.sock'
+LINK_CONTROL_SOCKET = 'link-control.sock'
+VIA_TCP, VIA_LINK, VIA_LINK_CONTROL = 'tcp', 'link', 'link-control'
 _WRITE_BATCH_BYTES    = 64 * 1024
 
 
@@ -128,6 +139,8 @@ class AttachInfo:
     offline_dropped: int = 0   # offline-queue messages discarded at the cap
     attached:     bool = False  # ATTACH accepted on this connection
     violations:   int  = 0      # messages that failed the basic checks
+    via:          str  = VIA_TCP  # how it connected: tcp, link, link-control
+    facts:        Dict[str, str] = field(default_factory=dict)  # set by a link plug-in
 
     def is_online(self) -> bool:
         return bool(self.status & EAS_INUSE) and not bool(self.status & EAS_OFFLINE)
@@ -617,7 +630,8 @@ class UMMRouter:
                  write_timeout: float = DEFAULT_WRITE_TIMEOUT,
                  max_msg_size:  int   = MAX_MSG_SIZE,
                  max_offline_queue: int = DEFAULT_MAX_OFFLINE_QUEUE,
-                 checks:        str   = 'enforce') -> None:
+                 checks:        str   = 'enforce',
+                 link_dir:      Optional[str] = None) -> None:
         self.port      = port
         self.host      = host
         self.router_id = router_id
@@ -631,6 +645,9 @@ class UMMRouter:
         self.checks = checks
         # Plugin port: 0 = auto (agent_port + 1), -1 = disabled
         self.plugin_port = plugin_port if plugin_port != 0 else port + 1
+        # Link directory: where the link sockets live (None = no link sockets)
+        self.link_dir = link_dir
+        self._link_servers: List[asyncio.AbstractServer] = []
 
         self._registry = _global_registry
         if type_dirs:
@@ -677,10 +694,33 @@ class UMMRouter:
             paddr = self._plugin_server.sockets[0].getsockname()
             logger.info("Plugin port listening on %s:%d", paddr[0] or '*', paddr[1])
 
+        if self.link_dir:
+            await self._start_link_sockets()
+
         async with self._server:
             await self._server.serve_forever()
 
+    async def _start_link_sockets(self) -> None:
+        """Open the link sockets: owner-only Unix sockets in link_dir."""
+        if not hasattr(asyncio, 'start_unix_server'):
+            logger.warning("Link sockets need Unix sockets, which this platform "
+                           "lacks — link plug-ins cannot set facts here")
+            return
+        os.makedirs(self.link_dir, mode=0o700, exist_ok=True)
+        os.chmod(self.link_dir, 0o700)
+        for name, via in ((LINK_SOCKET, VIA_LINK), (LINK_CONTROL_SOCKET, VIA_LINK_CONTROL)):
+            path = os.path.join(self.link_dir, name)
+            if os.path.exists(path):
+                os.unlink(path)            # left by a router that did not stop cleanly
+            server = await asyncio.start_unix_server(
+                lambda r, w, via=via: self._handle_client(r, w, via), path=path)
+            os.chmod(path, 0o600)
+            self._link_servers.append(server)
+        logger.info("Link sockets in %s", self.link_dir)
+
     def stop(self) -> None:
+        for s in self._link_servers:
+            s.close()
         if self._plugin_server:
             self._plugin_server.close()
         if self._server:
@@ -690,9 +730,11 @@ class UMMRouter:
 
     async def _handle_client(self,
                               reader: asyncio.StreamReader,
-                              writer: asyncio.StreamWriter) -> None:
-        addr = writer.get_extra_info('peername')
+                              writer: asyncio.StreamWriter,
+                              via: str = VIA_TCP) -> None:
+        addr = writer.get_extra_info('peername') or via
         attach_id = self._alloc_attach(writer)
+        self._attaches[attach_id].via = via
         logger.info("Client connected from %s → attach_id=%d", addr, attach_id)
 
         conn = _ClientConn(writer, attach_id)
@@ -941,6 +983,9 @@ class UMMRouter:
             await self._svc_list_types(from_attach)
         elif st == UMMSubType.LIST_SUBS:
             await self._svc_list_subs(from_attach, msg)
+        elif st == UMMSubType.ATTACH_FACTS:
+            await self._svc_attach_facts(msg, from_attach)
+            return              # announced as AGENT_FACTS, not passed on as sent
         # All other 100+ subtypes fall through to normal pub/sub dispatch below
 
         # ALSO dispatch through normal subscription system so any agent
@@ -1486,6 +1531,8 @@ class UMMRouter:
                 "name":      name,
                 "mtype":     info.agent_mtype,
                 "online":    True,
+                "via":       info.via,
+                "facts":     dict(info.facts),
             })
 
         data = {
@@ -1501,6 +1548,54 @@ class UMMRouter:
         # correct reg_id for each subscriber — direct _deliver bypasses this.
         resp = self._make_router_msg(0, UMMSubType.LIST_AGENTS_RESPONSE, buf)
         await self._process_msg(resp, 0)
+
+    async def _svc_attach_facts(self, msg: UMMMsg, from_attach: int) -> None:
+        """
+        ATTACH_FACTS (UMM, 116): a link plug-in records facts about a device.
+
+        Payload: AttId(device) then Char("key=value") per fact.  Accepted only
+        from a connection on the link control socket, and only about a device
+        that arrived on the link socket — so neither an ordinary agent nor a
+        relayed device can set facts.  Each key replaces any earlier value; an
+        empty value removes the key.  Announced as AGENT_FACTS (UMM, 117).
+        """
+        sender = self._attaches.get(from_attach)
+        if sender is None or sender.via != VIA_LINK_CONTROL:
+            logger.warning("ATTACH_FACTS from attach %d refused: not a link plug-in "
+                           "(only the link control socket may set facts)", from_attach)
+            self._send_denied(from_attach,
+                              "AttachFacts is accepted only from a link plug-in")
+            return
+        tlvs = decode_all(msg.tdata.value) if msg.tdata and msg.tdata.value else []
+        target = None
+        facts: Dict[str, str] = {}
+        for t in tlvs:
+            if t.type_id == TLV_ATTID and len(t.value) >= 8 and target is None:
+                target = struct.unpack('!II', t.value[:8])[1]
+            elif t.type_id == TLV_STRING:
+                text = t.value.rstrip(b'\x00').decode('utf-8', 'replace')
+                key, sep, value = text.partition('=')
+                if sep and key.strip():
+                    facts[key.strip()] = value.strip()
+        info = self._attaches.get(target) if target is not None else None
+        if info is None or info.status == EAS_UNUSED or info.via != VIA_LINK:
+            logger.warning("ATTACH_FACTS from attach %d refused: attach %s did not "
+                           "arrive through a link plug-in", from_attach, target)
+            self._send_denied(from_attach,
+                              f"attach {target} did not arrive through a link plug-in")
+            return
+        for key, value in facts.items():
+            if value:
+                info.facts[key] = value
+            else:
+                info.facts.pop(key, None)
+        logger.info("Facts for attach %d: %s", target,
+                    ', '.join(f"{k}={v}" for k, v in sorted(info.facts.items())))
+        buf = TLVBuffer()
+        buf.add(TLV(type_id=TLV_ATTID, value=struct.pack('!II', self.router_id, target)))
+        for k, v in sorted(info.facts.items()):
+            buf.add(TLV(type_id=TLV_STRING, value=f"{k}={v}".encode('utf-8') + b'\x00'))
+        await self._process_msg(self._make_router_msg(0, UMMSubType.AGENT_FACTS, buf), 0)
 
     async def _svc_list_types(self, from_attach: int) -> None:
         """
@@ -2665,6 +2760,9 @@ def _main() -> None:
                         help='Extra type plugin directories (repeatable)')
     parser.add_argument('--plugin-port', type=int, default=0, dest='plugin_port',
                         help='Plugin port (default: agent port + 1; -1 to disable)')
+    parser.add_argument('--link-dir', default=None, dest='link_dir', metavar='DIR',
+                        help='Open the link sockets (link.sock, link-control.sock) in DIR '
+                             'for link plug-ins such as umm_link (Unix only)')
     parser.add_argument('--max-queue',   type=int, default=DEFAULT_MAX_QUEUE,
                         dest='max_queue',
                         help='Most messages that may wait for one slow client '
@@ -2777,6 +2875,7 @@ def _main() -> None:
         max_msg_size  = args.max_msg_size,
         max_offline_queue = args.max_offline_queue,
         checks        = args.checks,
+        link_dir      = args.link_dir,
     )
 
     try:
