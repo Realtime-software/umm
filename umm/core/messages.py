@@ -207,7 +207,8 @@ class MType(IntEnum):
     FEED_ITEM   = 15   # Feed agent — one message per new RSS/Atom item
     MS          = 16   # umm_ms  — standard input (or a pipe) as messages
     CMD         = 17   # umm_cmd — runs command lines, reports start/exit/errors
-    # 18–19 reserved for future system use
+    RELAY       = 18   # umm_relay — agents over Bluetooth and other links
+    # 19 reserved for future system use
     UTILITY     = 20   # Miscellaneous utility / information messages
 
     # Manufacturing block
