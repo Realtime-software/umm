@@ -2173,6 +2173,76 @@ def _cmd_agent_help(args, p) -> None:
     _sp.run(cmd)
 
 
+def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
+    """runumm identity new NAME [--tier privileged] | list | remove NAME | show NAME
+
+    Identities for authenticated attach (security stage 3).  "new" makes an
+    Ed25519 key pair: the private key goes to keys/NAME.key (this user only),
+    for the agent to use; the public key goes into identities.conf with its
+    tier.  Both stay on this installation — they are not part of a release.
+    """
+    import argparse as _ap
+    from umm.core import identity as _id, ed25519 as _ed
+    root = cfg.config_files[0].parent if cfg.config_files else Path(__file__).resolve().parent
+    conf, keydir = root / 'identities.conf', root / 'keys'
+
+    if sub in (None, 'list'):
+        ids = _id.load_identities(conf)
+        if not ids:
+            info(f"No identities in {conf.name} — add one with: runumm identity new NAME")
+            return 0
+        head("Identities")
+        for name, ident in sorted(ids.items()):
+            keyfile = keydir / f'{name}.key'
+            here = f"{GREEN}key here{RESET}" if keyfile.exists() else "key elsewhere"
+            print(f"  {name:<24} {ident.tier:<14} {_id.encode_key(ident.public)[:24]}…  {here}")
+        return 0
+
+    p = _ap.ArgumentParser(prog=f'runumm identity {sub}')
+    p.add_argument('name')
+    if sub == 'new':
+        p.add_argument('--tier', choices=_id.TIERS, default='authenticated')
+        p.add_argument('--force', action='store_true', help='Replace an existing identity')
+    try:
+        a = p.parse_args(rest)
+    except SystemExit:
+        return 2
+    if not _id.valid_name(a.name):
+        err(f"'{a.name}' is not a valid identity name (letters, digits, . _ - ; up to 64)")
+        return 2
+
+    if sub == 'new':
+        ids = _id.load_identities(conf)
+        if a.name in ids and not a.force:
+            err(f"Identity '{a.name}' already exists (use --force to replace it)")
+            return 1
+        seed = _ed.new_seed()
+        keyfile = keydir / f'{a.name}.key'
+        os.makedirs(keydir, mode=0o700, exist_ok=True)
+        _id.write_key(keyfile, seed)
+        _id.add_identity(conf, _id.Identity(a.name, _ed.public_key(seed), a.tier))
+        ok(f"Identity '{a.name}' ({a.tier}) added to {conf.name}")
+        info(f"Private key: {keyfile}  — give it to the agent; keep it private")
+        return 0
+    if sub == 'remove':
+        if not _id.remove_identity(conf, a.name):
+            err(f"No identity '{a.name}' in {conf.name}")
+            return 1
+        ok(f"Identity '{a.name}' removed from {conf.name}"
+           + (f" (its key file {keydir / (a.name + '.key')} is still there)"
+              if (keydir / f'{a.name}.key').exists() else ''))
+        return 0
+    if sub == 'show':
+        ident = _id.load_identities(conf).get(a.name)
+        if not ident:
+            err(f"No identity '{a.name}' in {conf.name}")
+            return 1
+        print(f"{ident.name}  {ident.tier}  {_id.encode_key(ident.public)}")
+        return 0
+    err(f"Unknown: runumm identity {sub} — use new, list, show or remove")
+    return 2
+
+
 def _resolve_conf(name: str) -> Path:
     """A bare filename means the file next to umm_ctl.py, not in the
     current directory; anything with a directory part is taken as given."""
@@ -2332,7 +2402,7 @@ This machine's own settings (router_id, a bridge address, ...):
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
-                            'killall','cleanstart','help'],
+                            'killall','cleanstart','identity','help'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -2353,10 +2423,13 @@ This machine's own settings (router_id, a bridge address, ...):
         _cmd_agent_help(args, p)
         return
 
-    if extra_args and args.command not in ('start', 'cleanstart'):
+    if extra_args and args.command not in ('start', 'cleanstart', 'identity'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
+
+    if args.command == 'identity':
+        sys.exit(cmd_identity(cfg, args.target, extra_args))
 
     if args.command == 'validate':
         cmd_validate(cfg)

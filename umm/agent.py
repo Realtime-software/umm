@@ -176,6 +176,11 @@ class UMMAgent:
         self.process_name    = process_name
         self.login           = login
         self.password        = password
+        # Identity for an authenticated attach (umm_link --auth): set with
+        # use_identity().  The link adds a challenge to INIT; we sign it.
+        self.identity: Optional[str] = None
+        self._identity_seed: Optional[bytes] = None
+        self._challenge: Optional[bytes] = None
         self.attach_flags    = flags
         self.reconnect       = reconnect
         self.reconnect_delay = reconnect_delay
@@ -328,6 +333,19 @@ class UMMAgent:
         so both directions are visible (or invisible) together.
         """
         return self._current_channel
+
+    # ── identity (security stage 3) ───────────────────────────────────────────
+
+    def use_identity(self, name: str, key: Optional[bytes] = None,
+                     key_file: Optional[str] = None) -> None:
+        """Prove this identity when attaching through an authenticating link
+        (umm_link --auth).  Give the 32-byte private key, or the key file
+        that ``runumm identity new NAME`` wrote (keys/NAME.key).  Call before
+        connect()."""
+        from .core.identity import read_key
+        if key is None:
+            key = read_key(key_file or f'keys/{name}.key')
+        self.identity, self._identity_seed = name, key
 
     # ── requests and replies: the SERVICE channel ─────────────────────────────
     #
@@ -936,10 +954,21 @@ class UMMAgent:
 
     async def _wait_for_init(self) -> None:
         while not self.attach_id.id:
+            if not self._connected:
+                raise ConnectionError("the connection closed before the router's INIT")
             await asyncio.sleep(0.01)
 
     async def _wait_for_attach_confirm(self) -> None:
         while not self._attached:
+            if not self._connected:
+                # e.g. an authenticating link (umm_link --auth) refusing an
+                # agent without a valid identity
+                raise ConnectionError(
+                    "the connection closed before the attach was confirmed"
+                    + (" — this link requires an identity (use_identity)"
+                       if self._challenge is not None and not self.identity else
+                       " — the identity was not accepted" if self._challenge is not None
+                       else ""))
             await asyncio.sleep(0.01)
 
     async def _read_loop(self) -> None:
@@ -1046,9 +1075,15 @@ class UMMAgent:
     async def _handle_control(self, msg: UMMMsg) -> None:
         st = msg.subtype
         if st == UMMSubType.INIT:
-            # Router is telling us our attach ID
+            # Router is telling us our attach ID; an authenticating link has
+            # added a challenge for us to sign (see use_identity).
+            from .core.identity import META_CHALLENGE
+            self._challenge = None
             if msg.tdata.value:
                 tlvs = decode_all(msg.tdata.value)
+                for tlv in tlvs:
+                    if tlv.type_id == 1 and tlv.meta == META_CHALLENGE:
+                        self._challenge = bytes(tlv.value)
                 for tlv in tlvs:
                     if tlv.type_id == 12:   # TLV_ATTID
                         router_id, client_id = struct.unpack("!II", tlv.value)
@@ -1086,11 +1121,24 @@ class UMMAgent:
                     value=struct.pack("!II",
                                      self.attach_id.router,
                                      self.attach_id.id)))
-        # Pack LogId (process_name + login + password, null-separated)
+        # Pack LogId (process_name + login + password, null-separated).  With
+        # an identity, the login is the identity's name.
+        login = self.identity if self.identity else self.login
         log_bytes = (self.process_name.encode() + b'\x00' +
-                     self.login.encode()        + b'\x00' +
+                     login.encode()             + b'\x00' +
                      self.password.encode()     + b'\x00')
         buf.add(TLV(type_id=15, value=log_bytes))  # TLV_LOGID
+
+        # Proof of identity, when the link asked for one (a challenge in INIT)
+        if self._challenge is not None:
+            if self.identity and self._identity_seed:
+                from .core.identity import make_proof, META_PROOF
+                proof = make_proof(self._identity_seed, self._challenge,
+                                   self.attach_id.router, self.attach_id.id, self.identity)
+                buf.add(TLV(type_id=1, value=proof, meta=META_PROOF))
+            else:
+                logger.warning("This link requires an identity (call use_identity) — "
+                               "attaching without one will be refused")
 
         # Pack primary mtype so router can include it in lifecycle notifications
         if self.agent_mtype != 0:

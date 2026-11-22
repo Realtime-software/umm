@@ -74,11 +74,14 @@ from ..capability import (make_capability, register_capability_handler,
 from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import MType, UMMSubType
 from ..core.tlv import TLV, TLV_ATTID, TLV_STRING, TLV_JSON, TLV_MSG, decode_all
+from ..core.identity import (CHALLENGE_LEN, META_CHALLENGE, META_PROOF,
+                             check_proof, load_identities)
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
 
 logger = logging.getLogger(__name__)
 
 ST_CONNECTED, ST_DISCONNECTED, ST_STATUS, ST_STATUS_REPLY = 101, 102, 103, 104
+ST_AUTH_FAILED = 111            # out: Char link · Char address · Char name · Char reason
 
 HEADER = 56          # fixed message header
 TLV_HDR = 16
@@ -235,6 +238,8 @@ class Connection:
         self.relay, self.link, self.dev, self.address = relay, link, dev, address
         self.router: Optional[socket.socket] = None
         self.attach: Tuple[int, int] = (0, 0)
+        self.identity: Optional[str] = None     # proven at attach (--auth)
+        self.tier: Optional[str] = None
         self.since = time.time()
         self.bytes_in = self.bytes_out = 0
         self._closed = threading.Event()
@@ -242,6 +247,7 @@ class Connection:
     def describe(self) -> dict:
         return {'link': self.link.bound, 'address': self.address,
                 'attach_id': f"{self.attach[0]}.{self.attach[1]}",
+                'identity': self.identity, 'tier': self.tier,
                 'since': self.since, 'to_router': self.bytes_in, 'to_device': self.bytes_out}
 
     def run(self) -> None:
@@ -261,14 +267,40 @@ class Connection:
             if first is None:
                 raise OSError('router closed before INIT')
             self.attach = self._attach_id(first)
-            self.dev.sendall(first)
-            self.bytes_out += len(first)
         except OSError as exc:
             logger.warning("%s from %s: cannot reach the router at %s: %s",
                            self.link.bound, self.address, self.relay.router_where, exc)
             self.close()
             return
-        self.relay.connected(self)
+        try:
+            if self.relay.auth:
+                # Authenticate: challenge in the INIT, proof in the ATTACH.
+                # Facts (identity, tier) go to the router before the ATTACH,
+                # so the device is never attached without them.
+                challenge = os.urandom(CHALLENGE_LEN)
+                init = _with_challenge(first, challenge)
+                self.dev.sendall(init)
+                self.bytes_out += len(init)
+                self.dev.settimeout(15)
+                attach = self._read_message(self.dev)
+                self.dev.settimeout(None)
+                ok, name, why = self.relay.check_attach(attach, challenge, self.attach)
+                if not ok:
+                    self.relay.auth_failed(self, name, why)
+                    self.close()
+                    return
+                self.identity, self.tier = name, self.relay.identities[name].tier
+                self.relay.connected(self)
+                self.router.sendall(attach)
+                self.bytes_in += len(attach)
+            else:
+                self.dev.sendall(first)
+                self.bytes_out += len(first)
+                self.relay.connected(self)
+        except (OSError, ValueError) as exc:
+            logger.warning("%s from %s: %s", self.link.bound, self.address, exc)
+            self.close()
+            return
         t = threading.Thread(target=self._pump, args=(self.router, self.dev, 'out'), daemon=True)
         t.start()
         self._pump(self.dev, self.router, 'in')
@@ -351,6 +383,13 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.host, self.port = args.host, args.port
         self.links = [Link(spec) for spec in args.listen]
         self.allow: Optional[set] = self._load_allow(args.allow) if args.allow else None
+        self.auth = bool(args.auth)
+        self.identities = {}
+        if self.auth:
+            if not args.link_dir:
+                raise ValueError("--auth needs --link-dir: the proven identity is recorded "
+                                 "with the router as facts")
+            self.identities = load_identities(args.identities)
         self.conns: List[Connection] = []
         self.lock = threading.Lock()
         self.agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
@@ -437,12 +476,56 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         """Tell the router what we know about the device (AttachFacts, UMM 116)."""
         if not self.link_socket:
             return
+        facts = [f"link={conn.link.bound}", f"address={conn.address}"]
+        if conn.identity:
+            facts += [f"identity={conn.identity}", f"tier={conn.tier}"]
         try:
             self.agent.send(int(MType.UMM), int(UMMSubType.ATTACH_FACTS), [
-                TLV(type_id=TLV_ATTID, value=struct.pack('!II', *conn.attach)),
-                _text(f"link={conn.link.bound}"), _text(f"address={conn.address}")])
+                TLV(type_id=TLV_ATTID, value=struct.pack('!II', *conn.attach))]
+                + [_text(f) for f in facts])
         except Exception as exc:
             logger.warning("facts for attach %d.%d not sent: %s", *conn.attach, exc)
+
+    # ── authentication (--auth) ───────────────────────────────────────────────
+
+    def check_attach(self, attach: Optional[bytes], challenge: bytes,
+                     att: Tuple[int, int]) -> Tuple[bool, str, str]:
+        """(ok, identity name, reason) for the device's ATTACH."""
+        if attach is None:
+            return False, '', 'closed before attaching'
+        mtype, subtype = struct.unpack('!ii', attach[44:52])
+        if mtype != int(MType.UMM) or subtype != int(UMMSubType.ATTACH):
+            return False, '', f'first message was ({mtype},{subtype}), not ATTACH'
+        length = struct.unpack('!I', attach[HEADER + 12:HEADER + 16])[0]
+        name, proof = '', None
+        for t in decode_all(attach[HEADER + TLV_HDR:HEADER + TLV_HDR + length]):
+            if t.type_id == 15:                     # LogId: process \0 login \0 password
+                parts = bytes(t.value).split(b'\x00')
+                name = parts[1].decode('utf-8', 'replace') if len(parts) > 1 else ''
+            elif t.type_id == 1 and t.meta == META_PROOF:
+                proof = bytes(t.value)
+        if not name:
+            return False, '', 'no identity given'
+        if proof is None:
+            return False, name, 'no proof of identity'
+        try:
+            self.identities = load_identities(self.args.identities)   # picks up new ones
+        except (OSError, ValueError) as exc:
+            return False, name, f'cannot read {self.args.identities}: {exc}'
+        if name not in self.identities:
+            return False, name, 'unknown identity'
+        if not check_proof(self.identities[name], challenge, att[0], att[1], name, proof):
+            return False, name, 'proof does not match'
+        return True, name, ''
+
+    def auth_failed(self, conn: Connection, name: str, why: str) -> None:
+        logger.warning("AUTH FAILED %s from %s%s: %s", conn.link.bound, conn.address,
+                       f" as '{name}'" if name else '', why)
+        try:
+            self.agent.send(self.mtype, ST_AUTH_FAILED,
+                            [_text(conn.link.bound), _text(conn.address), _text(name), _text(why)])
+        except Exception as exc:
+            logger.debug("AuthFailed not sent: %s", exc)
 
     def _event(self, subtype: int, conn: Connection) -> None:
         try:
@@ -465,6 +548,14 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.agent.run()
 
 
+def _with_challenge(init: bytes, challenge: bytes) -> bytes:
+    """The router's INIT with a Challenge field added to its payload."""
+    length = struct.unpack('!I', init[HEADER + 12:HEADER + 16])[0]
+    inner = init[HEADER + TLV_HDR:HEADER + TLV_HDR + length]
+    inner += TLV(type_id=1, value=challenge, meta=META_CHALLENGE).encode()
+    return init[:HEADER] + TLV(type_id=TLV_MSG, value=inner).encode()
+
+
 def _text(s: str) -> TLV:
     return TLV(type_id=TLV_STRING, value=s.encode('utf-8', 'replace') + b'\x00')
 
@@ -480,6 +571,11 @@ def main(argv=None) -> int:
                         "connected through its link socket and their facts recorded")
     p.add_argument('--allow', metavar='FILE',
                    help='Accept only the device addresses listed in FILE')
+    p.add_argument('--auth', action='store_true',
+                   help='Require every device to prove an identity listed in the identities '
+                        'file (security stage 3): a challenge in INIT, a signed proof in ATTACH')
+    p.add_argument('--identities', default='identities.conf', metavar='FILE',
+                   help='Identities for --auth (default: identities.conf, beside umm.conf)')
     p.add_argument('--no-sdp', action='store_true',
                    help='For rfcomm links, use a plain socket rather than registering '
                         'a Serial Port service with BlueZ (macOS clients need the record)')

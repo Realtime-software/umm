@@ -21,3 +21,7 @@ dist/
 
 # This machine's own settings (see umm.local.conf.example)
 *.local.conf
+
+# This installation's identities and private keys (runumm identity ...)
+identities.conf
+keys/
