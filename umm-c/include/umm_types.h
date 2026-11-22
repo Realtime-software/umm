@@ -94,6 +94,7 @@ extern "C" {
 #define TLV_ROUTER_ID 17
 #define TLV_JSON      18
 #define TLV_SUBSPEC   19
+#define TLV_BITS      20    /* 32-bit unsigned set of flags; and/or/nand/nor */
 
 /* ── TLV constants ────────────────────────────────────────────────────────── */
 
@@ -117,6 +118,11 @@ typedef enum {
     MATCH_WITHIN    = 11,
     MATCH_WITHIN_3D = 12,
     MATCH_BBOX      = 13,
+    /* Bits: the gate is applied to the bits the mask picks out */
+    MATCH_AND       = 14,   /* every masked bit set:          (v & m) == m */
+    MATCH_OR        = 15,   /* at least one masked bit set:   (v & m) != 0 */
+    MATCH_NAND      = 16,   /* at least one masked bit clear: (v & m) != m */
+    MATCH_NOR       = 17,   /* no masked bit set:             (v & m) == 0 */
 } UMMMatchOp;
 
 /* ── message fixed header size ────────────────────────────────────────────── */

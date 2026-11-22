@@ -126,6 +126,15 @@ OP_MAP = {
     "*=":       MatchOp.WILDCARD,
     "*!=":      5,
     "contains": MatchOp.CONTAINS,
+    # Bits
+    "and":      MatchOp.AND,
+    "or":       MatchOp.OR,
+    "nand":     MatchOp.NAND,
+    "nor":      MatchOp.NOR,
+    "AND":      MatchOp.AND,
+    "OR":       MatchOp.OR,
+    "NAND":     MatchOp.NAND,
+    "NOR":      MatchOp.NOR,
 }
 
 # ── TLV argument parser ───────────────────────────────────────────────────────

@@ -398,8 +398,10 @@ const TYPES=[
   {id:16,n:'MsgRef',   ops:['=','!=']},
   {id:17,n:'RouterId', ops:['=','!=']},
   {id:18,n:'JSON',     ops:['=','!=','CI=','CI!=','*=','*!=','contains','soundslike']},
+  {id:20,n:'Bits',     ops:['=','!=','and','or','nand','nor']},   // value: 0x105, 0b101, 261 or bits:0,2,8
 ];
-const OPM={'=':0,'!=':1,'>':2,'<':3,'>=':4,'<=':5,'CI=':2,'CI!=':3,'*=':7,'contains':6,'soundslike':8,'before':9,'after':10};
+const OPM={'=':0,'!=':1,'>':2,'<':3,'>=':4,'<=':5,'CI=':2,'CI!=':3,'*=':7,'contains':6,'soundslike':8,'before':9,'after':10,
+           'and':14,'or':15,'nand':16,'nor':17};
 
 // Meta registry — populated from list_types_response (type_id → [{meta,name},...])
 const META_BY_TYPE={};

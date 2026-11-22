@@ -96,6 +96,14 @@ bool tlv_encode_int(uint8_t *buf, size_t buf_size, size_t *offset,
                       (const uint8_t *)&be, sizeof be);
 }
 
+bool tlv_encode_bits(uint8_t *buf, size_t buf_size, size_t *offset,
+                     uint32_t value, uint32_t match, uint32_t meta)
+{
+    uint32_t be = htonl(value);
+    return tlv_encode(buf, buf_size, offset, TLV_BITS, match, meta,
+                      (const uint8_t *)&be, sizeof be);
+}
+
 bool tlv_encode_float(uint8_t *buf, size_t buf_size, size_t *offset,
                       double value, uint32_t match, uint32_t meta)
 {
@@ -262,6 +270,14 @@ bool tlv_get_int(const UMMTLV *tlv, int32_t *out) {
     int32_t v;
     memcpy(&v, tlv->value, 4);
     *out = i32_from_be(v);
+    return true;
+}
+
+bool tlv_get_bits(const UMMTLV *tlv, uint32_t *out) {
+    if (!tlv || tlv->length < 4) return false;
+    uint32_t v;
+    memcpy(&v, tlv->value, 4);
+    *out = ntohl(v);
     return true;
 }
 

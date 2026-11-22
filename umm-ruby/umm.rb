@@ -34,9 +34,12 @@ module UMM
   LOGID  = 15
   JSON_T = 18
   SUBSPEC = 19
+  BITS   = 20    # 32 flags, unsigned
 
   # ── Match words (Volume 2, Table 3.2) ──────────────────────────────────────
   EQ = 0; NE = 1; GT = 2; LT = 3; GE = 4; LE = 5
+  # Bits: the gate is applied to the bits the mask picks out
+  AND = 14; OR = 15; NAND = 16; NOR = 17
   IGNORE = 0xFFFFFFFF
 
   # ── Channels (Volume 2, Table 4.1) ─────────────────────────────────────────
@@ -67,7 +70,7 @@ module UMM
     def to_ruby
       case type
       when INT    then value.unpack1('l>')
-      when UINT   then value.unpack1('N')
+      when UINT, BITS then value.unpack1('N')
       when SHORT  then value.unpack1('s>')
       when USHORT then value.unpack1('n')
       when FLOAT  then value.unpack1('G')
@@ -92,6 +95,7 @@ module UMM
   # subscription criteria.
   def self.int(v, meta: 0, match: 0)    Field.new(INT,   [v].pack('l>'), meta, match) end
   def self.uint(v, meta: 0, match: 0)   Field.new(UINT,  [v].pack('N'),  meta, match) end
+  def self.bits(v, meta: 0, match: 0)   Field.new(BITS,  [v].pack('N'),  meta, match) end   # in criteria, v is the mask
   def self.float(v, meta: 0, match: 0)  Field.new(FLOAT, [v].pack('G'),  meta, match) end
   def self.bool(v, meta: 0, match: 0)   Field.new(BOOL,  [v ? 1 : 0].pack('N'), meta, match) end   # as the Python library sends it
   def self.string(v, meta: 0, match: 0) Field.new(CHAR,  v.to_s.b + "\0", meta, match) end

@@ -64,6 +64,14 @@ bool tlv_encode_int(uint8_t *buf, size_t buf_size, size_t *offset,
                     int32_t value, uint32_t match, uint32_t meta);
 
 /**
+ * Encode a Bits TLV (TLV_BITS: 32 flags, unsigned, big-endian).  In a
+ * subscription, value is the mask and match one of MATCH_AND / MATCH_OR /
+ * MATCH_NAND / MATCH_NOR (or MATCH_EQ / MATCH_NE for the whole word).
+ */
+bool tlv_encode_bits(uint8_t *buf, size_t buf_size, size_t *offset,
+                     uint32_t value, uint32_t match, uint32_t meta);
+
+/**
  * Encode a 64-bit IEEE-754 double TLV (TLV_FLOAT, big-endian).
  */
 bool tlv_encode_float(uint8_t *buf, size_t buf_size, size_t *offset,
@@ -141,6 +149,9 @@ bool tlv_find(const uint8_t *buf, size_t buf_len,
 
 /** Extract signed 32-bit int from a TLV_INT value.  Returns false if wrong size. */
 bool tlv_get_int(const UMMTLV *tlv, int32_t *out);
+
+/** Extract the 32 flags from a TLV_BITS value.  Returns false if wrong size. */
+bool tlv_get_bits(const UMMTLV *tlv, uint32_t *out);
 
 /** Extract double from a TLV_FLOAT value (8 bytes, big-endian IEEE-754). */
 bool tlv_get_float(const UMMTLV *tlv, double *out);

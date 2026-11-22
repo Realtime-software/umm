@@ -390,6 +390,23 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
         bool sv = tlv_bool_value(sub_tlv->value, sub_tlv->length);
         return (op == MATCH_EQ) ? (mv == sv) : (mv != sv);
     }
+    case TLV_BITS: {
+        /* A set of flags, not a number: no ordering.  The subscription's
+         * value is the mask; as in the Python BitsType. */
+        if (msg_tlv->length < 4 || sub_tlv->length < 4) return false;
+        uint32_t v, m;
+        memcpy(&v, msg_tlv->value, 4); v = ntohl(v);
+        memcpy(&m, sub_tlv->value, 4); m = ntohl(m);
+        switch (op) {
+        case MATCH_EQ:   return v == m;
+        case MATCH_NE:   return v != m;
+        case MATCH_AND:  return (v & m) == m;
+        case MATCH_OR:   return (v & m) != 0;
+        case MATCH_NAND: return (v & m) != m;
+        case MATCH_NOR:  return (v & m) == 0;
+        default:         return false;
+        }
+    }
     case TLV_STRING:
         return match_text(msg_tlv, sub_tlv, op);
     case TLV_COORD:

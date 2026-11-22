@@ -46,6 +46,8 @@ pub const LOGID: u32 = 15;
 pub const ROUTERID: u32 = 17;
 pub const JSON: u32 = 18;
 pub const SUBSPEC: u32 = 19;
+/// 32 flags, unsigned; matched with [`Op::And`], [`Op::Or`], [`Op::Nand`], [`Op::Nor`].
+pub const BITS: u32 = 20;
 
 // ── Channels (Volume 2, Table 4.1) ───────────────────────────────────────────
 pub const CH_ALL: u8 = 0;
@@ -77,6 +79,14 @@ pub enum Op {
     Lt = 3,
     Ge = 4,
     Le = 5,
+    /// Bits: every bit in the mask is set (`value & mask == mask`).
+    And = 14,
+    /// Bits: at least one bit in the mask is set (`value & mask != 0`).
+    Or = 15,
+    /// Bits: at least one bit in the mask is clear (`value & mask != mask`).
+    Nand = 16,
+    /// Bits: no bit in the mask is set (`value & mask == 0`).
+    Nor = 17,
     /// Present, but not compared.
     Ignore = 0xFFFF_FFFF,
 }
@@ -111,6 +121,8 @@ impl Field {
     }
     pub fn int(v: i32) -> Field { Field::new(INT, v.to_be_bytes().to_vec()) }
     pub fn uint(v: u32) -> Field { Field::new(UINT, v.to_be_bytes().to_vec()) }
+    /// A set of 32 flags. In criteria, the value is the mask: `Field::bits(0b101).matching(Op::And)`.
+    pub fn bits(v: u32) -> Field { Field::new(BITS, v.to_be_bytes().to_vec()) }
     pub fn float(v: f64) -> Field { Field::new(FLOAT, v.to_be_bytes().to_vec()) }
     /// Four bytes, 0 or 1, as the Python library sends it.
     pub fn bool(v: bool) -> Field { Field::new(BOOL, (v as u32).to_be_bytes().to_vec()) }
@@ -218,6 +230,8 @@ impl Message {
     /// The n-th Int, counting only Ints.
     pub fn int(&self, n: usize) -> Option<i32> { self.field(INT, n)?.as_int() }
     pub fn uint(&self, n: usize) -> Option<u32> { self.field(UINT, n)?.as_uint() }
+    /// The n-th Bits field, counting only Bits.
+    pub fn bits(&self, n: usize) -> Option<u32> { self.field(BITS, n)?.as_uint() }
     pub fn float(&self, n: usize) -> Option<f64> { self.field(FLOAT, n)?.as_float() }
     pub fn bool(&self, n: usize) -> Option<bool> { self.field(BOOL, n).map(Field::as_bool) }
     pub fn string(&self, n: usize) -> Option<&str> { self.field(CHAR, n)?.as_str() }
@@ -571,6 +585,7 @@ mod tests {
         let fields = vec![
             Field::int(7).meta(4), Field::bool(true), Field::float(2.5),
             Field::string("héllo"), Field::uint(9).matching(Op::Ge), Field::router_id(1, 2),
+            Field::bits(0x8000_0105).matching(Op::Nand),
         ];
         let back = decode_fields(&encode_fields(&fields));
         assert_eq!(back, fields);

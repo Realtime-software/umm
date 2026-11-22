@@ -79,6 +79,12 @@ class MatchOp(IntEnum):
     WITHIN   = 11  # within range / radius (2D)
     WITHIN_3D = 12 # within 3D sphere radius
     BBOX     = 13  # within 2D axis-aligned bounding box
+    # Bits: the gate is applied to the bits picked out by the criterion's
+    # mask, and the message matches when the result is true.
+    AND      = 14  # every masked bit set           value & mask == mask
+    OR       = 15  # at least one masked bit set    value & mask != 0
+    NAND     = 16  # at least one masked bit clear  value & mask != mask
+    NOR      = 17  # no masked bit set              value & mask == 0
 
 
 OP_SYMBOLS: Dict[MatchOp, str] = {
@@ -96,6 +102,10 @@ OP_SYMBOLS: Dict[MatchOp, str] = {
     MatchOp.WITHIN:   "within",
     MatchOp.WITHIN_3D: "within3d",
     MatchOp.BBOX:     "bbox",
+    MatchOp.AND:      "and",
+    MatchOp.OR:       "or",
+    MatchOp.NAND:     "nand",
+    MatchOp.NOR:      "nor",
 }
 
 # Special M-word value — not a MatchOp, so kept outside the enum.

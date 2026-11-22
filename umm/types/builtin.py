@@ -20,7 +20,7 @@ from ..core.tlv import (
     TLV_TERM, TLV_RAW, TLV_INT, TLV_UINT, TLV_SHORT, TLV_USHORT,
     TLV_FLOAT, TLV_BOOL, TLV_STRING, TLV_UTIME, TLV_METADATA,
     TLV_MSG, TLV_SUBSPEC, TLV_ATTID, TLV_COORD, TLV_LOGID, TLV_MSGREF,
-    TLV_ROUTER_ID, TLV_JSON,
+    TLV_ROUTER_ID, TLV_JSON, TLV_BITS,
 )
 from ._base import BaseUMMType, MatchOp
 
@@ -685,6 +685,72 @@ class RouterIdType(BaseUMMType):
         return cls.make_tlv(0, 0)
 
 
+# ── Bits ──────────────────────────────────────────────────────────────────────
+
+class BitsType(BaseUMMType):
+    """
+    A set of flags: 32 bits, unsigned, big-endian (wire-identical to UInt).
+
+    It is not a number, so it has no ordering operators.  The bit operators
+    apply a logic gate to the bits picked out by the subscription's value
+    (the mask), and the message matches when the result is true:
+
+        AND   every masked bit is set        value & mask == mask
+        OR    at least one masked bit is set value & mask != 0
+        NAND  at least one masked bit clear  value & mask != mask
+        NOR   no masked bit is set           value & mask == 0
+
+    ``=`` and ``!=`` compare the whole word, every bit.
+
+    Text: hexadecimal, ``0x00000105``.  from_text also takes decimal,
+    ``0b…`` binary, and a list of bit numbers, ``bits:0,2,8``.
+    """
+    TYPE_ID     = TLV_BITS
+    TYPE_NAME   = "Bits"
+    DESCRIPTION = "Set of 32 flags (unsigned); matched with and / or / nand / nor"
+    MATCH_OPS   = {
+        MatchOp.EQ:   lambda v, m: v == m,
+        MatchOp.NE:   lambda v, m: v != m,
+        MatchOp.AND:  lambda v, m: v & m == m,
+        MatchOp.OR:   lambda v, m: v & m != 0,
+        MatchOp.NAND: lambda v, m: v & m != m,
+        MatchOp.NOR:  lambda v, m: v & m == 0,
+    }
+    OP_TEXT = {
+        "=":    int(MatchOp.EQ),
+        "!=":   int(MatchOp.NE),
+        "and":  int(MatchOp.AND),
+        "or":   int(MatchOp.OR),
+        "nand": int(MatchOp.NAND),
+        "nor":  int(MatchOp.NOR),
+    }
+
+    def pack(self, value: int) -> bytes:
+        return struct.pack('!I', int(value) & 0xFFFFFFFF)
+
+    def unpack(self, data: bytes) -> int:
+        return struct.unpack('!I', data[:4])[0]
+
+    def to_text(self, value: int) -> str:
+        return f"0x{value:08X}"
+
+    def from_text(self, text: str) -> int:
+        text = text.strip()
+        if text.lower().startswith('bits:'):
+            v = 0
+            for n in text[5:].split(','):
+                if n.strip():
+                    b = int(n)
+                    if not 0 <= b <= 31:
+                        raise ValueError(f"bit number {b} is outside 0-31")
+                    v |= 1 << b
+            return v
+        v = int(text, 0)                 # 261, 0x105, 0b100000101
+        if not 0 <= v <= 0xFFFFFFFF:
+            raise ValueError(f"Bits value {text!r} does not fit in 32 bits")
+        return v
+
+
 # ── registry of all built-in types ───────────────────────────────────────────
 
 BUILTIN_TYPES: list[type[BaseUMMType]] = [
@@ -704,4 +770,5 @@ BUILTIN_TYPES: list[type[BaseUMMType]] = [
     LogIdType,
     MsgRefType,
     RouterIdType,
+    BitsType,
 ]

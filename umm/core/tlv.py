@@ -71,6 +71,7 @@ TLV_TEST      = 16
 TLV_ROUTER_ID = 17   # RouterId: site(2, NBO) + node(2, NBO)  — inter-router addressing
 TLV_JSON      = 18   # JSON: null-terminated UTF-8 JSON string — wire-identical to Char
 TLV_SUBSPEC   = 19   # Subscription spec: mtype(4,NBO) + subtype(4,NBO) + match_bytes
+TLV_BITS      = 20   # Bits: 32-bit unsigned set of flags (NBO); matched with AND/OR/NAND/NOR
 
 # Default match-word (no operator) and meta-word (absent) values
 MWORD_NONE         = 0

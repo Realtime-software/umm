@@ -7,12 +7,13 @@
 //! (Volume 3, Chapter 10); 0.0 means whichever router is across the bridge.
 //! Each line shows mtype, subtype, the router it came from, and the fields.
 
-use umm::{Agent, Field, Options, CH_APP, BOOL, CHAR, FLOAT, INT, ROUTERID, UINT};
+use umm::{Agent, Field, Options, CH_APP, BITS, BOOL, CHAR, FLOAT, INT, ROUTERID, UINT};
 
 fn show(f: &Field) -> String {
     let v = match f.type_id {
         INT => f.as_int().map(|v| v.to_string()),
         UINT => f.as_uint().map(|v| v.to_string()),
+        BITS => f.as_uint().map(|v| format!("0x{v:08X}")),
         FLOAT => f.as_float().map(|v| v.to_string()),
         BOOL => Some(f.as_bool().to_string()),
         CHAR => f.as_str().map(|s| format!("{s:?}")),
