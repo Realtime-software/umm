@@ -102,6 +102,11 @@ CYAN   = '\033[0;36m'
 BOLD   = '\033[1m'
 RESET  = '\033[0m'
 
+# Plain text into a pipe or file (umm_cmd running "runumm status | umm_ms",
+# a log), or when NO_COLOR is set.
+if not sys.stdout.isatty() or os.environ.get('NO_COLOR'):
+    RED = GREEN = YELLOW = CYAN = BOLD = RESET = ''
+
 # ── cross-platform process utilities ─────────────────────────────────────────
 # Windows does not support os.kill(pid, 0) for existence checks, has no
 # SIGKILL, and pgrep/ps are unavailable. These helpers work on both platforms.

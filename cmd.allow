@@ -15,3 +15,13 @@ hostname | umm_ms *
 ps aux | umm_ms *
 tail -n * /var/log/* | umm_ms *
 systemctl status * | umm_ms *
+
+# Start, stop and check this system's agents from another machine. umm_cmd
+# runs in the project folder, so ./runumm is this installation's runumm.
+# "stop core" or "stop umm_cmd" stops umm_cmd too, ending remote control
+# until the system is started again on this machine.
+# ./runumm status | umm_ms *
+# ./runumm status * | umm_ms *
+# ./runumm start * | umm_ms *
+# ./runumm stop * | umm_ms *
+# ./runumm restart * | umm_ms *
