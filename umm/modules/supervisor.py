@@ -58,6 +58,8 @@ Messages published by the supervisor
 Messages accepted by the supervisor
 -------------------------------------
     (12, 101)  StartAgent   Char(command) [Int(flags)]
+                            — off unless --allow-start FILE lists the command
+                              lines it may run (patterns as in cmd.allow)
     (12, 102)  StopAgent    Char(name)
     (12, 103)  RestartAgent Char(name)
     (12, 104)  AgentStatus  — response on (-3, ?) future; logs for now
@@ -384,7 +386,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                  max_restarts: int   = DEFAULT_MAX_RESTARTS,
                  name:         str   = 'Supervisor',
                  agent_type:   Optional[int] = None,
-                 gui_port:     int   = 8765) -> None:
+                 gui_port:     int   = 8765,
+                 allow_start:  Optional[str] = None,
+                 gui_host:     str   = 'localhost') -> None:
         # One supervisor per process: --type moves this module's mtype.
         global MT_SUPERVISOR
         if agent_type is not None:
@@ -394,6 +398,14 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self.config_path  = config
         self.max_restarts = max_restarts
         self.gui_port     = gui_port
+        self.gui_host     = gui_host
+        # StartAgent runs a command line sent by any agent, so it is off
+        # unless an allow-file names the command lines it may run (the same
+        # patterns as umm_cmd's cmd.allow).
+        self._allow_start = None
+        if allow_start:
+            from .cmd import AllowList
+            self._allow_start = AllowList.load(allow_start)
 
         self._client = UMMAgent(host=host, port=port,
                                 process_name=name,
@@ -508,11 +520,12 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
     def _launch(self, agent: ManagedAgent, is_restart: bool = False) -> None:
         """Start an agent process."""
-        # Substitute {router}, {port} and {gui_port} placeholders
+        # Substitute {router}, {port}, {gui_port} and {gui_host} placeholders
         command = (agent.command
                    .replace('{router}',   self.host)
                    .replace('{port}',     str(self.port))
-                   .replace('{gui_port}', str(self.gui_port)))
+                   .replace('{gui_port}', str(self.gui_port))
+                   .replace('{gui_host}', self.gui_host))
 
         # Inject --permanent for CRITICAL agents if not already present
         if (agent.policy & AgentPolicy.CRITICAL and
@@ -838,6 +851,13 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         if not command:
             logger.warning("StartAgent: empty command — ignored")
             return
+        if self._allow_start is None:
+            logger.warning("StartAgent REFUSED %r: StartAgent is off — start the "
+                           "supervisor with --allow-start FILE to enable it", command)
+            return
+        if not self._allow_start.permits(command):
+            logger.warning("StartAgent REFUSED %r: not in the allow-file", command)
+            return
 
         policy = AgentPolicy(flags_int & 0x07)
         name   = _derive_name(command)
@@ -1038,6 +1058,12 @@ def _main() -> None:
                         f'(default: {DEFAULT_MAX_RESTARTS})')
     p.add_argument('--gui-port', type=int, default=8765, dest='gui_port',
                    help='Value for {gui_port} in supervisor.conf (default: 8765)')
+    p.add_argument('--gui-host', default='localhost', dest='gui_host',
+                   help='Value for {gui_host} in supervisor.conf (default: localhost)')
+    p.add_argument('--allow-start', metavar='FILE', dest='allow_start',
+                   help='Enable StartAgent (12,101) for command lines matching the '
+                        'patterns in FILE (as in cmd.allow). Without it StartAgent '
+                        'is refused: any agent could otherwise run any program.')
     args = parse_standard(p)
 
     if args.version:
@@ -1055,6 +1081,8 @@ def _main() -> None:
         name         = args.name,
         agent_type   = args.type,
         gui_port     = args.gui_port,
+        allow_start  = args.allow_start,
+        gui_host     = args.gui_host,
     )
     apply_permanent(sup._client, args)
     sup._debug_flag = args.debug

@@ -76,6 +76,26 @@ if _default_project.exists():
     from umm.project import load_project as _load_project
     _load_project(_default_project, names=_names)
 
+def _same_origin(origin: Optional[str], host: Optional[str]) -> bool:
+    """True if a WebSocket request comes from one of this console's own pages.
+
+    Browsers send Origin (the page's scheme://host:port) and Host (the
+    address they connected to); a page served by this console has the two
+    equal.  No Origin means a program, not a browser page: allowed.  The
+    value "null" (a page opened from a file, or a sandboxed frame) is not.
+    """
+    if not origin:
+        return True
+    from urllib.parse import urlsplit
+    try:
+        parts = urlsplit(origin)
+    except ValueError:
+        return False
+    if parts.scheme not in ('http', 'https') or not parts.netloc or not host:
+        return False
+    return parts.netloc.lower() == host.strip().lower()
+
+
 def _mtype_name(mtype: int) -> str:
     return _names.mtype_name(mtype)
 
@@ -407,10 +427,12 @@ class ClientSession:
 
 class GUIServer:
     def __init__(self, umm_host: str, umm_port: int, gui_port: int,
-                 mtype: int = int(MType.GUI), permanent: bool = False) -> None:
+                 mtype: int = int(MType.GUI), permanent: bool = False,
+                 gui_host: str = 'localhost') -> None:
         self.umm_host  = umm_host
         self.umm_port  = umm_port
         self.gui_port  = gui_port
+        self.gui_host  = gui_host     # interface the console listens on
         self.mtype     = mtype        # each browser session's agent uses this
         self.permanent = permanent
         # One ClientSession per connected WebSocket.
@@ -968,11 +990,6 @@ class GUIServer:
                 raw_path = args[0]
                 headers  = args[1]
 
-            if (headers.get('Upgrade', '') or '').lower() == 'websocket':
-                return None
-
-            path = raw_path.split('?')[0]
-
             def respond(content: bytes, status: int = 200,
                         content_type: str = 'text/html; charset=utf-8'):
                 hdrs = [
@@ -986,6 +1003,20 @@ class GUIServer:
                     return Response(status, _HTTPStatus(status).phrase,
                                     Headers(hdrs), content)
                 return (_HTTPStatus(status), hdrs, content)   # legacy tuple form
+
+            if (headers.get('Upgrade', '') or '').lower() == 'websocket':
+                # A browser names the page that opened the connection.  Only
+                # this console's own pages may connect: otherwise any web site
+                # the user visits could drive the bus through their browser.
+                # (Non-browser clients send no Origin and are let through.)
+                if not _same_origin(headers.get('Origin'), headers.get('Host')):
+                    logger.warning("console: refused a connection from %s",
+                                   headers.get('Origin'))
+                    return respond(b'Forbidden: open the console from its own address\n',
+                                   403, 'text/plain; charset=utf-8')
+                return None
+
+            path = raw_path.split('?')[0]
 
             def html_response(content: bytes, status: int = 200):
                 return respond(content, status, 'text/html; charset=utf-8')
@@ -1047,12 +1078,17 @@ class GUIServer:
                     return html_response(candidate.read_bytes())
             return html_response(b'<h1>404 Not Found</h1>', 404)
 
+        # 'all' (or '') means every interface; anything else is one address.
+        bind = None if self.gui_host in ('', 'all', '*') else self.gui_host
+        local = bind in ('localhost', '127.0.0.1', '::1')
         print(f"\nUMM GUI ready  ->  http://localhost:{self.gui_port}"
               f"   (websockets {getattr(websockets, '__version__', '?')})")
+        print("Listening on   ->  " + ('this machine only (gui_host = localhost)' if local
+              else f"{bind or 'every interface'} — open to the network; UMM has no login yet"))
         print(f"UMM Router     ->  {self.umm_host}:{self.umm_port}")
         print("Each browser tab connects as its own UMM agent.\n")
 
-        async with websockets.serve(self.handle_ws, "", self.gui_port,
+        async with websockets.serve(self.handle_ws, bind, self.gui_port,
                                     process_request=process_request,
                                     reuse_address=True):
             await asyncio.Future()
@@ -1066,6 +1102,9 @@ def main() -> None:
     p = standard_parser('UMM GUI Server', default_type=int(MType.GUI),
                         default_name='UMMGui')
     p.add_argument('--gui-port', type=int, default=8765)
+    p.add_argument('--gui-host', default='localhost', metavar='HOST',
+                   help="Interface the console listens on (default: localhost, this "
+                        "machine only; 'all' for every interface — UMM has no login yet)")
     p.add_argument('--names',    default=None,
                    help='Extra names file to load (in addition to umm_names.conf)')
     p.add_argument('--project',  default=None, action='append', metavar='FILE',
@@ -1088,7 +1127,8 @@ def main() -> None:
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
     server = GUIServer(args.host, args.port, args.gui_port,
-                       mtype=args.type, permanent=args.permanent)
+                       mtype=args.type, permanent=args.permanent,
+                       gui_host=args.gui_host)
     try:
         asyncio.run(server.serve())
     except KeyboardInterrupt:

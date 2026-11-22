@@ -535,6 +535,7 @@ class Config:
     router_id:     str           = '1.1'      # site.node format
     log_dir:       Path          = Path('logs')
     gui_port:      int           = 8765
+    gui_host:      str           = 'localhost'  # console interface; 'all' = every one
     python:        str           = 'python3'
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
     port_b:        int           = 5300
@@ -713,6 +714,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.port      = int(s.get('port',  '5300'))
         cfg.router_id = s.get('router_id', cfg.router_id)
         cfg.gui_port  = int(s.get('gui_port', '8765'))
+        cfg.gui_host  = s.get('gui_host', 'localhost').strip() or 'localhost'
         cfg.python    = s.get('python',   'python3')
         cfg.router_b  = s.get('router_b', '').strip()
         cfg.port_b    = int(s.get('port_b', '5300'))
@@ -1040,6 +1042,8 @@ class ProcessManager:
             # Only add --gui-port if not already in agent options
             if '--gui-port' not in agent.options:
                 cmd += ['--gui-port', str(cfg.gui_port)]
+            if '--gui-host' not in agent.options:
+                cmd += ['--gui-host', cfg.gui_host]
             cmd += agent.options
             if extra_args:
                 cmd += extra_args
@@ -1121,7 +1125,7 @@ class ProcessManager:
             return cmd
         elif mod == 'umm.modules.supervisor':
             cmd += ['--router', cfg.router, '--port', str(cfg.port),
-                    '--gui-port', str(cfg.gui_port)]
+                    '--gui-port', str(cfg.gui_port), '--gui-host', cfg.gui_host]
             # Resolve --config path relative to umm.conf directory
             for i, opt in enumerate(agent.options):
                 if opt == '--config' and i + 1 < len(agent.options):
