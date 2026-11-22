@@ -626,9 +626,16 @@ class Config:
             if not exe.is_absolute():
                 exe = Path(__file__).parent / exe
             if not exe.exists():
-                issues.append(
-                    f"ERROR  [{agent.name}] binary={agent.module!r} — "
-                    f"file not found (resolved: {exe})")
+                if agent.is_manual:
+                    # An optional agent that has not been built yet (the COBOL
+                    # services, the Rust pump): only a problem if started.
+                    issues.append(
+                        f"WARN   [{agent.name}] binary={agent.module!r} — "
+                        f"not built yet; build it before starting this agent")
+                else:
+                    issues.append(
+                        f"ERROR  [{agent.name}] binary={agent.module!r} — "
+                        f"file not found (resolved: {exe})")
             elif not _os.access(exe, _os.X_OK):
                 issues.append(
                     f"WARN   [{agent.name}] binary={agent.module!r} — "
