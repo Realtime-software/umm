@@ -96,7 +96,7 @@ from enum import IntFlag
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from ..agent import UMMAgent, UMMConnectionError
+from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..core.messages import (
     MType, UMMSubType, AttachFlag, ReservedSubType, HeartbeatSubType, Channel,
     UMM_VERSION_STR, DEFAULT_PORT,
@@ -934,6 +934,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                             ST_AGENT_STATUS_RESPONSE,
                             [TLV(type_id=TLV_JSON, value=payload)],
                             0,
+                            channel=reply_channel(msg, 1),   # 8 if asked on 8
                         )
                     )
                 )

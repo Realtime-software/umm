@@ -52,10 +52,15 @@ from .tlv import TLV, TLVBuffer, TLV_TERM, MWORD_NONE, HEADER_SIZE
 
 # ── version ───────────────────────────────────────────────────────────────────
 
+# The header's four version bytes: 'U', then the version A.B.C —
+#   A  the message format.  A different format cannot be read at all, so a
+#      message with another A is refused (the connection is closed).
+#   B  major changes: attaches, but the router tells the agent it differs.
+#   C  minor changes: attaches; the router only logs the difference.
 VERSION_IDENT   = ord('U')   # 'U' for UMM
-VERSION_MSG     = ord('C')   # 'C' for client message
-VERSION_MAJOR   = 1
-VERSION_MINOR   = 4
+VERSION_MSG     = ord('C')   # A: message format 'C'
+VERSION_MAJOR   = 1          # B
+VERSION_MINOR   = 4          # C
 
 # Human-readable version string — shown by --version flag
 UMM_VERSION     = f"{VERSION_MAJOR}.{VERSION_MINOR}"
@@ -166,7 +171,10 @@ class Channel(IntEnum):
     HEARTBEAT  = 5   # Supervisor liveness ping/pong
     SUPERVISOR = 6   # Supervisor control messages
     BRIDGE     = 7   # Inter-router bridge protocol
-    # 8–10 reserved for future system use
+    SERVICE    = 8   # Same meanings as APP, for requests and their replies:
+                     # a request asked on SERVICE is answered on SERVICE, so
+                     # housekeeping can stay off the app bus
+    # 9–10 reserved for future system use
     # 11–127 user-defined
     # 128–255 simulation / test scaffolding (recommended convention)
     SIM        = 128  # Default channel for simulation-only traffic

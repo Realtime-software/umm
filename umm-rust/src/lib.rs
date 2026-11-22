@@ -54,6 +54,9 @@ pub const CH_ALL: u8 = 0;
 pub const CH_APP: u8 = 1;
 /// Remote subscriptions through a bridge (Volume 3, Chapter 10).
 pub const CH_BRIDGE: u8 = 7;
+/// Same meanings as [`CH_APP`], for requests and their replies: a request
+/// asked on SERVICE is answered on SERVICE, keeping housekeeping off the app bus.
+pub const CH_SERVICE: u8 = 8;
 
 // ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix F.2) ─────────────
 pub const MT_UMM: i32 = 1;
@@ -89,6 +92,12 @@ pub enum Op {
     Nor = 17,
     /// Present, but not compared.
     Ignore = 0xFFFF_FFFF,
+}
+
+/// The channel to answer `request` on: [`CH_SERVICE`] if it was asked there,
+/// otherwise `default` (the reply's usual channel).
+pub fn reply_channel(request: &Message, default: u8) -> u8 {
+    if request.channel == CH_SERVICE { CH_SERVICE } else { default }
 }
 
 /// Values are padded to a 4-byte boundary on the wire.
@@ -269,6 +278,12 @@ impl Bus {
         self.send(mtype, subtype, fields, channel, 0)
     }
 
+    /// Answer a request: on [`CH_SERVICE`] if it was asked there, otherwise
+    /// on the app bus.
+    pub fn reply(&self, request: &Message, mtype: i32, subtype: i32, fields: &[Field]) -> io::Result<()> {
+        self.send(mtype, subtype, fields, reply_channel(request, CH_APP), 0)
+    }
+
     /// The (router, attach id) the router assigned to this connection.
     pub fn attach_id(&self) -> (u32, u32) { self.attach_id }
 
@@ -391,6 +406,18 @@ impl Agent {
         spec.extend_from_slice(&encode_fields(criteria));
         self.bus.send(MT_UMM, ST_REGISTER, &[Field::new(SUBSPEC, spec)], channel, reg_id)?;
         Ok(reg_id)
+    }
+
+    /// Subscribe to a request on the app bus and the SERVICE channel with one
+    /// callback; answer it with [`Bus::reply`].  Returns both registration ids.
+    pub fn subscribe_request<F>(&mut self, mtype: i32, subtype: i32, criteria: &[Field], callback: F)
+        -> io::Result<(i32, i32)>
+    where
+        F: FnMut(&Message, &Bus) + Send + Clone + 'static,
+    {
+        let a = self.subscribe(mtype, subtype, CH_APP, criteria, callback.clone())?;
+        let b = self.subscribe(mtype, subtype, CH_SERVICE, criteria, callback)?;
+        Ok((a, b))
     }
 
     /// Subscribe through a bridge to messages published on router `site.node`

@@ -91,6 +91,18 @@ class Registration:
     match_tlvs:  Optional[List['TLV']] = None   # content-match criteria for reconnect
 
 
+def reply_channel(request: 'UMMMsg', default: int = 1) -> int:
+    """The channel to answer ``request`` on: SERVICE (8) if it was asked on
+    SERVICE, otherwise ``default`` — the reply's usual channel.
+
+    SERVICE has the same meanings as APP; it lets a requester keep its
+    housekeeping off the app bus.  Other channels keep their own meanings, so
+    a request on any other channel is answered on ``default`` as before.
+    """
+    return int(Channel.SERVICE) if getattr(request, 'channel', 1) == int(Channel.SERVICE) \
+        else default
+
+
 # ── UMMAgent ─────────────────────────────────────────────────────────────────
 
 class UMMAgent:
@@ -316,6 +328,40 @@ class UMMAgent:
         so both directions are visible (or invisible) together.
         """
         return self._current_channel
+
+    # ── requests and replies: the SERVICE channel ─────────────────────────────
+    #
+    # Channel 8 (SERVICE) has the same meanings as channel 1 (APP).  A
+    # requester that wants its housekeeping kept off the app bus asks on
+    # SERVICE, and the answer comes back on SERVICE; asked on APP, it is
+    # answered as before.  An agent offering requests subscribes with
+    # register_request (both channels) and answers with reply().
+
+    def register_request(self, mtype: int, subtype: int,
+                         callback: Callable[[UMMMsg], None],
+                         match_tlvs: Optional[List[TLV]] = None,
+                         dont_send_self: bool = True) -> List[int]:
+        """Subscribe to a request on the app bus and on the SERVICE channel.
+
+        The same callback handles both; answer with reply(msg, ...), which
+        goes back on SERVICE if the request came on SERVICE.  Returns the two
+        registration ids.
+        """
+        return [self.register(mtype, subtype, callback, match_tlvs=match_tlvs,
+                              channel=ch, dont_send_self=dont_send_self)
+                for ch in (int(Channel.APP), int(Channel.SERVICE))]
+
+    def reply(self, request: UMMMsg, mtype: int, subtype: int,
+              tlvs: Optional[List[TLV]] = None,
+              channel: int = 1, flags: int = 0) -> None:
+        """Answer a request: on SERVICE if it was asked on SERVICE, otherwise
+        on ``channel`` (the reply's usual channel, APP by default).
+
+        Safe to call later, from another thread: the channel comes from the
+        request itself, not from the callback in progress.
+        """
+        self.send(mtype, subtype, tlvs, flags=flags,
+                  channel=reply_channel(request, channel))
 
     def send(self, mtype: int, subtype: int,
              tlvs: Optional[List[TLV]] = None,

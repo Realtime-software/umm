@@ -591,7 +591,7 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         self.register_shutdown_handler(self._client, MT_DATABASE)
 
         # SetNotify handler — allows runtime toggle of RecordSaved notifications
-        self._client.register(
+        self._client.register_request(     # on the app bus and SERVICE
             mtype    = MT_DATABASE,
             subtype  = ST_SET_NOTIFY,
             callback = self._on_set_notify,

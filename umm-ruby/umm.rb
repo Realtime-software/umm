@@ -45,6 +45,7 @@ module UMM
   # ── Channels (Volume 2, Table 4.1) ─────────────────────────────────────────
   CH_ALL = 0
   CH_APP = 1
+  CH_SERVICE = 8   # same meanings as CH_APP; a request asked here is answered here
 
   # ── Router control: mtype 1, subtypes from Volume 2, Table 7.2 / App. F.2 ──
   MT_UMM            = 1
@@ -164,6 +165,17 @@ module UMM
       send_msg(MT_UMM, ST_REGISTER, [Field.new(SUBSPEC, spec, 0, 0)],
                channel: channel, reg_id: reg_id)
       reg_id
+    end
+
+    # Subscribe to a request on the app bus and the SERVICE channel with one
+    # block; answer it with reply.  Returns both registration ids.
+    def subscribe_request(mtype, subtype, criteria: [], &block)
+      [CH_APP, CH_SERVICE].map { |ch| subscribe(mtype, subtype, channel: ch, criteria: criteria, &block) }
+    end
+
+    # Answer a request: on CH_SERVICE if it was asked there, else on channel.
+    def reply(request, mtype, subtype, fields = [], channel: CH_APP)
+      send_msg(mtype, subtype, fields, channel: request.channel == CH_SERVICE ? CH_SERVICE : channel)
     end
 
     # Publish a message. Nobody is named: the router delivers it to every

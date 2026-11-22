@@ -1179,6 +1179,23 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
                 a->attach_id);
         return;
     }
+    /* The version, A.B.C: A is the message format (the 'C' byte — a different
+     * format cannot be read, so the reader has already refused it); B and C
+     * are major and minor changes, which attach.  A different B is reported
+     * to the agent (SysInfo), a different C only logged (as the Python router). */
+    if (hdr->major != UMM_VERSION_MAJOR) {
+        char text[160];
+        snprintf(text, sizeof text, "this router speaks UMM %u.%u, you speak %u.%u: "
+                 "messages new in either may not be understood",
+                 UMM_VERSION_MAJOR, UMM_VERSION_MINOR, hdr->major, hdr->minor);
+        fprintf(stderr, "[UMMRouter] Client %u: %s\n", a->attach_id, text);
+        uint8_t pay[200]; size_t plen = 0;
+        tlv_encode_string(pay, sizeof pay, &plen, text, MWORD_NONE, META_NONE);
+        router_send_to(r, attach_idx, MTYPE_UMM, ST_SYS_INFO, CHAN_APP, 0, 0, pay, plen);
+    } else if (hdr->minor != UMM_VERSION_MINOR) {
+        fprintf(stderr, "[UMMRouter] Client %u speaks UMM %u.%u (this router %u.%u)\n",
+                a->attach_id, hdr->major, hdr->minor, UMM_VERSION_MAJOR, UMM_VERSION_MINOR);
+    }
     a->attached     = true;
     a->attach_flags = (uint32_t)hdr->flags;
 
@@ -1473,7 +1490,7 @@ static void handle_attach_facts(UMMRouter *r, int attach_idx,
  * facts a link plug-in recorded.  The reply must fit one message; agents
  * that would not fit are left out rather than overrunning the buffer. */
 
-static void handle_list_agents(UMMRouter *r, int attach_idx) {
+static void handle_list_agents(UMMRouter *r, int attach_idx, uint8_t channel) {
     (void)attach_idx;
     enum { JSON_CAP = UMM_MAX_BUFF_SIZE - 256 };
     char *json = malloc(JSON_CAP);
@@ -1514,7 +1531,8 @@ static void handle_list_agents(UMMRouter *r, int attach_idx) {
     if (pay) {
         size_t plen = 0;
         tlv_encode_string(pay, JSON_CAP + 64, &plen, json, MWORD_NONE, META_NONE);
-        router_publish(r, MTYPE_UMM, ST_LIST_AGENTS_RESPONSE, CHAN_APP, 0, pay, plen);
+        router_publish(r, MTYPE_UMM, ST_LIST_AGENTS_RESPONSE,
+                       channel ? channel : CHAN_APP, 0, pay, plen);   /* reply where asked */
         free(pay);
     }
     free(json);
@@ -1539,7 +1557,8 @@ static size_t json_escape(char *out, size_t cap, const char *in) {
     return n;
 }
 
-static void handle_list_subs(UMMRouter *r, const uint8_t *payload, size_t pay_len) {
+static void handle_list_subs(UMMRouter *r, const uint8_t *payload, size_t pay_len,
+                             uint8_t channel) {
     bool     filtered = false;
     uint32_t only     = 0;
     UMMTLV   tlvs[8];
@@ -1627,7 +1646,8 @@ static void handle_list_subs(UMMRouter *r, const uint8_t *payload, size_t pay_le
     size_t   plen = 0;
     if (pay && tlv_encode(pay, JSON_CAP + 64, &plen, TLV_JSON, MWORD_NONE, META_NONE,
                           (const uint8_t *)json, (uint32_t)(pos + 1)))
-        router_publish(r, MTYPE_UMM, ST_LIST_SUBS_RESPONSE, CHAN_APP, 0, pay, plen);
+        router_publish(r, MTYPE_UMM, ST_LIST_SUBS_RESPONSE,
+                       channel ? channel : CHAN_APP, 0, pay, plen);   /* reply where asked */
     free(pay);
     free(json);
 }
@@ -1802,7 +1822,8 @@ static void handle_version(UMMRouter *r, const UMMHeader *req) {
     tlv_encode_int(pay, sizeof pay, &plen, MTYPE_UMM, MWORD_NONE, META_NONE);
     tlv_encode(pay, sizeof pay, &plen, TLV_MSGREF, MWORD_NONE, META_NONE, msgref, sizeof msgref);
     tlv_encode_string(pay, sizeof pay, &plen, vstr, MWORD_NONE, META_NONE);
-    router_publish(r, MTYPE_UMM, ST_VERSION_RESPONSE, CHAN_APP, 0, pay, plen);
+    router_publish(r, MTYPE_UMM, ST_VERSION_RESPONSE,
+                   req->channel ? req->channel : CHAN_APP, 0, pay, plen);   /* reply where asked */
 }
 
 /* Route an application message to all matching subscribers.
@@ -2004,6 +2025,13 @@ static void report_violation(UMMRouter *r, int attach_idx,
     }
 }
 
+/* Read-only questions: also answered on the SERVICE channel (see dispatch).
+ * The C router implements these four of the Python router's seven. */
+static bool query_subtype(int32_t st) {
+    return st == ST_LIST_AGENTS || st == ST_LIST_SUBS ||
+           st == ST_VERSION_REQUEST || st == ST_CAPABILITY_QUERY;
+}
+
 /* ── dispatch one message from a client ──────────────────────────────────── */
 
 static void dispatch(UMMRouter *r, int attach_idx,
@@ -2033,10 +2061,15 @@ static void dispatch(UMMRouter *r, int attach_idx,
      * REGISTER/UNREGISTER, whose channel field is the subscription channel.
      * Off the app bus the numbers are reused by other protocols — e.g. the
      * bridge heartbeat PING is (UMM, 1) on CHAN_HEARTBEAT, not an ATTACH. */
+    /* The read-only questions are also answered on the SERVICE channel
+     * (same meanings as APP), replying there, so a tool can keep its
+     * housekeeping off the app bus (as the Python router's QUERY_SUBTYPES).
+     * Every other channel keeps its own meanings. */
     bool control = stamped.mtype == MTYPE_UMM &&
                    (stamped.channel == CHAN_APP ||
                     stamped.subtype == ST_REGISTER ||
-                    stamped.subtype == ST_UNREGISTER);
+                    stamped.subtype == ST_UNREGISTER ||
+                    (stamped.channel == CHAN_SERVICE && query_subtype(stamped.subtype)));
 
     if (control && stamped.subtype == ST_ATTACH_FACTS) {
         /* announced as AGENT_FACTS, not passed on as sent */
@@ -2060,10 +2093,10 @@ static void dispatch(UMMRouter *r, int attach_idx,
             handle_unregister(r, attach_idx, &stamped);
             break;
         case ST_LIST_AGENTS:
-            handle_list_agents(r, attach_idx);
+            handle_list_agents(r, attach_idx, stamped.channel);
             break;
         case ST_LIST_SUBS:
-            handle_list_subs(r, payload, pay_len);
+            handle_list_subs(r, payload, pay_len, stamped.channel);
             break;
         case ST_VERSION_REQUEST:
         case ST_VERSION:

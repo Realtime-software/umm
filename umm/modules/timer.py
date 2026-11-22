@@ -65,7 +65,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
-from ..agent import UMMAgent, UMMConnectionError
+from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..capability import CapabilityMixin, TIMER_CAPABILITY
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_MSGREF
 from ..core.messages import MType, SType, UMMMsg, UTime, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
@@ -296,7 +296,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     msg.origin.id,
                     msg.msg_id,
                 ),
-            ], channel=2)
+            ], channel=reply_channel(msg, 2))
 
     def _on_cancel(self, msg: UMMMsg) -> None:
         """Cancel a scheduled timer.
@@ -476,7 +476,8 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 msg.origin.id,
                 msg.msg_id,
             ))
-        self._send(ST_ERROR, tlvs=tlvs, channel=2)
+        self._send(ST_ERROR, tlvs=tlvs,
+                   channel=reply_channel(msg, 2) if msg is not None else 2)
 
     def _send_confirmed_msg(self, message: str, msg: 'UMMMsg' = None,
                             extra_tlvs: list = None) -> None:
@@ -496,7 +497,8 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             ))
         if extra_tlvs:
             tlvs.extend(extra_tlvs)
-        self._send(ST_CONFIRMED, tlvs=tlvs, channel=2)
+        self._send(ST_CONFIRMED, tlvs=tlvs,
+                   channel=reply_channel(msg, 2) if msg is not None else 2)
 
     @staticmethod
     def _str_tlv(text: str) -> TLV:

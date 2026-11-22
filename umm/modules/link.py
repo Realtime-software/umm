@@ -376,7 +376,7 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
     def start(self) -> None:
         a = self.agent
         a.connect()
-        a.register(self.mtype, ST_STATUS, self._on_status)
+        a.register_request(self.mtype, ST_STATUS, self._on_status)   # app bus and SERVICE
         register_capability_handler(a, capability(self.mtype, self.args.name))
         self.register_version_handler(a, self.mtype)
         self.register_shutdown_handler(a, self.mtype)
@@ -458,7 +458,7 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
                    'router': f"{self.host}:{self.port}",
                    'allow_list': None if self.allow is None else sorted(self.allow),
                    'connections': [c.describe() for c in self.conns]}
-        self.agent.send(self.mtype, ST_STATUS_REPLY,
+        self.agent.reply(msg, self.mtype, ST_STATUS_REPLY,
                         [TLV(type_id=TLV_JSON, value=json.dumps(doc).encode() + b'\x00')])
 
     def run(self) -> None:

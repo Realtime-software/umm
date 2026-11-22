@@ -50,10 +50,13 @@ extern "C" {
 
 /* ── version ──────────────────────────────────────────────────────────────── */
 
+/* The header's four version bytes: 'U', then the version A.B.C — A the
+ * message format (another A cannot be read: refused), B major changes (attach,
+ * but the router tells the agent), C minor changes (attach; only logged). */
 #define UMM_IDENT          'U'
-#define UMM_MSG_VERSION    'C'
-#define UMM_VERSION_MAJOR   1
-#define UMM_VERSION_MINOR   4
+#define UMM_MSG_VERSION    'C'   /* A: message format */
+#define UMM_VERSION_MAJOR   1    /* B */
+#define UMM_VERSION_MINOR   4    /* C */
 
 #define UMM_VERSION_STR    "1.4"
 
@@ -140,6 +143,8 @@ typedef enum {
     CHAN_HEARTBEAT  = 5,   /* supervisor liveness */
     CHAN_SUPERVISOR = 6,   /* supervisor control */
     CHAN_BRIDGE     = 7,   /* inter-router bridge */
+    CHAN_SERVICE    = 8,   /* same meanings as APP; a request asked here is
+                              answered here (keeps housekeeping off the app bus) */
     CHAN_SIM        = 128, /* simulation traffic */
 } UMMChannel;
 

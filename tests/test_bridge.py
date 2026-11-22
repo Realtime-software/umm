@@ -348,6 +348,65 @@ class BridgeTests(_BridgeFixture):
             self.assertEqual(sources, sorted(set('ABC') - {name}),
                              f"router {name} received {sources}")
 
+    # ── housekeeping stays off the app bus ────────────────────────────────────
+
+    def test_list_subs_answered_on_service_not_bridge(self) -> None:
+        """LIST_SUBS asked on SERVICE is answered on SERVICE; asked on the
+        bridge channel it is an ordinary message (that channel keeps its own
+        meanings) and nothing answers it."""
+        from umm.core.messages import UMMSubType, Channel as Ch
+        a = self.agent(self.ra, 'Asker')
+        got = {}
+        for ch in (1, BRIDGE, int(Ch.SERVICE)):
+            a.register(1, int(UMMSubType.LIST_SUBS_RESPONSE),
+                       lambda m, ch=ch: got.setdefault(ch, []).append(m), channel=ch)
+        time.sleep(0.3)
+        a.send(1, int(UMMSubType.LIST_SUBS), channel=BRIDGE)
+        time.sleep(0.8)
+        self.assertEqual(got, {}, "LIST_SUBS on the bridge channel was answered")
+        a.send(1, int(UMMSubType.LIST_SUBS), channel=int(Ch.SERVICE))
+        self.assertTrue(_wait_until(lambda: int(Ch.SERVICE) in got, 3.0), "no reply on SERVICE")
+        time.sleep(0.5)
+        self.assertEqual(set(got), {int(Ch.SERVICE)}, f"reply also went to {set(got)}")
+        self.assertEqual(got[int(Ch.SERVICE)][0].origin.id, 0, "the reply is not from the router")
+
+    def test_bridge_keeps_its_queries_off_the_app_bus(self) -> None:
+        """With a remote subscription in place and the safety-net re-read
+        running every second, nothing about LIST_SUBS appears on channel 1."""
+        from umm.core.messages import UMMSubType
+        app = []
+        watch = self.agent(self.ra, 'AppWatcher')
+        for st in (UMMSubType.LIST_SUBS, UMMSubType.LIST_SUBS_RESPONSE):
+            watch.register(1, int(st), lambda m: app.append(m), channel=1)
+        br = self.bridge(reconcile_interval=1.0)
+        sub = self.agent(self.ra, 'SubA')
+        got, _ = self.remote_sub(sub, 500, 1, B_ID)
+        self.assertTrue(_wait_until(lambda: self.mirrors(br, 'B') >= 1, SETTLE))
+        time.sleep(2.5)                             # two or more full re-reads
+        self.assertEqual(app, [], "bridge LIST_SUBS traffic appeared on the app bus")
+        pub = self.agent(self.rb, 'PubB')           # and the bridge still works
+        self.publish(pub, 500, 1, [7])
+        self.assertTrue(_wait_until(lambda: got, SETTLE))
+
+    def test_bridge_ignores_list_subs_replies_from_agents(self) -> None:
+        """Only the router's own LIST_SUBS reply is believed."""
+        import threading
+        from umm.modules.bridge import RouterSide
+        from umm.core.messages import AttachId
+        from umm.core.tlv import TLV
+        side = RouterSide.__new__(RouterSide)
+        side.label, side._q_event, side._q_filter, side._q_result = 'A', threading.Event(), None, None
+
+        class Fake:
+            def __init__(self, origin_id):
+                self.origin = AttachId(router=1, id=origin_id)
+                payload = TLV(type_id=18, value=b'{"subscriptions": []}\x00')
+                self.tdata = TLV(type_id=11, value=payload.encode())
+        side._on_list_subs(Fake(5))                 # an agent's forgery
+        self.assertFalse(side._q_event.is_set())
+        side._on_list_subs(Fake(0))                 # the router
+        self.assertTrue(side._q_event.is_set())
+
 
 class PythonRouterBridgeTest(BridgeTests, unittest.TestCase):
     pass

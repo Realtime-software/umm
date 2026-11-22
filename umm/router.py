@@ -92,6 +92,17 @@ ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.LIST_SUBS_RESPONSE, UMMSubType.AGENT_FACTS,
 ))
 
+# Read-only questions the router also answers on the SERVICE channel (8),
+# which has the same meanings as the app bus: asked there, answered there
+# (CapabilityResponse excepted: always META, where every agent answers
+# capability queries).  Every other channel keeps its own meanings, so the
+# router reads nothing of its own there.
+QUERY_SUBTYPES = frozenset(int(s) for s in (
+    UMMSubType.CAPABILITY_QUERY, UMMSubType.VERSION_REQUEST,
+    UMMSubType.STATUS_REQUEST, UMMSubType.MATCH_QUERY,
+    UMMSubType.LIST_AGENTS, UMMSubType.LIST_TYPES, UMMSubType.LIST_SUBS,
+))
+
 # Link sockets (see umm_link): local Unix sockets in the router's link
 # directory.  Devices a link plug-in relays connect on LINK_SOCKET; the
 # plug-in itself connects on LINK_CONTROL_SOCKET, the only place AttachFacts
@@ -441,6 +452,7 @@ class _PendingPluginReq:
     dry_run_req_msg_id:    int  = 0
     dry_run_q_mtype:       int  = 0
     dry_run_q_subtype:     int  = 0
+    dry_run_channel:       int  = 1
 
 
 def router_subtypes() -> List[dict]:
@@ -943,7 +955,13 @@ class UMMRouter:
             int(UMMSubType.REGISTER),
             int(UMMSubType.UNREGISTER),
         }
-        if msg.channel != 1 and st not in _ALWAYS_CONTROL:
+        # The read-only questions (QUERY_SUBTYPES) are also answered on the
+        # SERVICE channel, the reply going back there, so a tool can keep its
+        # housekeeping off the app bus.  Other channels keep their own
+        # meanings: nothing of the router's is read there.
+        service_query = (msg.channel == int(Channel.SERVICE)
+                         and st in QUERY_SUBTYPES)
+        if msg.channel != 1 and st not in _ALWAYS_CONTROL and not service_query:
             await self._process_msg(msg, from_attach)
             return
 
@@ -967,7 +985,7 @@ class UMMRouter:
         elif st == UMMSubType.CAPABILITY_QUERY:
             await self._svc_capability_query(msg, from_attach)
         elif st == UMMSubType.STATUS_REQUEST:
-            await self._svc_status(from_attach, msg.reg_id)
+            await self._svc_status(from_attach, msg.reg_id, channel=msg.channel or 1)
         elif st == UMMSubType.MATCH_QUERY:
             await self._svc_match_query(msg, from_attach)
         elif st == UMMSubType.SYSTEM_SHUTDOWN:
@@ -978,9 +996,9 @@ class UMMRouter:
 
         # ── System messages (subtypes 100+): router handles select subtypes ──
         elif st == UMMSubType.LIST_AGENTS:
-            await self._svc_list_agents(from_attach, msg.reg_id)
+            await self._svc_list_agents(from_attach, msg.reg_id, channel=msg.channel or 1)
         elif st == UMMSubType.LIST_TYPES:
-            await self._svc_list_types(from_attach)
+            await self._svc_list_types(from_attach, channel=msg.channel or 1)
         elif st == UMMSubType.LIST_SUBS:
             await self._svc_list_subs(from_attach, msg)
         elif st == UMMSubType.ATTACH_FACTS:
@@ -1137,10 +1155,11 @@ class UMMRouter:
                     value=version_json.encode('utf-8') + b'\x00'))
 
         resp = self._make_router_msg(0, UMMSubType.VERSION_RESPONSE, buf,
-                                     channel=int(Channel.APP))
+                                     channel=msg.channel or int(Channel.APP))
         await self._process_msg(resp, 0)
 
-    async def _svc_status(self, from_attach: int, reg_id: int = 0) -> None:
+    async def _svc_status(self, from_attach: int, reg_id: int = 0,
+                          channel: int = 1) -> None:
         """
         Respond to a STATUS_REQUEST with the full subscription table as JSON.
 
@@ -1204,7 +1223,7 @@ class UMMRouter:
 
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_STRING, value=json_bytes))
-        resp = self._make_router_msg(0, UMMSubType.STATUS_RESPONSE, buf)
+        resp = self._make_router_msg(0, UMMSubType.STATUS_RESPONSE, buf, channel=channel)
         await self._process_msg(resp, 0)
 
     def _is_trusted(self, attach_id: int) -> bool:
@@ -1434,6 +1453,7 @@ class UMMRouter:
             q_subtype    = q_subtype,
             matches      = sync_matches,
             plugin_pending = bool(plugin_entries),
+            channel        = msg.channel or 1,
         )
 
         # ── Dispatch plugin match if needed ───────────────────────────────────
@@ -1450,6 +1470,7 @@ class UMMRouter:
                 dry_run_req_msg_id = msg.msg_id,
                 dry_run_q_mtype    = q_mtype,
                 dry_run_q_subtype  = q_subtype,
+                dry_run_channel    = msg.channel or 1,
             )
             msg_tlvs_hex = q_payload.hex() if q_payload else ''
             by_plugin: Dict[int, Tuple[_PluginConn, List[int]]] = {}
@@ -1484,7 +1505,8 @@ class UMMRouter:
                                   q_mtype: int,
                                   q_subtype: int,
                                   matches: list,
-                                  plugin_pending: bool) -> None:
+                                  plugin_pending: bool,
+                                  channel: int = 1) -> None:
         """Send a MATCH_RESULT (UMM, 23) back through _process_msg."""
         import json as _json
         data = {
@@ -1496,13 +1518,13 @@ class UMMRouter:
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_STRING, value=json_bytes))
         resp = self._make_router_msg(from_attach,
-                                     UMMSubType.MATCH_RESULT, buf)
+                                     UMMSubType.MATCH_RESULT, buf, channel=channel)
         # Stamp req_msg_id so the agent can correlate using MsgRef matching
         resp.msg_id = req_msg_id
         await self._process_msg(resp, 0)
 
     async def _svc_list_agents(self, from_attach: int,
-                                req_reg_id: int = 0) -> None:
+                                req_reg_id: int = 0, channel: int = 1) -> None:
         """
         Respond to a LIST_AGENTS request.
 
@@ -1546,7 +1568,7 @@ class UMMRouter:
         buf.add(TLV(type_id=TLV_STRING, value=json_bytes))
         # Route through _process_msg so the subscription lookup assigns the
         # correct reg_id for each subscriber — direct _deliver bypasses this.
-        resp = self._make_router_msg(0, UMMSubType.LIST_AGENTS_RESPONSE, buf)
+        resp = self._make_router_msg(0, UMMSubType.LIST_AGENTS_RESPONSE, buf, channel=channel)
         await self._process_msg(resp, 0)
 
     async def _svc_attach_facts(self, msg: UMMMsg, from_attach: int) -> None:
@@ -1597,7 +1619,7 @@ class UMMRouter:
             buf.add(TLV(type_id=TLV_STRING, value=f"{k}={v}".encode('utf-8') + b'\x00'))
         await self._process_msg(self._make_router_msg(0, UMMSubType.AGENT_FACTS, buf), 0)
 
-    async def _svc_list_types(self, from_attach: int) -> None:
+    async def _svc_list_types(self, from_attach: int, channel: int = 1) -> None:
         """
         Respond to a LIST_TYPES request (UMM subtype 112).
 
@@ -1614,7 +1636,7 @@ class UMMRouter:
         json_bytes = _json.dumps({"types": types}).encode() + b'\x00'
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_STRING, value=json_bytes))
-        resp = self._make_router_msg(0, UMMSubType.LIST_TYPES_RESPONSE, buf)
+        resp = self._make_router_msg(0, UMMSubType.LIST_TYPES_RESPONSE, buf, channel=channel)
         await self._process_msg(resp, 0)
 
     async def _svc_list_subs(self, from_attach: int,
@@ -1696,7 +1718,9 @@ class UMMRouter:
         json_bytes = _json.dumps(data).encode() + b'\x00'
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_JSON, value=json_bytes))
-        resp = self._make_router_msg(0, UMMSubType.LIST_SUBS_RESPONSE, buf)
+        # Reply on the channel the question came on (APP, or BRIDGE)
+        channel = msg.channel if msg is not None and msg.channel else 1
+        resp = self._make_router_msg(0, UMMSubType.LIST_SUBS_RESPONSE, buf, channel=channel)
         await self._process_msg(resp, 0)
 
     async def _svc_attach(self, msg: UMMMsg, from_attach: int) -> None:
@@ -1709,6 +1733,20 @@ class UMMRouter:
             # publish a spurious AGENT_ATTACHED; ignore it.
             logger.warning("Client %d sent ATTACH again — ignored", from_attach)
             return
+
+        # The version, A.B.C: A is the message format (the 'C' byte — a
+        # different format cannot even be read, so the read loop has already
+        # refused it); B and C are major and minor changes, which attach.  A
+        # different B is reported to the agent, a different C only logged.
+        v = msg.version
+        if v.major != VERSION_MAJOR:
+            text = (f"this router speaks UMM {VERSION_MAJOR}.{VERSION_MINOR}, you speak "
+                    f"{v.major}.{v.minor}: messages new in either may not be understood")
+            logger.warning("Client %d: %s", from_attach, text)
+            await self._send_info(from_attach, text)
+        elif v.minor != VERSION_MINOR:
+            logger.info("Client %d speaks UMM %d.%d (this router %d.%d)",
+                        from_attach, v.major, v.minor, VERSION_MAJOR, VERSION_MINOR)
         info.attached = True
 
         info.attach_flags = msg.flags
@@ -2338,6 +2376,7 @@ class UMMRouter:
                 q_subtype      = pending.dry_run_q_subtype,
                 matches        = plugin_matches,
                 plugin_pending = False,
+                channel        = pending.dry_run_channel,
             )
             return
 

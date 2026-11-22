@@ -48,7 +48,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from ..agent import UMMAgent, UMMConnectionError
+from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, META_NONE
 from ..core.messages import MType, UMMSubType, SType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
@@ -523,7 +523,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self.log_info("FSM loaded: %d states from %s",
                     len(self._states), self.config_file)
 
-    def _send(self, mtype: int, subtype: int, tlvs=None) -> None:
+    def _send(self, mtype: int, subtype: int, tlvs=None, channel: int = 1) -> None:
         """Non-blocking send from callback thread — avoids deadlocking the event loop.
 
         FSM callbacks run inside the agent's event loop thread.  Calling
@@ -538,7 +538,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
         async def _coro():
             try:
-                await self._client._async_send(mtype, subtype, tlvs, 0)
+                await self._client._async_send(mtype, subtype, tlvs, 0, channel=channel)
             except Exception as exc:
                 self.log_error("FSM._send failed mtype=%d sub=%d: %s", mtype, subtype, exc)
 
@@ -866,7 +866,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             TLV(type_id=TLV_STRING, meta=CHAR_META_IDENTIFIER, value=name_bytes),
             TLV(type_id=TLV_INT,    meta=INT_META_COUNT,       value=struct.pack('!i', len(self._states))),
         ]
-        self._send(MT_FSM, ST_FSM_STATE_INFO, tlvs)
+        self._send(MT_FSM, ST_FSM_STATE_INFO, tlvs, channel=reply_channel(msg, 1))
 
     def _on_force_state(self, msg: UMMMsg) -> None:
         """Force a state change via UMM message."""

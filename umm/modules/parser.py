@@ -301,7 +301,7 @@ class MessageFormatter:
             if msg.channel > 1:
                 from umm.core.messages import Channel as _CH
                 ch_names = {2:'Confirm', 3:'Debug', 4:'Meta', 5:'Heartbeat',
-                            6:'Supervisor', 7:'Bridge'}
+                            6:'Supervisor', 7:'Bridge', 8:'Service'}
                 ch_label = ch_names.get(msg.channel, f'ch{msg.channel}')
                 sub_name = self.names.full_name(msg.mtype, msg.subtype,
                                                 channel=msg.channel)

@@ -400,7 +400,14 @@ with the same payload cancels it; it also ends when the requester detaches.
 **How it keeps track.** On each REGISTER/UNREGISTER/AGENT_DETACHED notification
 the bridge asks the router for that agent's subscriptions (`LIST_SUBS` with an
 `Int(attach_id)` filter) and brings its mirrors into line; it re-reads the whole
-table on reconnect and every 30 s. Identical requests share one mirror.
+table on reconnect and every 30 s (`--reconcile-interval SECS`, 0 = never).
+These queries go on the SERVICE channel (8), keeping them off the app bus.
+Identical requests share one mirror.
+
+**The SERVICE channel.** Channel 8 has the same meanings as channel 1: a
+request asked on 8 is answered on 8. The router's questions (ListAgents,
+ListSubs, …) and the supplied services' requests work there, so tools can keep
+their housekeeping off the app bus. Every other channel keeps its own meanings.
 
 **Loops.** A message that already starts with a RouterId has been bridged once and
 is never forwarded again, so parallel bridges and rings of routers can't loop.

@@ -136,7 +136,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       <div class="fr">
         <div class="field"><label>mtype</label><input type="number" id="sm" value="0"></div>
         <div class="field"><label>subtype</label><input type="number" id="ss" value="0"></div>
-        <div class="field" style="max-width:80px"><label>channel</label><input type="number" id="sch" value="1" min="0" max="255" title="0=All 1=App 2=Confirm 3=Debug 4=Meta 5=Heartbeat 7=Bridge 128=Sim"></div>
+        <div class="field" style="max-width:80px"><label>channel</label><input type="number" id="sch" value="1" min="0" max="255" title="0=All 1=App 2=Confirm 3=Debug 4=Meta 5=Heartbeat 6=Supervisor 7=Bridge 8=Service 128=Sim"></div>
       </div>
       <div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">
         <button class="btn sm" title="Quick-subscribe to Supervisor lifecycle events (mtype=12)"
@@ -149,7 +149,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
                 onclick="quickSubChannel(3)">ch3 Debug</button>
         <button class="btn sm" title="Subscribe to channel 4 (Meta — capability and version responses)"
                 onclick="quickSubChannel(4)">ch4 Meta</button>
-        <button class="btn sm" title="Subscribe to channel 7 (Bridge — messages forwarded from remote router)"
+        <button class="btn sm" title="Subscribe to channel 5 (Heartbeat — liveness pings: the supervisor's, and the bridge checking each router)"
+                onclick="quickSubChannel(5)">ch5 Heartbeat</button>
+        <button class="btn sm" title="Subscribe to channel 6 (Supervisor — supervisor control messages)"
+                onclick="quickSubChannel(6)">ch6 Supervisor</button>
+        <button class="btn sm" title="Subscribe to channel 8 (Service — requests and replies kept off the app bus: same meanings as channel 1)"
+                onclick="quickSubChannel(8)">ch8 Service</button>
+        <button class="btn sm" title="Subscribe to channel 7 (Bridge — messages forwarded from a remote router)"
                 onclick="quickSubChannel(7)">ch7 Bridge</button>
         <button class="btn sm" title="Subscribe to channel 128 (Sim — simulation scaffolding: timer requests, encoder ticks)"
                 onclick="quickSubChannel(128)">ch128 Sim</button>
@@ -206,6 +212,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       <div class="fr">
         <div class="field"><label>mtype</label><input type="number" id="nm" value="100"></div>
         <div class="field"><label>subtype</label><input type="number" id="ns" value="1"></div>
+        <div class="field" style="max-width:90px"><label>channel</label><input type="number" id="nch" value="1" min="1" max="255" title="1 = the app bus. 8 = Service: same meanings, and a request asked on 8 is answered on 8, off the app bus."></div>
       </div>
       <div class="stl" style="margin:8px 0 6px">Payload TLVs</div>
       <div id="ntlvs"></div>
@@ -340,7 +347,7 @@ if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementBy
 <script>
 const MN={[-4]:'Heartbeat',[-3]:'Meta',[-2]:'Debug',[-1]:'Confirm',0:'NULL',1:'UMM',2:'Timer',3:'Command',4:'Metadata',5:'FSM',6:'FileSend',7:'FileRecv',8:'Database',9:'MicroBill',10:'TypeDir',11:'Bridge',12:'Supervisor',13:'GUI',100:'Sensor',101:'Actuator',102:'Alarm',103:'Process',104:'Console'};
 // Channel names (channel field in header, replacing negative mtype convention)
-const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
 let showNames=true;  // toggle between names and raw numbers
 const SN={
   '-1':'Version',
@@ -722,7 +729,7 @@ function selLog(div,d){
     }
   }
 
-  const CH_NAMES={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+  const CH_NAMES={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
   const chLabel = d.channel ? `${d.channel}${CH_NAME[d.channel]?' — '+CH_NAME[d.channel]:''}` : '1 — App';
   document.getElementById('db').innerHTML=`
     <div class="dg">
@@ -740,7 +747,7 @@ function selLog(div,d){
 function renderSubs(){
   const l=document.getElementById('subs'),rv=Object.values(regs);
   if(!rv.length){l.innerHTML='<div class="el">no subscriptions</div>';return}
-  const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',128:'Sim'};
+  const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
   l.innerHTML=rv.map(r=>{
     const ch=r.channel||1;
     const chBadge=ch>1?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">ch${ch}${CH_NAME[ch]?' '+CH_NAME[ch]:''}</span>`:'';
@@ -989,7 +996,7 @@ document.getElementById('btnR').onclick=()=>{
 
 function quickSubChannel(ch){
   if(!connected)return;
-  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge'};
+  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service'};
   const existing=Object.values(regs).filter(r=>r.channel===ch&&r.mtype===1&&r.subtype===0);
   existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
   snd({action:'register',mtype:0,subtype:0,channel:ch,match_tlvs:[],dont_send_self:false,
@@ -1010,7 +1017,8 @@ function quickSubSupervisor(){
 }
 document.getElementById('btnS').onclick=()=>{
   if(!connected)return;
-  snd({action:'send',mtype:parseInt(document.getElementById('nm').value),subtype:parseInt(document.getElementById('ns').value),tlvs:getTlvs('ntlvs')});
+  snd({action:'send',mtype:parseInt(document.getElementById('nm').value),subtype:parseInt(document.getElementById('ns').value),
+       channel:parseInt(document.getElementById('nch').value)||1,tlvs:getTlvs('ntlvs')});
 };
 document.getElementById('btnTC').onclick=()=>{
   if(!connected)return;

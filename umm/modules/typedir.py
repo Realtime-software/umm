@@ -108,7 +108,7 @@ class TypeDirModule(DebugMixin, VersionMixin, ShutdownMixin):
 
     def _on_get_next_id(self, msg: UMMMsg) -> None:
         next_id = self._registry.next_free_id(self.min_user_id)
-        self._client.send(MT_TYPEDIR, ST_NEXT_ID,
+        self._client.reply(msg, MT_TYPEDIR, ST_NEXT_ID,
                           tlvs=[self._int_tlv(next_id)])
 
     def _on_register(self, msg: UMMMsg) -> None:
@@ -135,7 +135,7 @@ class TypeDirModule(DebugMixin, VersionMixin, ShutdownMixin):
                 requested_id = struct.unpack('!i', tlv.value)[0]
 
         if 'name' not in params or not params['name']:
-            self._client.send(MT_TYPEDIR, SType.ERROR,
+            self._client.reply(msg, MT_TYPEDIR, SType.ERROR,
                               tlvs=[self._str_tlv("Type registration requires a name")])
             return
 
@@ -162,7 +162,7 @@ class TypeDirModule(DebugMixin, VersionMixin, ShutdownMixin):
                     type_id, params['name'], params.get('base_type'))
 
         # Confirm to requester
-        self._client.send(MT_TYPEDIR, ST_REGISTERED,
+        self._client.reply(msg, MT_TYPEDIR, ST_REGISTERED,
                           tlvs=[self._int_tlv(type_id)])
 
         # Publish to all subscribers
@@ -178,19 +178,19 @@ class TypeDirModule(DebugMixin, VersionMixin, ShutdownMixin):
             h = self._registry.get_by_name(query)
             if h:
                 results = [h.directory_entry()]
-        self._client.send(MT_TYPEDIR, ST_QUERY_RESULT,
+        self._client.reply(msg, MT_TYPEDIR, ST_QUERY_RESULT,
                           tlvs=[self._str_tlv(json.dumps(results))])
 
     def _on_query_base(self, msg: UMMMsg) -> None:
         query   = self._extract_string(msg)
         results = [h.directory_entry()
                    for h in self._registry.query_by_base(query)] if query else []
-        self._client.send(MT_TYPEDIR, ST_QUERY_RESULT,
+        self._client.reply(msg, MT_TYPEDIR, ST_QUERY_RESULT,
                           tlvs=[self._str_tlv(json.dumps(results))])
 
     def _on_get_all(self, msg: UMMMsg) -> None:
         all_entries = self._registry.directory_entries()
-        self._client.send(MT_TYPEDIR, ST_ALL_TYPES,
+        self._client.reply(msg, MT_TYPEDIR, ST_ALL_TYPES,
                           tlvs=[self._str_tlv(json.dumps(all_entries))])
 
     # ── helpers ───────────────────────────────────────────────────────────────

@@ -251,6 +251,29 @@ static inline bool umm_agent_send_empty(UMMAgent *ag,
     return umm_agent_send(ag, mtype, subtype, CHAN_APP, 0, NULL, 0);
 }
 
+/* ── requests and replies: the SERVICE channel ───────────────────────────────
+ * Channel 8 (CHAN_SERVICE) has the same meanings as CHAN_APP.  A requester
+ * that wants its housekeeping kept off the app bus asks on CHAN_SERVICE, and
+ * is answered there; asked on CHAN_APP it is answered as before. */
+
+/** Subscribe to a request on CHAN_APP and CHAN_SERVICE with one callback.
+ *  Returns the first registration id (>0), or 0 if either failed. */
+static inline int umm_agent_register_request(UMMAgent *ag, int32_t mtype, int32_t subtype,
+                                             UMMCallback callback, void *userdata,
+                                             const uint8_t *match_tlvs, size_t match_len) {
+    int a = umm_agent_register(ag, mtype, subtype, CHAN_APP, callback, userdata,
+                               match_tlvs, match_len);
+    int b = umm_agent_register(ag, mtype, subtype, CHAN_SERVICE, callback, userdata,
+                               match_tlvs, match_len);
+    return (a > 0 && b > 0) ? a : 0;
+}
+
+/** The channel to answer a request on: CHAN_SERVICE if it was asked there,
+ *  otherwise dflt (the reply's usual channel, normally CHAN_APP). */
+static inline int umm_reply_channel(const UMMMsg *request, int dflt) {
+    return (request && request->hdr.channel == CHAN_SERVICE) ? CHAN_SERVICE : dflt;
+}
+
 /* ── event loop ───────────────────────────────────────────────────────────── */
 
 /**

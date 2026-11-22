@@ -99,12 +99,19 @@ def main(argv=None) -> int:
                         default_type=int(MType.MS), default_name='umm_ms')
     p.add_argument('--chunk', type=int, default=0, metavar='N',
                    help='Send N characters per message instead of one line')
-    p.add_argument('--channel', type=int, default=1,
-                   help='Channel to publish on (default: 1, the app bus)')
+    p.add_argument('--channel', type=int, default=None,
+                   help='Channel to publish on (default: UMM_REPLY_CHANNEL, set by '
+                        'umm_cmd to 8 when the Run came on the SERVICE channel; else 1)')
     p.add_argument('--request-id', type=int, default=None, metavar='N',
                    help='Request id carried by every message '
                         '(default: UMM_REQUEST_ID, else 0)')
     args = parse_standard(p, argv)
+
+    if args.channel is None:
+        try:
+            args.channel = int(os.environ.get('UMM_REPLY_CHANNEL', '1') or 1)
+        except ValueError:
+            args.channel = 1
 
     if args.request_id is not None:
         request_id = args.request_id

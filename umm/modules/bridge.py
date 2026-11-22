@@ -86,7 +86,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Callable, Dict, List, Optional, Set, Tuple
 
-from ..agent import UMMAgent
+from ..agent import UMMAgent, reply_channel
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec
 from ..core.tlv import (
     TLV, TLVBuffer, decode_all,
@@ -306,6 +306,9 @@ class RouterSide:
         self._q_event  = threading.Event()
         self._q_filter: Optional[int] = None
         self._q_result: Optional[dict] = None
+        # Asked on the SERVICE channel (8), so this housekeeping stays off the
+        # app bus: the router answers there.
+        self._q_channel = int(Channel.SERVICE)
 
     # ── connection ────────────────────────────────────────────────────────────
 
@@ -342,10 +345,11 @@ class RouterSide:
                 pass
             return False
         self.agent = agent
-        # Answers to our LIST_SUBS queries.  (The agent re-sends every
-        # registration itself after a reconnect, so this is done once.)
+        # Answers to our LIST_SUBS queries, which we ask on SERVICE.  (The
+        # agent re-sends every registration itself after a reconnect, so this
+        # is done once.)
         agent.register(int(MType.UMM), int(UMMSubType.LIST_SUBS_RESPONSE),
-                       self._on_list_subs)
+                       self._on_list_subs, channel=int(Channel.SERVICE))
         logger.info("Bridge side %s connected to %s:%d", self.label, self.host, self.port)
         return True
 
@@ -402,7 +406,8 @@ class RouterSide:
             self._q_event.clear()
             tlvs = [_int_tlv(attach_id)] if attach_id is not None else None
             try:
-                self.agent.send(int(MType.UMM), int(UMMSubType.LIST_SUBS), tlvs)
+                self.agent.send(int(MType.UMM), int(UMMSubType.LIST_SUBS), tlvs,
+                                channel=self._q_channel)
             except Exception as exc:
                 logger.debug("Bridge side %s: LIST_SUBS send failed: %s", self.label, exc)
                 return None
@@ -425,6 +430,10 @@ class RouterSide:
             logger.warning("Bridge side %s: bad LIST_SUBS reply: %s", self.label, exc)
             return
         if not isinstance(data, dict) or self._q_event.is_set():
+            return
+        # Only the router's own answer counts: any agent could publish a
+        # (UMM, LIST_SUBS_RESPONSE) to mislead the bridge.
+        if getattr(msg.origin, 'id', 0) != 0:
             return
         # Replies go to every listener: take the one that answers our question.
         # A reply without "attach_id" is a full table (also what a router
@@ -624,14 +633,16 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                        channel=int(Channel.HEARTBEAT), dont_send_self=False)
 
         # Bridge services.
-        agent.register(mtype, ST_STATUS,
-                       lambda m, s=side: self._handle_status(m, s), dont_send_self=False)
-        agent.register(mtype, ST_FORWARD_REQ,
-                       lambda m, l=label: self._on_forward_msg(l, m, True),
-                       dont_send_self=False)
-        agent.register(mtype, ST_FORWARD_CANCEL,
-                       lambda m, l=label: self._on_forward_msg(l, m, False),
-                       dont_send_self=False)
+        # Requests on the app bus and the SERVICE channel; replies go back
+        # where the request was asked.
+        agent.register_request(mtype, ST_STATUS,
+                               lambda m, s=side: self._handle_status(m, s), dont_send_self=False)
+        agent.register_request(mtype, ST_FORWARD_REQ,
+                               lambda m, l=label: self._on_forward_msg(l, m, True),
+                               dont_send_self=False)
+        agent.register_request(mtype, ST_FORWARD_CANCEL,
+                               lambda m, l=label: self._on_forward_msg(l, m, False),
+                               dont_send_self=False)
 
         # Standard agent behaviours.
         try:
@@ -696,14 +707,21 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         mtype   = ints[0] if len(ints) > 0 else 0
         subtype = ints[1] if len(ints) > 1 else 0
         self._jobs.put(('fwd_add' if add else 'fwd_cancel', label,
-                        (msg.origin.id, mtype, subtype)))
+                        (msg.origin.id, mtype, subtype, reply_channel(msg, APP_CH))))
 
     # ── worker: the only thread that changes wanted/mirrors ───────────────────
 
+    def _next_full(self) -> float:
+        """When the next periodic full re-read is due (never, if the interval is 0)."""
+        if self.reconcile_interval <= 0:
+            return float('inf')
+        return time.monotonic() + self.reconcile_interval
+
     def _worker(self) -> None:
-        next_full = time.monotonic() + self.reconcile_interval
+        next_full = self._next_full()
         while self._running:
-            timeout = max(0.0, next_full - time.monotonic())
+            timeout = (None if next_full == float('inf')
+                       else max(0.0, next_full - time.monotonic()))
             try:
                 job = self._jobs.get(timeout=timeout)
             except queue.Empty:
@@ -722,7 +740,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                 batch.append(j)
             try:
                 if self._process(batch):
-                    next_full = time.monotonic() + self.reconcile_interval
+                    next_full = self._next_full()
             except Exception:
                 logger.exception("Bridge worker error")
 
@@ -746,10 +764,10 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                 agents.add((label, arg))
                 far_sync.add(self._other(label))
             elif kind == 'fwd_add':
-                self._add_forward(label, *arg)
+                self._add_forward(label, *arg[:3])
                 far_sync.add(self._other(label))
             elif kind == 'fwd_cancel':
-                self._cancel_forward(label, *arg)
+                self._cancel_forward(label, *arg[:3])
                 far_sync.add(self._other(label))
 
         for label in sorted(full):
@@ -766,7 +784,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             if kind == 'fwd_add':
                 side, far = self._sides[label], self._sides[self._other(label)]
                 rid = far.router_id if far.connected else 0
-                side.send_async(side.mtype, ST_FORWARD_ACK, [_int_tlv(rid)], APP_CH)
+                side.send_async(side.mtype, ST_FORWARD_ACK, [_int_tlv(rid)], arg[3])
         return bool(full)
 
     def _reconcile(self, label: str, attach_id: Optional[int]) -> bool:
@@ -977,7 +995,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
     def _handle_status(self, msg: UMMMsg, side: RouterSide) -> None:
         payload = json.dumps(self.status(), indent=2).encode() + b'\x00'
         side.send_async(side.mtype, ST_STATUS_REPLY,
-                        [TLV(type_id=TLV_STRING, value=payload)], APP_CH)
+                        [TLV(type_id=TLV_STRING, value=payload)], reply_channel(msg, APP_CH))
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -1004,6 +1022,11 @@ def _main() -> None:
                     help=f'Quiet seconds before a side is pinged (default: {HB_INTERVAL})')
     ap.add_argument('--hb-timeout',  type=float, default=HB_TIMEOUT,  metavar='SECS',
                     help=f'Seconds to wait for the echo before reconnecting (default: {HB_TIMEOUT})')
+    ap.add_argument('--reconcile-interval', type=float, default=RECONCILE_INTERVAL,
+                    metavar='SECS', dest='reconcile_interval',
+                    help=f'Seconds between full re-reads of both subscription tables, a '
+                         f'safety net behind the immediate per-agent updates '
+                         f'(default: {RECONCILE_INTERVAL:g}; 0 = never)')
     ap.add_argument('--debug',       action='store_true', help='Verbose logging')
     args = ap.parse_args()
 
@@ -1027,6 +1050,7 @@ def _main() -> None:
                           debug=args.debug,
                           hb_interval=args.hb_interval,
                           hb_timeout=args.hb_timeout,
+                          reconcile_interval=args.reconcile_interval,
                           name=args.name)
     try:
         bridge.run()

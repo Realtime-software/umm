@@ -77,7 +77,7 @@ import time
 from collections import deque
 from typing import Dict, List, Optional, Tuple
 
-from ..agent import UMMAgent, UMMConnectionError
+from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..capability import (make_capability, register_capability_handler,
                           SubtypeSpec, TLVSpec)
 from ..cli import standard_parser, parse_standard, apply_permanent
@@ -167,10 +167,11 @@ def _text(s: str) -> TLV:
 
 
 class _Running:
-    def __init__(self, proc: subprocess.Popen, rid: int, ref: bytes) -> None:
+    def __init__(self, proc: subprocess.Popen, rid: int, ref: bytes, channel: int = 1) -> None:
         self.proc = proc
         self.rid = rid
         self.ref = ref
+        self.channel = channel        # where to report: 8 if the Run came on 8
         self.stderr = deque()
         self.stderr_len = 0
 
@@ -204,8 +205,8 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
     def start(self) -> None:
         a = self.agent
         a.connect()
-        a.register(self.mtype, ST_RUN, self._on_run)
-        a.register(self.mtype, ST_KILL, self._on_kill)
+        a.register_request(self.mtype, ST_RUN, self._on_run)      # app bus and SERVICE
+        a.register_request(self.mtype, ST_KILL, self._on_kill)
         if self.args.from_router:
             site, node = self.args.from_router
             for st, cb in ((ST_RUN, self._on_run), (ST_KILL, self._on_kill)):
@@ -265,16 +266,19 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         who = f"attach {msg.origin.id} ({name})"
         return f"{who} via bridge from router {via}" if via else who
 
-    def _reply(self, subtype: int, rid: int, ref: bytes, *rest: TLV) -> None:
+    def _reply(self, subtype: int, rid: int, ref: bytes, *rest: TLV, channel: int = 1) -> None:
         self.agent.send(self.mtype, subtype,
-                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref)] + list(rest))
+                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref)] + list(rest),
+                        channel=channel)
 
     def _on_run(self, msg: UMMMsg) -> None:
         fields, via = self._payload(msg)
         ref = struct.pack('!III', msg.origin.router, msg.origin.id, msg.msg_id)
+        ch = reply_channel(msg, 1)          # every reply to this Run goes here
         if len(fields) < 2 or not isinstance(fields[0], int) or not isinstance(fields[1], str):
             self._reply(ST_ERROR, fields[0] if fields and isinstance(fields[0], int) else 0,
-                        ref, _text('malformed Run: expected Int request_id, Char command'))
+                        ref, _text('malformed Run: expected Int request_id, Char command'),
+                        channel=ch)
             return
         rid, command = fields[0], fields[1]
         timeout = fields[2] if len(fields) > 2 and isinstance(fields[2], int) else self.args.timeout
@@ -282,17 +286,20 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
 
         if self.allow is not None and not self.allow.permits(command):
             logger.warning("REFUSED request %d from %s: %r", rid, sender, command)
-            self._reply(ST_ERROR, rid, ref, _text('command not allowed by the allow-file'))
+            self._reply(ST_ERROR, rid, ref, _text('command not allowed by the allow-file'),
+                        channel=ch)
             return
         with self.lock:
             if len(self.running) >= self.args.max_running:
                 self._reply(ST_ERROR, rid, ref,
-                            _text(f'busy: {self.args.max_running} commands already running'))
+                            _text(f'busy: {self.args.max_running} commands already running'),
+                            channel=ch)
                 return
 
         env = dict(os.environ,
                    UMM_ROUTER=f'{self.args.host}:{self.args.port}',
                    UMM_REQUEST_ID=str(rid),
+                   UMM_REPLY_CHANNEL=str(ch),     # umm_ms publishes the output here
                    UMM_PYTHON=sys.executable,
                    PATH=BIN_DIR + os.pathsep + os.environ.get('PATH', ''))
         try:
@@ -300,15 +307,15 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.PIPE, start_new_session=True)
         except OSError as exc:
-            self._reply(ST_ERROR, rid, ref, _text(f'could not start: {exc}'))
+            self._reply(ST_ERROR, rid, ref, _text(f'could not start: {exc}'), channel=ch)
             return
 
         logger.info("RUN request %d from %s (pid %d): %r", rid, sender, proc.pid, command)
-        run = _Running(proc, rid, ref)
+        run = _Running(proc, rid, ref, ch)
         key = (msg.origin.router, msg.origin.id, rid)
         with self.lock:
             self.running[key] = run
-        self._reply(ST_STARTED, rid, ref, _int(proc.pid))
+        self._reply(ST_STARTED, rid, ref, _int(proc.pid), channel=ch)
         threading.Thread(target=self._read_stderr, args=(run,), daemon=True).start()
         threading.Thread(target=self._wait, args=(key, run, timeout), daemon=True).start()
 
@@ -351,7 +358,8 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
             run.proc.wait(timeout if timeout and timeout > 0 else None)
         except subprocess.TimeoutExpired:
             logger.warning("Request %d timed out after %ds — stopping it", run.rid, timeout)
-            self._reply(ST_ERROR, run.rid, run.ref, _text(f'timed out after {timeout}s'))
+            self._reply(ST_ERROR, run.rid, run.ref, _text(f'timed out after {timeout}s'),
+                        channel=run.channel)
             self._stop(run)
             run.proc.wait()
         time.sleep(0.05)                                 # let the stderr reader finish
@@ -360,7 +368,8 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
             self.running.pop(key, None)
         logger.info("EXIT request %d: %d", run.rid, run.proc.returncode)
         try:
-            self._reply(ST_EXIT, run.rid, run.ref, _int(run.proc.returncode), _text(tail))
+            self._reply(ST_EXIT, run.rid, run.ref, _int(run.proc.returncode), _text(tail),
+                        channel=run.channel)
         except Exception as exc:
             logger.warning("Could not report exit of request %d: %s", run.rid, exc)
 

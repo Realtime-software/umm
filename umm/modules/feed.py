@@ -125,7 +125,7 @@ try:
 except ImportError:
     _FEEDPARSER_OK = False
 
-from ..agent import UMMAgent, UMMConnectionError
+from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec
 from ..core.messages import MType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.tlv import (
@@ -487,10 +487,10 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self.register_shutdown_handler(self._client, MT_FEED)
 
         # Runtime control handlers
-        self._client.register(mtype=MT_FEED, subtype=ST_ADD_FEED,    callback=self._on_add_feed)
-        self._client.register(mtype=MT_FEED, subtype=ST_REMOVE_FEED, callback=self._on_remove_feed)
-        self._client.register(mtype=MT_FEED, subtype=ST_POLL_NOW,    callback=self._on_poll_now)
-        self._client.register(mtype=MT_FEED, subtype=ST_LIST_FEEDS,  callback=self._on_list_feeds)
+        self._client.register_request(mtype=MT_FEED, subtype=ST_ADD_FEED,    callback=self._on_add_feed)
+        self._client.register_request(mtype=MT_FEED, subtype=ST_REMOVE_FEED, callback=self._on_remove_feed)
+        self._client.register_request(mtype=MT_FEED, subtype=ST_POLL_NOW,    callback=self._on_poll_now)
+        self._client.register_request(mtype=MT_FEED, subtype=ST_LIST_FEEDS,  callback=self._on_list_feeds)
 
         # Start background polling thread
         self._running = True
@@ -704,7 +704,7 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 )
             )
 
-    def _publish_status(self, src: FeedSource) -> None:
+    def _publish_status(self, src: FeedSource, channel: int = 1) -> None:
         with src._lock:
             status = {
                 'name':       src.name,
@@ -719,7 +719,8 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         if loop and loop.is_running():
             loop.call_soon_threadsafe(
                 lambda: loop.create_task(
-                    self._client._async_send(MT_FEED, ST_FEED_STATUS, tlvs, 0)
+                    self._client._async_send(MT_FEED, ST_FEED_STATUS, tlvs, 0,
+                                             channel=channel)
                 )
             )
 
@@ -793,7 +794,7 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         with self._sources_lock:
             sources = list(self._sources.values())
         for src in sources:
-            self._publish_status(src)
+            self._publish_status(src, channel=reply_channel(msg, 1))   # 8 if asked on 8
 
     # ── ShutdownMixin override ────────────────────────────────────────────────
 
