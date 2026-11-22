@@ -25,3 +25,5 @@ dist/
 # This installation's identities and private keys (runumm identity ...)
 identities.conf
 keys/
+enroll-pending.json
+enroll-window

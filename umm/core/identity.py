@@ -25,24 +25,44 @@ Proving an identity at attach (umm_link --auth):
 The signature covers the challenge, the router id, the attach id and the
 name (proof_message), so it is useless on any other connection and no secret
 ever crosses the wire.
+
+Enrollment (umm_link --enroll) — a device that is not listed yet asks to join:
+
+1. It makes its own key pair; the private key never leaves it.
+2. It attaches as above, adding its public key — Raw (32 bytes), meta
+   META_ENROLL — and signing the challenge with the new key, which shows it
+   holds the private half.
+3. umm_link does not admit it.  It records a pending request beside
+   identities.conf (enroll-pending.json) and publishes EnrollRequest with the
+   key's fingerprint (e.g. 7F3A-91C2-04BD), which the device can show too.
+4. A person approves it — runumm identity approve NAME, or a privileged agent
+   on the bus — and only then is it written to identities.conf.
+5. The device's next attach is an ordinary proof.
+
+Requests are taken always, or only while an enrollment window is open
+(enroll-window, opened by runumm identity enroll --for 2m).
 """
 
 from __future__ import annotations
 
 import base64
 import configparser
+import hashlib
+import json
+import time
 import os
 import re
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Dict, List, Optional
 
 from . import ed25519
 
 # Meta words on the Raw TLVs that carry the exchange
 META_CHALLENGE = 0x55430001          # 'UC' 1: in INIT, from umm_link
 META_PROOF     = 0x55430002          # 'UC' 2: in ATTACH, from the agent
+META_ENROLL    = 0x55430003          # 'UC' 3: in ATTACH, a new public key asking to join
 
 CHALLENGE_LEN = 32
 TIERS = ('authenticated', 'privileged')
@@ -165,3 +185,127 @@ def check_proof(ident: Optional[Identity], challenge: bytes, router_id: int,
         return False
     return ed25519.verify(ident.public, proof_message(challenge, router_id, attach_id, name),
                           proof)
+
+
+# ── enrollment ────────────────────────────────────────────────────────────────
+
+PENDING_FILE = 'enroll-pending.json'
+WINDOW_FILE = 'enroll-window'
+PENDING_TTL = 3600          # a request not repeated for an hour is dropped
+PENDING_MAX = 32            # requests held at once; more are refused
+
+
+def fingerprint(public: bytes) -> str:
+    """A short, readable digest of a public key: 7F3A-91C2-04BD (48 bits)."""
+    h = hashlib.sha256(public).hexdigest()[:12].upper()
+    return f"{h[0:4]}-{h[4:8]}-{h[8:12]}"
+
+
+def pending_path(identities_path) -> Path:
+    return Path(identities_path).resolve().parent / PENDING_FILE
+
+
+def window_path(identities_path) -> Path:
+    return Path(identities_path).resolve().parent / WINDOW_FILE
+
+
+def load_pending(path, now: Optional[float] = None) -> List[dict]:
+    """The pending requests still current: dicts with name, key, fingerprint,
+    link, address, first, last, count, by."""
+    now = time.time() if now is None else now
+    try:
+        with open(path, encoding='utf-8') as f:
+            items = json.load(f)
+    except (OSError, ValueError):
+        return []
+    return [r for r in items if isinstance(r, dict) and now - r.get('last', 0) < PENDING_TTL]
+
+
+def _save_pending(path, items: List[dict]) -> None:
+    tmp = str(path) + '.tmp'
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        json.dump(items, f, indent=1)
+    os.replace(tmp, path)
+
+
+def add_pending(path, name: str, public: bytes, link: str, address: str,
+                by: str = '') -> Optional[dict]:
+    """Record (or refresh) a request.  Returns it, with ``new`` True the first
+    time; None if PENDING_MAX requests are already waiting."""
+    now = time.time()
+    items = load_pending(path, now)
+    fp = fingerprint(public)
+    for r in items:
+        if r['name'] == name and r['fingerprint'] == fp:
+            r.update(last=now, count=r.get('count', 1) + 1, link=link, address=address)
+            _save_pending(path, items)
+            return dict(r, new=False)
+    if len(items) >= PENDING_MAX:
+        return None
+    r = {'name': name, 'key': encode_key(public), 'fingerprint': fp, 'link': link,
+         'address': address, 'first': now, 'last': now, 'count': 1, 'by': by}
+    items.append(r)
+    _save_pending(path, items)
+    return dict(r, new=True)
+
+
+def find_pending(path, name: str, fp: Optional[str] = None) -> List[dict]:
+    fp = (fp or '').upper()
+    return [r for r in load_pending(path) if r['name'] == name
+            and (not fp or r['fingerprint'] == fp)]
+
+
+def remove_pending(path, name: str, fp: Optional[str] = None) -> List[dict]:
+    """Remove the matching requests; returns them."""
+    fp = (fp or '').upper()
+    items = load_pending(path)
+    gone = [r for r in items if r['name'] == name and (not fp or r['fingerprint'] == fp)]
+    if gone:
+        _save_pending(path, [r for r in items if r not in gone])
+    return gone
+
+
+def approve(identities, name: str, fp: Optional[str] = None,
+            tier: str = 'authenticated') -> Identity:
+    """Turn a pending request into an identity in identities.conf.
+
+    ValueError if there is no such request, more than one (give the
+    fingerprint), the name is already listed, or the tier is wrong."""
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {', '.join(TIERS)}, not {tier!r}")
+    pend = pending_path(identities)
+    found = find_pending(pend, name, fp)
+    if not found:
+        raise ValueError(f"no pending request for '{name}'"
+                         + (f" with fingerprint {fp.upper()}" if fp else ''))
+    if len(found) > 1:
+        raise ValueError(f"{len(found)} requests for '{name}' "
+                         f"({', '.join(r['fingerprint'] for r in found)}): give the fingerprint")
+    if name in load_identities(identities):
+        raise ValueError(f"'{name}' is already an identity — remove it first")
+    ident = Identity(name, decode_key(found[0]['key']), tier)
+    add_identity(identities, ident)
+    remove_pending(pend, name, found[0]['fingerprint'])
+    return ident
+
+
+def open_window(path, seconds: float) -> None:
+    """Accept enrollment requests for this many seconds (0 closes)."""
+    if seconds <= 0:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    with open(path, 'w', encoding='ascii') as f:
+        f.write(f"{time.time() + seconds:.0f}\n")
+
+
+def window_left(path) -> float:
+    """Seconds the enrollment window has left; 0 when closed."""
+    try:
+        with open(path, encoding='ascii') as f:
+            return max(0.0, float(f.read().strip()) - time.time())
+    except (OSError, ValueError):
+        return 0.0

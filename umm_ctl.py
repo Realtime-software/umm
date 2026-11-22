@@ -2200,6 +2200,8 @@ def _cmd_agent_help(args, p) -> None:
 
 def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
     """runumm identity new NAME [--tier privileged] | list | remove NAME | show NAME
+                   | pending | approve NAME [--fingerprint F] [--tier T]
+                   | deny NAME [--fingerprint F] | enroll [--for 2m | --close]
 
     Identities for authenticated attach (security stage 3).  "new" makes an
     Ed25519 key pair: the private key goes to keys/NAME.key (this user only),
@@ -2223,8 +2225,54 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
             print(f"  {name:<24} {ident.tier:<14} {_id.encode_key(ident.public)[:24]}…  {here}")
         return 0
 
+    pend, window = _id.pending_path(conf), _id.window_path(conf)
+    if sub == 'pending':
+        reqs = _id.load_pending(pend)
+        left = _id.window_left(window)
+        if left:
+            info(f"Enrollment window open for {int(left)}s more")
+        if not reqs:
+            info("No enrollment requests waiting")
+            return 0
+        head("Waiting for approval")
+        for r in reqs:
+            age = int(time.time() - r['first'])
+            print(f"  {r['name']:<20} {r['fingerprint']}  {r['address']:<22} {r['link']:<12} "
+                  f"{age // 60}m ago" + (f", asked {r['count']} times" if r['count'] > 1 else ''))
+        info("Check the fingerprint against the device, then: runumm identity approve NAME")
+        return 0
+    if sub == 'enroll':
+        q = _ap.ArgumentParser(prog='runumm identity enroll')
+        q.add_argument('--for', dest='duration', default='2m',
+                       help='How long to take requests: 90s, 2m, 1h (default 2m)')
+        q.add_argument('--close', action='store_true', help='Close the window now')
+        try:
+            e = q.parse_args(rest)
+        except SystemExit:
+            return 2
+        if e.close:
+            _id.open_window(window, 0)
+            ok("Enrollment window closed")
+            return 0
+        m = re.fullmatch(r'(\d+)\s*([smh]?)', e.duration.strip())
+        if not m:
+            err(f"--for {e.duration!r}: give a time such as 90s, 2m or 1h")
+            return 2
+        secs = int(m.group(1)) * {'': 1, 's': 1, 'm': 60, 'h': 3600}[m.group(2)]
+        if not 0 < secs <= 24 * 3600:
+            err("--for: between 1 second and 24 hours")
+            return 2
+        _id.open_window(window, secs)
+        ok(f"Enrollment window open for {secs}s — devices may ask to join "
+           "(umm_link --enroll window)")
+        return 0
+
     p = _ap.ArgumentParser(prog=f'runumm identity {sub}')
     p.add_argument('name')
+    if sub in ('approve', 'deny'):
+        p.add_argument('--fingerprint', help='Which request, when a name has several')
+    if sub == 'approve':
+        p.add_argument('--tier', choices=_id.TIERS, default='authenticated')
     if sub == 'new':
         p.add_argument('--tier', choices=_id.TIERS, default='authenticated')
         p.add_argument('--force', action='store_true', help='Replace an existing identity')
@@ -2264,7 +2312,24 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
             return 1
         print(f"{ident.name}  {ident.tier}  {_id.encode_key(ident.public)}")
         return 0
-    err(f"Unknown: runumm identity {sub} — use new, list, show or remove")
+    if sub == 'approve':
+        try:
+            ident = _id.approve(conf, a.name, a.fingerprint, a.tier)
+        except ValueError as exc:
+            err(str(exc))
+            return 1
+        ok(f"Identity '{a.name}' ({a.tier}, fingerprint {_id.fingerprint(ident.public)}) "
+           f"added to {conf.name} — the device is admitted at its next attach")
+        return 0
+    if sub == 'deny':
+        gone = _id.remove_pending(pend, a.name, a.fingerprint)
+        if not gone:
+            err(f"No pending request for '{a.name}'")
+            return 1
+        ok(f"Dropped {len(gone)} request(s) for '{a.name}'")
+        return 0
+    err(f"Unknown: runumm identity {sub} — use new, list, show, remove, pending, approve, "
+        "deny or enroll")
     return 2
 
 

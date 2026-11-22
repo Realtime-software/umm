@@ -52,8 +52,29 @@ to the hardware it runs on.
 
 ``--allow FILE`` accepts only the device addresses listed in FILE (one per
 line, ``#`` comments); without it any device that can connect is relayed.
-UMM has no authentication of its own yet, so on Bluetooth pair the devices
-you trust and use ``--allow``.
+
+``--auth`` (security stage 3) requires every device to prove an identity
+listed in identities.conf: a challenge in INIT, a signed proof in ATTACH
+(umm.core.identity).  A refusal tells the device why (SysDenied), closes the
+connection and publishes AuthFailed.
+
+``--enroll always|window`` (with --auth) lets a device that is not listed
+yet ask to join with a key pair it made itself.  It is not admitted: the
+request is kept in enroll-pending.json beside identities.conf and published
+as EnrollRequest with the key's fingerprint.  Once approved — runumm identity
+approve NAME, or EnrollApprove from a privileged agent — its next attach
+succeeds.  ``window`` takes requests only while an enrollment window is open
+(runumm identity enroll --for 2m, or EnrollWindow).
+
+    111 AuthFailed          out  Char link · Char address · Char name · Char reason
+    113 EnrollRequest       out  Char name · Char fingerprint · Char link · Char address
+    114 EnrollApprove       in   Char name · Char fingerprint · Char tier (optional)
+    115 EnrollDeny          in   Char name · Char fingerprint
+    116 Enrolled            out  Char name · Char fingerprint · Char tier · Char approved by
+    117 EnrollWindow        in   Int seconds (0 closes)
+
+114, 115 and 117 are acted on only from a privileged agent on this router
+(its tier fact, asked of the router), whatever [permissions] says.
 """
 
 from __future__ import annotations
@@ -74,14 +95,20 @@ from ..capability import (make_capability, register_capability_handler,
 from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import MType, UMMSubType
 from ..core.tlv import TLV, TLV_ATTID, TLV_STRING, TLV_JSON, TLV_MSG, decode_all
-from ..core.identity import (CHALLENGE_LEN, META_CHALLENGE, META_PROOF,
-                             check_proof, load_identities)
+from ..core import identity as idmod
+from ..core.ed25519 import verify as ed_verify
+from ..core.identity import (CHALLENGE_LEN, META_CHALLENGE, META_ENROLL, META_PROOF,
+                             Identity, check_proof, load_identities, proof_message)
+from ..core.messages import AttachId, Channel, UMMMsg
+from ..core.tlv import TLV_INT
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
 
 logger = logging.getLogger(__name__)
 
 ST_CONNECTED, ST_DISCONNECTED, ST_STATUS, ST_STATUS_REPLY = 101, 102, 103, 104
 ST_AUTH_FAILED = 111            # out: Char link · Char address · Char name · Char reason
+ST_ENROLL_REQUEST, ST_ENROLL_APPROVE, ST_ENROLL_DENY = 113, 114, 115
+ST_ENROLLED, ST_ENROLL_WINDOW = 116, 117
 
 HEADER = 56          # fixed message header
 TLV_HDR = 16
@@ -92,6 +119,10 @@ def capability(mtype: int, name: str):
     link = TLVSpec(TLV_STRING, 'link', 'The link the device came in on, e.g. "rfcomm:22".')
     addr = TLVSpec(TLV_STRING, 'address', "The device's address: Bluetooth address, or ip:port.")
     att = TLVSpec(TLV_ATTID, 'device', 'The attach id the router gave the device.')
+    _name = TLVSpec(TLV_STRING, 'name', 'The identity name.')
+    _why = TLVSpec(TLV_STRING, 'reason', 'Why it was refused.')
+    _fp = TLVSpec(TLV_STRING, 'fingerprint', "The device key's fingerprint, e.g. 7F3A-91C2-04BD.")
+    _tier = TLVSpec(TLV_STRING, 'tier', 'authenticated (default) or privileged.')
     return make_capability(
         what='Link', instance=name, mtype=mtype,
         description='Lets agents reach the router over other links (Bluetooth): '
@@ -107,6 +138,21 @@ def capability(mtype: int, name: str):
             SubtypeSpec(ST_STATUS_REPLY, 'StatusReply', 'The listeners and connections.',
                         'out', output_tlvs=[TLVSpec(TLV_JSON, 'status', 'JSON document.')],
                         responds_to=ST_STATUS),
+            SubtypeSpec(ST_AUTH_FAILED, 'AuthFailed', 'A device could not prove an identity '
+                        '(--auth).', 'out', output_tlvs=[link, addr, _name, _why]),
+            SubtypeSpec(ST_ENROLL_REQUEST, 'EnrollRequest', 'A device asks to join with a key '
+                        'it made (--enroll); approve with EnrollApprove.', 'out',
+                        output_tlvs=[_name, _fp, link, addr]),
+            SubtypeSpec(ST_ENROLL_APPROVE, 'EnrollApprove', 'Admit a waiting device '
+                        '(privileged agents only).', 'in', input_tlvs=[_name, _fp, _tier]),
+            SubtypeSpec(ST_ENROLL_DENY, 'EnrollDeny', 'Drop a waiting request '
+                        '(privileged agents only).', 'in', input_tlvs=[_name, _fp]),
+            SubtypeSpec(ST_ENROLLED, 'Enrolled', 'A device was admitted.', 'out',
+                        output_tlvs=[_name, _fp, _tier,
+                                     TLVSpec(TLV_STRING, 'by', 'Who approved it.')]),
+            SubtypeSpec(ST_ENROLL_WINDOW, 'EnrollWindow', 'Take requests for this many '
+                        'seconds; 0 closes (privileged agents only).', 'in',
+                        input_tlvs=[TLVSpec(TLV_INT, 'seconds', 'How long.')]),
         ],
         author='Philip Braham',
     )
@@ -284,9 +330,11 @@ class Connection:
                 self.dev.settimeout(15)
                 attach = self._read_message(self.dev)
                 self.dev.settimeout(None)
-                ok, name, why = self.relay.check_attach(attach, challenge, self.attach)
+                ok, name, why = self.relay.check_attach(attach, challenge, self.attach,
+                                                        self)
                 if not ok:
                     self.relay.auth_failed(self, name, why)
+                    self.tell_device(why)
                     self.close()
                     return
                 self.identity, self.tier = name, self.relay.identities[name].tier
@@ -306,6 +354,19 @@ class Connection:
         self._pump(self.dev, self.router, 'in')
         t.join(timeout=2)
         self.relay.disconnected(self)
+
+    def tell_device(self, text: str) -> None:
+        """Say why, before closing: SysDenied (UMM, 103), as the router would."""
+        msg = UMMMsg(attach_id=AttachId(self.attach[0], self.attach[1]),
+                     origin=AttachId(self.attach[0], 0),
+                     mtype=int(MType.UMM), subtype=int(UMMSubType.SYS_DENIED),
+                     channel=int(Channel.APP),
+                     tdata=TLV(type_id=TLV_MSG, value=_text(text).encode()))
+        try:
+            self.dev.sendall(msg.encode())
+            time.sleep(0.1)                 # let it arrive before the close
+        except OSError:
+            pass
 
     def _pump(self, src: socket.socket, dst: socket.socket, direction: str) -> None:
         try:
@@ -390,6 +451,13 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
                 raise ValueError("--auth needs --link-dir: the proven identity is recorded "
                                  "with the router as facts")
             self.identities = load_identities(args.identities)
+        self.enroll = args.enroll
+        if self.enroll != 'off' and not self.auth:
+            raise ValueError("--enroll needs --auth")
+        self.pending_file = idmod.pending_path(args.identities)
+        self.window_file = idmod.window_path(args.identities)
+        self._lists: List[list] = []                  # ListAgents replies
+        self._lists_cv = threading.Condition()
         self.conns: List[Connection] = []
         self.lock = threading.Lock()
         self.agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
@@ -420,6 +488,13 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.register_version_handler(a, self.mtype)
         self.register_shutdown_handler(a, self.mtype)
         self.register_heartbeat_handler(a, self.mtype)
+        if self.enroll != 'off':
+            for st, fn in ((ST_ENROLL_APPROVE, self._on_approve),
+                           (ST_ENROLL_DENY, self._on_deny),
+                           (ST_ENROLL_WINDOW, self._on_window)):
+                a.register_request(self.mtype, st, self._privileged(fn))
+            a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE),
+                       self._on_list, channel=int(Channel.SERVICE))
         for link in self.links:
             # RFCOMM through BlueZ when it is there: BlueZ publishes a Serial
             # Port service record (macOS will not open a channel without one)
@@ -489,7 +564,8 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
     # ── authentication (--auth) ───────────────────────────────────────────────
 
     def check_attach(self, attach: Optional[bytes], challenge: bytes,
-                     att: Tuple[int, int]) -> Tuple[bool, str, str]:
+                     att: Tuple[int, int],
+                     conn: Optional[Connection] = None) -> Tuple[bool, str, str]:
         """(ok, identity name, reason) for the device's ATTACH."""
         if attach is None:
             return False, '', 'closed before attaching'
@@ -497,13 +573,15 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         if mtype != int(MType.UMM) or subtype != int(UMMSubType.ATTACH):
             return False, '', f'first message was ({mtype},{subtype}), not ATTACH'
         length = struct.unpack('!I', attach[HEADER + 12:HEADER + 16])[0]
-        name, proof = '', None
+        name, proof, offered = '', None, None
         for t in decode_all(attach[HEADER + TLV_HDR:HEADER + TLV_HDR + length]):
             if t.type_id == 15:                     # LogId: process \0 login \0 password
                 parts = bytes(t.value).split(b'\x00')
                 name = parts[1].decode('utf-8', 'replace') if len(parts) > 1 else ''
             elif t.type_id == 1 and t.meta == META_PROOF:
                 proof = bytes(t.value)
+            elif t.type_id == 1 and t.meta == META_ENROLL:
+                offered = bytes(t.value)
         if not name:
             return False, '', 'no identity given'
         if proof is None:
@@ -513,10 +591,143 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         except (OSError, ValueError) as exc:
             return False, name, f'cannot read {self.args.identities}: {exc}'
         if name not in self.identities:
+            if offered is not None and self.enroll != 'off' and conn is not None:
+                return False, name, self._enroll_request(conn, name, offered, proof,
+                                                         challenge, att)
             return False, name, 'unknown identity'
+        if offered is not None and offered != self.identities[name].public:
+            return False, name, 'name already taken'
         if not check_proof(self.identities[name], challenge, att[0], att[1], name, proof):
             return False, name, 'proof does not match'
         return True, name, ''
+
+    # ── enrollment (--enroll) ─────────────────────────────────────────────────
+
+    def accepting(self) -> bool:
+        return self.enroll == 'always' or (self.enroll == 'window' and
+                                           idmod.window_left(self.window_file) > 0)
+
+    def _enroll_request(self, conn: Connection, name: str, public: bytes, proof: bytes,
+                        challenge: bytes, att: Tuple[int, int]) -> str:
+        """A device offering a new key: record the request.  Returns the
+        reason the device is told (it is not admitted either way)."""
+        if not idmod.valid_name(name):
+            return 'not a valid identity name'
+        if len(public) != 32 or not ed_verify(public, proof_message(challenge, att[0],
+                                                                    att[1], name), proof):
+            return 'enrollment proof does not match its key'
+        if not self.accepting():
+            return 'unknown identity (enrollment is closed)'
+        fp = idmod.fingerprint(public)
+        with self.lock:
+            r = idmod.add_pending(self.pending_file, name, public, conn.link.bound,
+                                  conn.address, by=self.args.name)
+        if r is None:
+            return 'too many enrollment requests waiting'
+        if r['new']:
+            logger.warning("ENROLL request from %s on %s: '%s', fingerprint %s — approve with: "
+                           "runumm identity approve %s", conn.address, conn.link.bound,
+                           name, fp, name)
+            try:
+                self.agent.send(self.mtype, ST_ENROLL_REQUEST, [
+                    _text(name), _text(fp), _text(conn.link.bound), _text(conn.address)])
+            except Exception as exc:
+                logger.debug("EnrollRequest not sent: %s", exc)
+        return f'enrollment requested, fingerprint {fp} — waiting for approval'
+
+    def _privileged(self, fn):
+        """Act on fn(msg, approver) only for a privileged agent on this router.
+        Asks the router for the sender's facts (ListAgents), off the agent's
+        own thread so the reply can arrive."""
+        def handler(msg):
+            def check():
+                who = self._sender_facts(msg)
+                if who is None or who.get('tier') != 'privileged':
+                    logger.warning("IGNORED (%d,%d) from attach %d.%d: needs a privileged "
+                                   "identity (sender is %s)", msg.mtype, msg.subtype,
+                                   msg.origin.router, msg.origin.id,
+                                   (who or {}).get('tier', 'unknown'))
+                    return
+                try:
+                    fn(msg, who.get('identity', ''))
+                except Exception as exc:
+                    logger.warning("(%d,%d): %s", msg.mtype, msg.subtype, exc)
+            threading.Thread(target=check, daemon=True).start()
+        return handler
+
+    def _on_list(self, msg) -> None:
+        if msg.origin.id != 0:                  # only the router's answer counts
+            return
+        try:
+            doc = json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00'))
+        except Exception:
+            return
+        with self._lists_cv:
+            self._lists.append(doc.get('agents', []))
+            self._lists_cv.notify_all()
+
+    def _sender_facts(self, msg) -> Optional[dict]:
+        if msg.origin.router != self.agent.attach_id.router:
+            return None                          # from beyond a bridge: never
+        with self._lists_cv:
+            n = len(self._lists)
+            self.agent.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS),
+                            channel=int(Channel.SERVICE))
+            if not self._lists_cv.wait_for(lambda: len(self._lists) > n, timeout=5):
+                return None
+            agents = self._lists[-1]
+            del self._lists[:-1]
+        for a in agents:
+            if a.get('attach_id') == msg.origin.id:
+                return a.get('facts', {})
+        return None
+
+    @staticmethod
+    def _texts(msg) -> List[str]:
+        try:
+            return [bytes(t.value).rstrip(b'\x00').decode('utf-8', 'replace')
+                    for t in decode_all(msg.tdata.value) if t.type_id == TLV_STRING]
+        except Exception:
+            return []
+
+    def _mine(self, name: str, fp: str) -> bool:
+        """A request this umm_link recorded (several may share the files)."""
+        return any(r.get('by') == self.args.name
+                   for r in idmod.find_pending(self.pending_file, name, fp))
+
+    def _on_approve(self, msg, approver: str) -> None:
+        t = self._texts(msg) + ['', '', '']
+        name, fp, tier = t[0], t[1], t[2] or 'authenticated'
+        if not self._mine(name, fp):
+            return
+        with self.lock:
+            ident = idmod.approve(self.args.identities, name, fp or None, tier)
+        fp = idmod.fingerprint(ident.public)
+        logger.warning("ENROLLED '%s' (%s) as %s, approved by %s", name, fp, tier,
+                       approver or 'a privileged agent')
+        self.agent.send(self.mtype, ST_ENROLLED,
+                        [_text(name), _text(fp), _text(tier), _text(approver)])
+
+    def _on_deny(self, msg, approver: str) -> None:
+        t = self._texts(msg) + ['', '']
+        if not self._mine(t[0], t[1]):
+            return
+        with self.lock:
+            gone = idmod.remove_pending(self.pending_file, t[0], t[1] or None)
+        for r in gone:
+            logger.warning("ENROLL request '%s' (%s) denied by %s", r['name'],
+                           r['fingerprint'], approver or 'a privileged agent')
+
+    def _on_window(self, msg, approver: str) -> None:
+        secs = 0
+        for t in decode_all(msg.tdata.value):
+            if t.type_id == TLV_INT:
+                secs = struct.unpack('!i', t.value[:4])[0]
+                break
+        secs = max(0, min(secs, 24 * 3600))
+        idmod.open_window(self.window_file, secs)
+        logger.warning("Enrollment window %s by %s", f"open for {secs}s" if secs else 'closed',
+                       approver or 'a privileged agent')
 
     def auth_failed(self, conn: Connection, name: str, why: str) -> None:
         logger.warning("AUTH FAILED %s from %s%s: %s", conn.link.bound, conn.address,
@@ -540,6 +751,11 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
             doc = {'listening': [l.bound for l in self.links],
                    'router': f"{self.host}:{self.port}",
                    'allow_list': None if self.allow is None else sorted(self.allow),
+                   'auth': self.auth, 'enroll': self.enroll,
+                   'enroll_window': round(idmod.window_left(self.window_file)),
+                   'pending': [{k: r[k] for k in ('name', 'fingerprint', 'link', 'address')}
+                               for r in idmod.load_pending(self.pending_file)]
+                              if self.enroll != 'off' else [],
                    'connections': [c.describe() for c in self.conns]}
         self.agent.reply(msg, self.mtype, ST_STATUS_REPLY,
                         [TLV(type_id=TLV_JSON, value=json.dumps(doc).encode() + b'\x00')])
@@ -576,6 +792,10 @@ def main(argv=None) -> int:
                         'file (security stage 3): a challenge in INIT, a signed proof in ATTACH')
     p.add_argument('--identities', default='identities.conf', metavar='FILE',
                    help='Identities for --auth (default: identities.conf, beside umm.conf)')
+    p.add_argument('--enroll', choices=('off', 'always', 'window'), default='off',
+                   help='With --auth: let an unlisted device ask to join with a key it made; '
+                        'admitted only once approved (runumm identity approve NAME).  window: '
+                        'only while an enrollment window is open (runumm identity enroll)')
     p.add_argument('--no-sdp', action='store_true',
                    help='For rfcomm links, use a plain socket rather than registering '
                         'a Serial Port service with BlueZ (macOS clients need the record)')

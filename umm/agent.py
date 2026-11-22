@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import os
 import logging
 import struct
 import threading
@@ -340,15 +341,31 @@ class UMMAgent:
     # ── identity (security stage 3) ───────────────────────────────────────────
 
     def use_identity(self, name: str, key: Optional[bytes] = None,
-                     key_file: Optional[str] = None) -> None:
+                     key_file: Optional[str] = None, enroll: bool = False) -> str:
         """Prove this identity when attaching through an authenticating link
         (umm_link --auth).  Give the 32-byte private key, or the key file
         that ``runumm identity new NAME`` wrote (keys/NAME.key).  Call before
-        connect()."""
-        from .core.identity import read_key
+        connect().
+
+        enroll=True: ask to join if this identity is not listed yet
+        (umm_link --enroll).  A missing key file is created with a new key
+        pair; the public key goes with the attach.  Until someone approves
+        the request, connect() fails with "waiting for approval"; try again
+        later.  Returns the key's fingerprint, to show on the device so the
+        person approving can check it."""
+        from .core import identity as _id, ed25519 as _ed
+        path = key_file or f'keys/{name}.key'
         if key is None:
-            key = read_key(key_file or f'keys/{name}.key')
+            if enroll and not os.path.exists(path):
+                key = _ed.new_seed()
+                _id.write_key(path, key)
+                logger.info("New key for identity '%s' in %s", name, path)
+            else:
+                key = _id.read_key(path)
         self.identity, self._identity_seed = name, key
+        public = _ed.public_key(key)
+        self._enroll_public = public if enroll else None
+        return _id.fingerprint(public)
 
     # ── requests and replies: the SERVICE channel ─────────────────────────────
     #
@@ -966,6 +983,8 @@ class UMMAgent:
             if not self._connected:
                 # e.g. an authenticating link (umm_link --auth) refusing an
                 # agent without a valid identity
+                if self.denials:                 # the link said why
+                    raise ConnectionError("the attach was refused: " + self.denials[-1])
                 raise ConnectionError(
                     "the connection closed before the attach was confirmed"
                     + (" — this link requires an identity (use_identity)"
@@ -1082,6 +1101,7 @@ class UMMAgent:
             # added a challenge for us to sign (see use_identity).
             from .core.identity import META_CHALLENGE
             self._challenge = None
+            self.denials.clear()             # a new connection
             if msg.tdata.value:
                 tlvs = decode_all(msg.tdata.value)
                 for tlv in tlvs:
@@ -1143,6 +1163,9 @@ class UMMAgent:
                 proof = make_proof(self._identity_seed, self._challenge,
                                    self.attach_id.router, self.attach_id.id, self.identity)
                 buf.add(TLV(type_id=1, value=proof, meta=META_PROOF))
+                if getattr(self, '_enroll_public', None):
+                    from .core.identity import META_ENROLL
+                    buf.add(TLV(type_id=1, value=self._enroll_public, meta=META_ENROLL))
             else:
                 logger.warning("This link requires an identity (call use_identity) — "
                                "attaching without one will be refused")
