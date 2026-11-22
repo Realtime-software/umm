@@ -46,6 +46,12 @@ unzip UMMProject.zip
 On Windows, right‑click the zip and choose **Extract All**. Everything lives under a
 single `UMMProject/` directory.
 
+**Upgrading?** Don't unzip over an existing `UMMProject`: the release carries an
+empty `umm_data.db`, which would replace your database. Stop UMM, rename the old
+folder, unzip the new one beside it, and copy across `umm.local.conf`, your own
+files and, if you want its records, `umm_data.db`. The Startup Guide §1.6 has the
+steps.
+
 ### 2. Open a terminal in the project directory
 
 ```bash
