@@ -322,7 +322,10 @@ class SlowSubscriberTest(unittest.TestCase):
         publisher = self._agent('Publisher')
         time.sleep(0.2)
 
-        pub = self._publish(publisher, 300)   # enough to fill socket buffers only
+        # Enough to fill the socket buffers but not the queue (10000).  Linux
+        # grows a loopback connection's buffers to ~9 MB (macOS ~256 KB), and
+        # until they fill the router is never kept waiting, so ~16 MB.
+        pub = self._publish(publisher, 4000)
         pub.join(timeout=20.0)
         self.assertIsNone(pub.result['error'])
 

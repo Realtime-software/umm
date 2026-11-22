@@ -144,10 +144,14 @@ class LiveTest(unittest.TestCase):
         return p
 
     def test_agents_attach_with_type_and_permanent(self):
+        import importlib.util
         for label, cmd, has_type, extra, name in AGENTS:
             if extra is None:
                 continue
             with self.subTest(agent=label):
+                # The feed agent needs the optional feedparser package
+                if label == 'feed' and importlib.util.find_spec('feedparser') is None:
+                    self.skipTest("feedparser is not installed (pip install feedparser)")
                 args = list(extra) + ['--permanent']
                 want = None
                 if has_type:
