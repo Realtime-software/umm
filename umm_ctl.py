@@ -577,7 +577,9 @@ class Config:
                     f"ERROR  [{agent.name}] after={dep!r} — "
                     f"no such agent in config")
 
-        # Check mtype conflicts
+        # Check mtype conflicts. A manual agent sharing an mtype is a drop-in
+        # alternative (pump-ruby for the Python pump), started by hand instead
+        # of the other, so only agents that start automatically can clash.
         mtype_owners: Dict[int, str] = {}
         for agent in self.agents.values():
             if agent.agent_type is not None:
@@ -587,6 +589,8 @@ class Config:
                     issues.append(
                         f"WARN   [{agent.name}] type={mt} is in "
                         f"reserved range '{desc}'")
+                if agent.is_manual:
+                    continue
                 if mt in mtype_owners:
                     issues.append(
                         f"ERROR  [{agent.name}] type={mt} conflicts with "

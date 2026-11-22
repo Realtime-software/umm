@@ -1,0 +1,12 @@
+[package]
+name = "umm"
+version = "0.1.0"
+edition = "2021"
+description = "A UMM agent library in plain Rust: the standard library only, no dependencies"
+license-file = "../LICENSE"
+publish = false
+
+[dependencies]
+
+[profile.release]
+strip = true

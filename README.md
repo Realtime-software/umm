@@ -257,6 +257,14 @@ runumm stop PumpAgent
 runumm start pump-ruby               # examples/tankLevel/pump.rb
 ```
 
+or in Rust (needs Rust; the library is `umm-rust`, standard library only):
+
+```bash
+(cd umm-rust && cargo build --release --examples)
+runumm stop PumpAgentRuby            # or PumpAgent
+runumm start pump-rust               # umm-rust/examples/pump.rs
+```
+
 Volume 3, Chapter 11 explains how to write an agent in another language.
 
 The Startup Guide §4 covers all the demos (including chess and the
