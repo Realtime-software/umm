@@ -5,7 +5,10 @@ umm_ctl.py — UMM Service Manager
 Reads a configuration file and manages UMM agent processes.
 
 Usage::
-    runumm [--config umm.conf] <command> [target]
+    runumm [--config umm.conf] [--local-conf FILE | --no-local-conf] <command> [target]
+
+umm.local.conf, beside umm.conf, is read after it when present: this
+machine's settings, kept out of the release.
 
 Commands::
     start [target]      Start all auto agents, a named group, or a named agent
@@ -539,6 +542,7 @@ class Config:
     groups:        Dict[str, GroupDef] = field(default_factory=dict)
     pid_dir:       Path          = Path('.pids')
     log_file:      Optional[Path] = None
+    config_files:  List[Path]    = field(default_factory=list)  # umm.conf, then any local overlay
 
     def get_group(self, group: str) -> List[AgentDef]:
         """Return agents in a group, in dependency order."""
@@ -665,15 +669,31 @@ def _auto_bind() -> str:
     return _primary_ip() or ''
 
 
-def parse_config(path: Path) -> Config:
-    """Parse a umm.conf file and return a Config object."""
+def default_local_conf(path: Path) -> Path:
+    """The overlay that goes with a config file: umm.conf -> umm.local.conf,
+    umm-plant-b.conf -> umm-plant-b.local.conf."""
+    return path.with_name(f"{path.stem}.local{path.suffix}")
+
+
+def parse_config(path: Path, local: Optional[Path] = None) -> Config:
+    """Parse a umm.conf file, then the local overlay if given, and return a
+    Config object.
+
+    The overlay holds this machine's settings and is never shipped: each key
+    it sets replaces the same key in the same section of umm.conf, and any
+    section it adds is added.  So ``router_id = 1.1`` under [settings], or
+    ``options = --router-b pi:5300`` under [agent.bridge-pi], changes just
+    that key and leaves the rest of the release configuration alone.
+    """
     cfg_parser = configparser.ConfigParser(
         allow_no_value=True,
         inline_comment_prefixes=('#',),
     )
-    cfg_parser.read(str(path))
+    files = [path] + ([local] if local else [])
+    cfg_parser.read([str(f) for f in files])
 
     cfg = Config()
+    cfg.config_files = files
     cfg.pid_dir   = path.parent / '.pids'
     cfg.log_dir   = path.parent / 'logs'
     cfg.router_id = _auto_router_id()   # auto from IP; overridden by config/env
@@ -1575,6 +1595,8 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
     print(f"  Router:   {router_col}{cfg.router}:{cfg.port}{RESET}   "
           f"GUI: {cfg.gui_port}   "
           f"ID: {cfg.router_id}")
+    if len(cfg.config_files) > 1:
+        print(f"  Config:   {_config_line(cfg)}")
 
     # Bridge summary
     bridge_agents = [a for a in cfg.agents.values()
@@ -1583,13 +1605,7 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
         for b in bridge_agents:
             bst  = b.status()
             bcol = GREEN if bst == 'running' else RED
-            env  = b.bridge_env
-            if env:
-                rb = f"{env.get('router_b','?')}:{env.get('port_b','?')}"
-            elif cfg.router_b:
-                rb = f"{cfg.router_b}:{cfg.port_b}"
-            else:
-                rb = f"{YELLOW}router_b not set{RESET}"
+            rb   = _bridge_target(cfg, b) or f"{YELLOW}router_b not set{RESET}"
             print(f"  Bridge:   {bcol}{b.display_name}{RESET}  →  {rb}  "
                   f"[{bcol}{bst}{RESET}]")
     print()
@@ -1803,6 +1819,7 @@ def cmd_validate(cfg: Config) -> None:
 def cmd_show(cfg: Config) -> None:
     head("UMM Configuration")
     print()
+    print(f"  Config:    {_config_line(cfg)}")
     print(f"  Router:    {cfg.router}:{cfg.port}  (ID: {cfg.router_id})")
     print(f"  GUI port:  {cfg.gui_port}")
     print(f"  Log dir:   {cfg.log_dir}")
@@ -1821,9 +1838,7 @@ def cmd_show(cfg: Config) -> None:
             else:
                 env_key = None
             env    = b.bridge_env
-            rb_host = env.get('router_b') or cfg.router_b or None
-            rb_port = env.get('port_b',   cfg.port_b)
-            rb_str  = f"{rb_host}:{rb_port}" if rb_host else f"{YELLOW}not set{RESET}"
+            rb_str  = _bridge_target(cfg, b) or f"{YELLOW}not set{RESET}"
             # Effective mtype_a / mtype_b — options win over env
             ma = str(env.get('mtype_a', '')) if env else ''
             mb = str(env.get('mtype_b', '')) if env else ''
@@ -1834,6 +1849,8 @@ def cmd_show(cfg: Config) -> None:
             mtype_str  = (f"  mtype_a={ma}" if ma else '') + (f"  mtype_b={mb}" if mb else '')
             if env:
                 env_str = f"  {CYAN}(env: {env_key}){RESET}"
+            elif _bridge_target(cfg, b):
+                env_str = ''          # address from the config files
             elif env_key:
                 env_str = f"  {YELLOW}(env: {env_key} not set){RESET}"
             else:
@@ -2087,15 +2104,7 @@ def _cmd_agent_help(args, p) -> None:
         return
 
     # Load config to find the agent's module
-    config_path = Path(args.config)
-    if not config_path.is_absolute() and not config_path.parent.parts:
-        config_path = Path(__file__).resolve().parent / config_path
-    if not config_path.exists():
-        err(f"Config file not found: {config_path}")
-        info("Cannot look up agent without a config file.")
-        sys.exit(1)
-
-    cfg = parse_config(config_path)
+    cfg = load_config(args)
 
     agent_def = cfg.agents.get(agent_name)
     if agent_def is None:
@@ -2126,6 +2135,65 @@ def _cmd_agent_help(args, p) -> None:
     print()
     import subprocess as _sp
     _sp.run(cmd)
+
+
+def _resolve_conf(name: str) -> Path:
+    """A bare filename means the file next to umm_ctl.py, not in the
+    current directory; anything with a directory part is taken as given."""
+    p = Path(name)
+    if not p.is_absolute() and not p.parent.parts:
+        p = Path(__file__).resolve().parent / p
+    return p
+
+
+def load_config(args) -> Config:
+    """The config file (--config), plus this machine's overlay: --local-conf
+    FILE, else umm.local.conf beside the config file if it exists, unless
+    --no-local-conf."""
+    config_path = _resolve_conf(args.config)
+    if not config_path.exists():
+        err(f"Config file not found: {config_path}")
+        info("Create a umm.conf file — see 'runumm --help'")
+        sys.exit(1)
+
+    local: Optional[Path] = None
+    if getattr(args, 'no_local_conf', False):
+        local = None
+    elif getattr(args, 'local_conf', None):
+        local = _resolve_conf(args.local_conf)
+        if not local.exists():
+            err(f"Local config file not found: {local}")
+            sys.exit(1)
+    else:
+        candidate = default_local_conf(config_path)
+        if candidate.exists():
+            local = candidate
+    return parse_config(config_path, local)
+
+
+def _config_line(cfg: Config) -> str:
+    """'umm.conf + umm.local.conf', for status and show."""
+    return ' + '.join(f.name for f in cfg.config_files) or '(none)'
+
+
+def _bridge_target(cfg: Config, agent: AgentDef) -> Optional[str]:
+    """Where a bridge will connect: [settings] router_b, then its
+    UMM_BRIDGE_<NAME> variable, then --router-b in its options (highest),
+    as the launcher decides it."""
+    host, port = cfg.router_b or None, cfg.port_b
+    env = agent.bridge_env or {}
+    host = env.get('router_b', host)
+    port = env.get('port_b', port)
+    opts = agent.options
+    for i, o in enumerate(opts):
+        if o == '--router-b' and i + 1 < len(opts):
+            addr = opts[i + 1]
+            if ':' in addr:
+                h, _, p = addr.rpartition(':')
+                host, port = h, int(p) if p.isdigit() else port
+            else:
+                host = addr
+    return f"{host}:{port}" if host else None
 
 
 def main() -> None:
@@ -2207,11 +2275,22 @@ Examples:
 Running a second router on the same machine:
   runumm --config umm-plant-b.conf start
   (use a separate config file with different port, gui_port, router_id)
+
+This machine's own settings (router_id, a bridge address, ...):
+  put them in umm.local.conf beside umm.conf; every command reads it.
+  Each key there replaces the same key in umm.conf; new sections are added.
+  See umm.local.conf.example.  --local-conf FILE uses another overlay,
+  --no-local-conf ignores it.
         """)
     p.add_argument('-h', '--help', action='store_true', default=False,
                    help='Show this help message and exit')
     p.add_argument('--config', default='umm.conf',
                    help='Config file (default: umm.conf)')
+    p.add_argument('--local-conf', metavar='FILE', default=None,
+                   help="This machine's settings, laid over the config file "
+                        "(default: umm.local.conf beside it, if present)")
+    p.add_argument('--no-local-conf', action='store_true',
+                   help='Ignore any local overlay: use the config file alone')
     p.add_argument('--debug', action='store_true',
                    help='Pass --debug to every agent process (verbose output in logs)')
     p.add_argument('command', nargs='?', default=None,
@@ -2241,17 +2320,7 @@ Running a second router on the same machine:
     if extra_args and args.command not in ('start', 'cleanstart'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
-    config_path = Path(args.config)
-    # If a bare filename (no directory component) is given, look for it
-    # next to umm_ctl.py rather than the current working directory.
-    if not config_path.is_absolute() and not config_path.parent.parts:
-        config_path = Path(__file__).resolve().parent / config_path
-    if not config_path.exists():
-        err(f"Config file not found: {config_path}")
-        info("Create a umm.conf file — see 'runumm --help'")
-        sys.exit(1)
-
-    cfg = parse_config(config_path)
+    cfg = load_config(args)
 
     if args.command == 'validate':
         cmd_validate(cfg)

@@ -37,8 +37,10 @@ sys.path.insert(0, str(ROOT))
 
 import umm_ctl  # noqa: E402
 
+# *.local.conf: the copies run the release configuration, not this machine's
+# overlay (which might, say, start a bridge to another machine).
 IGNORE = shutil.ignore_patterns('.git', 'logs', 'pids', '__pycache__', 'build',
-                                '*.pyc', '.umm-build')
+                                '*.pyc', '.umm-build', '*.local.conf', 'target')
 
 
 def free_port() -> int:

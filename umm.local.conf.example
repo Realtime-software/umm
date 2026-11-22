@@ -1,0 +1,33 @@
+# umm.local.conf.example — this machine's own settings
+#
+# Copy this file to umm.local.conf (beside umm.conf) and edit it.  runumm
+# reads umm.conf, then umm.local.conf if it exists, for every command:
+#
+#   - each key here replaces the same key in the same section of umm.conf;
+#   - a section that umm.conf does not have is added;
+#   - everything else is left as umm.conf has it.
+#
+# umm.local.conf is for what differs from one machine to the next — this
+# router's id, the address of a router to bridge to — so umm.conf can stay the
+# same everywhere.  It is ignored by git and left out of releases.
+#
+#   runumm show                    # "Config: umm.conf + umm.local.conf"
+#   runumm --no-local-conf show    # what umm.conf alone would do
+#   runumm --local-conf lab.conf start   # use another overlay instead
+#
+# (UMM_ROUTER_ID and UMM_BRIDGE_<NAME> environment variables still work and
+# take priority over both files.)
+
+[settings]
+# This router's identity, site.node.  Give every router you bridge a distinct
+# one; agents name a remote router by it.
+router_id = 1.1
+
+# Bridge to a second router, here one on a Raspberry Pi.  umm.conf already has
+# an [agent.bridge-pi] section; these keys complete it.  Change the address to
+# your other router's, or delete this section if you have no bridge.
+[agent.bridge-pi]
+options = --router-b 192.168.1.50:5300
+# Start the bridge with everything else on "runumm start".  Leave this line
+# out to start it only when asked: runumm start bridge
+after   = supervisor
