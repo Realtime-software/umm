@@ -860,7 +860,7 @@ class UMMRouter:
 
             # ── permissions — the sender's tier against [permissions] ──────
             if self.permissions is not None and info is not None:
-                if not self.permissions.allows(info.facts.get('tier'), msg.mtype, msg.subtype):
+                if not self.permissions.allows(self._tier(info), msg.mtype, msg.subtype):
                     await self._deny_message(info, attach_id, msg)
                     continue
 
@@ -1236,6 +1236,16 @@ class UMMRouter:
         resp = self._make_router_msg(0, UMMSubType.STATUS_RESPONSE, buf, channel=channel)
         await self._process_msg(resp, 0)
 
+    @staticmethod
+    def _tier(info) -> str:
+        """A connection's tier: its tier fact, set by a link plug-in after a
+        proof.  A link plug-in itself, on the link control socket (which only
+        this router's own user can reach), is privileged — so a restrictive
+        default never stops it reporting identities or its own events."""
+        if info.via == VIA_LINK_CONTROL:
+            return 'privileged'
+        return info.facts.get('tier') or 'open'
+
     def _is_trusted(self, attach_id: int) -> bool:
         """May this agent give privileged router commands (SystemShutdown)?
 
@@ -1246,14 +1256,14 @@ class UMMRouter:
         if info is None:
             return False
         if self.permissions is not None:
-            return info.facts.get('tier') == 'privileged'
+            return self._tier(info) == 'privileged'
         return bool(info.attach_flags & AttachFlag.TRUSTED)
 
     async def _deny_message(self, info: AttachInfo, attach_id: int, msg: UMMMsg) -> None:
         """Refuse a message the sender's tier does not allow: SysDenied to the
         sender, MESSAGE_DENIED for any monitor.  Logged, rate-limited."""
         need = self.permissions.required(msg.mtype, msg.subtype)
-        tier = info.facts.get('tier', 'open')
+        tier = self._tier(info)
         info.denied = getattr(info, 'denied', 0) + 1
         if info.denied <= 10 or info.denied % 100 == 0:
             name = info.login.process_name if info.login else f"agent{attach_id}"

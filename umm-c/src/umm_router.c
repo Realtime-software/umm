@@ -1014,6 +1014,10 @@ static int perm_required(const UMMRouter *r, int32_t mtype, int32_t subtype) {
 }
 
 static int attach_tier(const AttachInfo *a) {
+    /* A link plug-in on the link control socket (this router's user only)
+     * is privileged, so a restrictive default never stops it reporting
+     * identities or its own events.  As UMMRouter._tier. */
+    if (a->via == VIA_LINK_CONTROL) return TIER_PRIVILEGED;
     for (int i = 0; i < a->fact_count; i++)
         if (strcmp(a->fact_key[i], "tier") == 0) {
             int t = tier_from_name(a->fact_val[i]);

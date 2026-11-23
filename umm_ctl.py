@@ -480,6 +480,7 @@ class AgentDef:
     binary:        bool          = False  # True → run as a compiled binary, not python3 -m
     is_router:     bool          = False  # True → this agent IS the router (gets --port/--id/--host instead of --router/--port)
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
+    identity:      Optional[str] = None   # attach on auth_port, proving this identity
     # Runtime state
     pid:           Optional[int] = None
     pid_file:      Optional[Path] = None
@@ -536,6 +537,7 @@ class Config:
     log_dir:       Path          = Path('logs')
     gui_port:      int           = 8765
     gui_host:      str           = 'localhost'  # console interface; 'all' = every one
+    auth_port:     int           = 5310   # the authenticated link (umm_link --auth)
     python:        str           = 'python3'
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
     port_b:        int           = 5300
@@ -594,11 +596,49 @@ class Config:
         result.extend(remaining)
         return result
 
+    def _identity_issues(self) -> List[str]:
+        """Agents with identity = NAME: can they, and will anything let them in?"""
+        out: List[str] = []
+        users = [a for a in self.agents.values() if a.identity]
+        if not users:
+            return out
+        from umm.core import identity as _id
+        root = self.config_files[0].parent if self.config_files else Path(__file__).parent
+        try:
+            known = _id.load_identities(root / 'identities.conf')
+        except (OSError, ValueError) as exc:
+            return [f"ERROR  identities.conf: {exc}"]
+        auth_links = [a for a in self.agents.values() if a.module == 'umm.modules.link'
+                      and '--auth' in a.options
+                      and any(o.startswith(f'tcp:{self.auth_port}') for o in a.options)]
+        for a in users:
+            if a.binary or a.is_router or a.module in ('umm.modules.bridge', 'umm_gui.server'):
+                out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: only Python "
+                           f"agents can prove an identity so far")
+                continue
+            if a.identity not in known:
+                out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: not in "
+                           f"identities.conf (runumm identity new {a.identity})")
+            elif not (root / 'keys' / f'{a.identity}.key').exists() \
+                    and '--key-file' not in a.options:
+                out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: no key file "
+                           f"keys/{a.identity}.key")
+            if not auth_links:
+                out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: nothing listens "
+                           f"on the authenticated port {self.auth_port} (umm_link --auth "
+                           f"--listen tcp:{self.auth_port})")
+            elif all(l.is_manual for l in auth_links) and not a.is_manual:
+                out.append(f"WARN   [agent.{a.name}] identity = {a.identity}: starts "
+                           f"automatically but [agent.{auth_links[0].name}] is manual — "
+                           f"set its after = supervisor")
+        return out
+
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
+        issues += self._identity_issues()
 
         # Check dependencies exist
         for agent in self.agents.values():
@@ -736,6 +776,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.router_id = s.get('router_id', cfg.router_id)
         cfg.gui_port  = int(s.get('gui_port', '8765'))
         cfg.gui_host  = s.get('gui_host', 'localhost').strip() or 'localhost'
+        cfg.auth_port = int(s.get('auth_port', '5310').strip() or 5310)
         cfg.python    = s.get('python',   'python3')
         cfg.router_b  = s.get('router_b', '').strip()
         cfg.port_b    = int(s.get('port_b', '5300'))
@@ -783,6 +824,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         binary       = s.get('binary',     'false').lower() in ('true','1','yes')
         # is_router: explicit in config, or auto-detected for the built-in Python router
         is_router    = s.get('router',     'false').lower() in ('true','1','yes')
+        identity     = s.get('identity', '').strip() or None
         if module == 'umm.router':
             is_router = True
 
@@ -804,6 +846,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             binary        = binary,
             is_router     = is_router,
             pid_file      = pid_file,
+            identity      = identity,
         )
         cfg.agents[aname] = agent
 
@@ -1041,6 +1084,16 @@ class ProcessManager:
         path.write_text(perms.compiled(), encoding='utf-8')
         return ['--permissions', str(path)]
 
+    def _agent_port(self, agent: AgentDef) -> int:
+        """An agent with an identity attaches on the authenticated port."""
+        return self.cfg.auth_port if agent.identity else self.cfg.port
+
+    @staticmethod
+    def _identity_args(agent: AgentDef, cmd: List[str]) -> List[str]:
+        if agent.identity and '--identity' not in cmd:
+            return ['--identity', agent.identity]
+        return []
+
     def build_command(self, agent: AgentDef,
                       extra_args: Optional[List[str]] = None) -> List[str]:
         """Build the command list for an agent."""
@@ -1170,7 +1223,7 @@ class ProcessManager:
                 cmd += extra_args
             return cmd
         elif mod == 'umm.modules.supervisor':
-            cmd += ['--router', cfg.router, '--port', str(cfg.port),
+            cmd += ['--router', cfg.router, '--port', str(self._agent_port(agent)),
                     '--gui-port', str(cfg.gui_port), '--gui-host', cfg.gui_host]
             # Resolve --config path relative to umm.conf directory
             for i, opt in enumerate(agent.options):
@@ -1185,11 +1238,12 @@ class ProcessManager:
                 cmd += agent.options
             if '--name' not in cmd:
                 cmd += ['--name', agent.display_name]
+            cmd += self._identity_args(agent, cmd)
             if extra_args:
                 cmd += extra_args
             return cmd
         else:
-            cmd += ['--router', cfg.router, '--port', str(cfg.port)]
+            cmd += ['--router', cfg.router, '--port', str(self._agent_port(agent))]
             # A link plug-in relays through the router's link sockets
             if mod == 'umm.modules.link' and cfg.link_dir \
                     and '--link-dir' not in agent.options:
@@ -1207,6 +1261,7 @@ class ProcessManager:
 
         # Extra options from config
         cmd += agent.options
+        cmd += self._identity_args(agent, cmd)
 
         # --debug: inject if global debug mode is on and not already present
         if self.debug and '--debug' not in cmd:

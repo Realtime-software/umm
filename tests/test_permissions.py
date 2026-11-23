@@ -228,6 +228,36 @@ class _EnforceTest:
         self.assertNotEqual(p.returncode, 0)
 
 
+class _LockedDownTest(_EnforceTest):
+    """default = authenticated: open agents may attach and subscribe but send
+    nothing; umm_link (on the link control socket) still reports identities."""
+    RULES = 'default authenticated\n'
+
+    def setUp(self):
+        super().setUp()
+
+    def test_tiers(self):
+        anon = self.agent(self.port, 'Anon')
+        panel = self.agent(self.lport, 'Panel', 'panel')
+        for a in (anon, panel):
+            self._send_all(a)
+        self.assertEqual(self._delivered(anon), [])
+        self.assertEqual(self._delivered(panel), [1, 2, 3])
+        self.assertEqual(len(anon.denials), 3)
+
+    test_spoofed_denial_refused = None
+    test_bad_file_stops_router = None
+
+
+class PythonRouterLockedDownTest(_LockedDownTest, unittest.TestCase):
+    router_cmd = [sys.executable, '-m', 'umm.router']
+
+
+@unittest.skipUnless(C_ROUTER.exists(), "C router not built (make -C umm-c)")
+class CRouterLockedDownTest(_LockedDownTest, unittest.TestCase):
+    router_cmd = [str(C_ROUTER)]
+
+
 class PythonRouterEnforceTest(_EnforceTest, unittest.TestCase):
     router_cmd = [sys.executable, '-m', 'umm.router']
 

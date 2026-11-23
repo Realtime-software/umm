@@ -12,6 +12,9 @@ Every agent built with this helper accepts the same long options:
     --permanent            attach as a permanent agent: the router keeps its
                            messages while it is away; reconnect automatically
                            (the supervisor adds this for agents marked C)
+    --identity NAME        prove this identity when attaching through an
+                           authenticating link (umm_link --auth, port 5310)
+    --key-file FILE        its private key (default keys/NAME.key)
     --debug                verbose logging
     --version              print the UMM version and exit
 
@@ -77,6 +80,11 @@ def standard_parser(description: str, default_type: Optional[int],
     g.add_argument('--permanent', action='store_true',
                    help='Attach as a permanent agent (messages kept while away; '
                         'reconnects). Added by the supervisor for agents marked C.')
+    g.add_argument('--identity', metavar='NAME', default=None,
+                   help='Prove this identity when attaching through an authenticating '
+                        'link (umm_link --auth, normally port 5310)')
+    g.add_argument('--key-file', metavar='FILE', default=None,
+                   help="The identity's private key (default: keys/NAME.key)")
     g.add_argument('--debug', action='store_true', help='Verbose logging')
     g.add_argument('--version', action='store_true', help='Show version and exit')
     return p
@@ -113,8 +121,20 @@ def parse_standard(parser: argparse.ArgumentParser,
 
 
 def apply_permanent(agent, args: argparse.Namespace) -> None:
-    """Honour ``--permanent`` on a (not yet connected) UMMAgent."""
+    """Honour ``--permanent``, ``--identity`` and ``--key-file`` on a (not yet
+    connected) UMMAgent.  (Named for the first; every agent calls it.)"""
+    if getattr(args, 'identity', None):
+        try:
+            agent.use_identity(args.identity, key_file=getattr(args, 'key_file', None))
+        except (OSError, ValueError) as exc:
+            print(f"{parser_prog()}: --identity {args.identity}: cannot read its key: {exc}",
+                  file=sys.stderr)
+            sys.exit(2)
     if getattr(args, 'permanent', False):
         from .core.messages import AttachFlag
         agent.attach_flags = int(agent.attach_flags) | int(AttachFlag.PERM_KEEP_CONN)
         agent.reconnect = True
+
+
+def parser_prog() -> str:
+    return os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'umm'
