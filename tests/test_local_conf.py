@@ -171,5 +171,31 @@ class ShippedExampleTest(unittest.TestCase):
         self.assertIn('router', cfg.agents)          # the rest of umm.conf is intact
 
 
+class ConfigMistakeTest(unittest.TestCase):
+    """A mistake in a config file is one line saying where and what — not a traceback."""
+
+    def run_validate(self, local_text):
+        d = Path(tempfile.mkdtemp())
+        (d / 'umm.conf').write_text('[settings]\nport = 5300\n')
+        (d / 'umm.local.conf').write_text(local_text)
+        return subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
+                               str(d / 'umm.conf'), 'validate'],
+                              capture_output=True, text=True, timeout=60)
+
+    def test_section_twice(self):
+        r = self.run_validate('[settings]\nrouter_id = 1.2\n\n[settings]\ngui_host = all\n')
+        self.assertEqual(r.returncode, 1)
+        self.assertIn('umm.local.conf, line 4: [settings] appears twice', r.stdout + r.stderr)
+        self.assertNotIn('Traceback', r.stdout + r.stderr)
+
+    def test_key_twice(self):
+        r = self.run_validate('[settings]\nrouter_id = 1.2\nrouter_id = 1.3\n')
+        self.assertIn("'router_id' is set twice in [settings]", r.stdout + r.stderr)
+
+    def test_no_section(self):
+        r = self.run_validate('oops\n[settings]\n')
+        self.assertIn('before the first [section] heading', r.stdout + r.stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

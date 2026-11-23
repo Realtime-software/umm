@@ -7,7 +7,7 @@ A command runs through a shell, so it can be a pipeline — and its output is
 returned by piping it into umm_ms::
 
     Run:  "df -h | umm_ms"
-    Run:  "tail -f /var/log/syslog | umm_ms --type 9300"
+    Run:  "tail -f /var/log/syslog | umm_ms --type 9301"
     Run:  "systemctl restart pump-controller"
 
 Messages (mtype 17 by default; ``--type`` moves it):
@@ -300,6 +300,7 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                    UMM_ROUTER=f'{self.args.host}:{self.args.port}',
                    UMM_REQUEST_ID=str(rid),
                    UMM_REPLY_CHANNEL=str(ch),     # umm_ms publishes the output here
+                   UMM_CMD_TYPE=str(self.mtype),  # umm_ms will not take this mtype
                    UMM_PYTHON=sys.executable,
                    PATH=BIN_DIR + os.pathsep + os.environ.get('PATH', ''))
         try:

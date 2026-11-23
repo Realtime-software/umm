@@ -117,10 +117,19 @@ class UmmMsTest(_Base):
 
     def test_type_option(self):
         w = self.agent()
-        got = self.watch(w, 9300, 101)
+        got = self.watch(w, 9301, 101)
         time.sleep(0.2)
-        self.ms(b'x\n', '--type', '9300')
+        self.ms(b'x\n', '--type', '9301')
         self.assertTrue(_wait_until(lambda: len(got) == 1, 3))
+
+    def test_refuses_umm_cmds_mtype(self):
+        # Inside a command, umm_cmd says its mtype; umm_ms must not use it,
+        # or its Lines would read as Run commands.
+        env = dict(self.env, UMM_CMD_TYPE='9300')
+        p = subprocess.run([os.path.join(BIN, 'umm_ms'), '--type', '9300'], input=b'x\n',
+                           env=env, timeout=20, capture_output=True)
+        self.assertEqual(p.returncode, 2)
+        self.assertIn(b'mtype of its own', p.stderr)
 
     def test_abbreviated_option_is_an_error(self):
         p = subprocess.run([os.path.join(BIN, 'umm_ms'), '--ty', '9300'], input=b'',
@@ -175,7 +184,7 @@ class AllowListTest(unittest.TestCase):
                        "tail -n * /var/log/syslog | umm_ms *\n")
         self.assertTrue(a.permits('df -h | umm_ms'))
         self.assertTrue(a.permits('systemctl status pump.service'))
-        self.assertTrue(a.permits('tail -n 50 /var/log/syslog | umm_ms --type 9300'))
+        self.assertTrue(a.permits('tail -n 50 /var/log/syslog | umm_ms --type 9301'))
         self.assertTrue(a.permits('tail -n 50 /var/log/syslog | umm_ms'))   # trailing ' *' optional
         self.assertFalse(a.permits('tail -n 50 /var/log/syslog | umm_ms; reboot'))
         self.assertFalse(a.permits('df -h'))

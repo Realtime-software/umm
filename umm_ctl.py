@@ -2485,7 +2485,31 @@ def load_config(args) -> Config:
         candidate = default_local_conf(config_path)
         if candidate.exists():
             local = candidate
-    return parse_config(config_path, local)
+    try:
+        return parse_config(config_path, local)
+    except configparser.Error as exc:
+        err(config_error(exc))
+        sys.exit(1)
+
+
+def config_error(exc: 'configparser.Error') -> str:
+    """A configuration file mistake in one line, with where it is and what
+    to do — not a Python traceback."""
+    where = Path(getattr(exc, 'source', '') or '').name or 'the configuration'
+    line = getattr(exc, 'lineno', None)
+    at = f"{where}, line {line}" if line else where
+    if isinstance(exc, configparser.DuplicateSectionError):
+        return (f"{at}: [{exc.section}] appears twice in this file — put its keys in the "
+                f"one [{exc.section}] section (umm.local.conf may repeat a section of "
+                f"umm.conf, but not one of its own)")
+    if isinstance(exc, configparser.DuplicateOptionError):
+        return (f"{at}: '{exc.option}' is set twice in [{exc.section}] — keep one")
+    if isinstance(exc, configparser.MissingSectionHeaderError):
+        return f"{at}: settings before the first [section] heading"
+    if isinstance(exc, configparser.ParsingError):
+        bad = '; '.join(f"line {n}: {t.strip()}" for n, t in getattr(exc, 'errors', [])[:3])
+        return f"{where}: lines that are not 'key = value': {bad}"
+    return f"{where}: {exc}"
 
 
 def _config_line(cfg: Config) -> str:

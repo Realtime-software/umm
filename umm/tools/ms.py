@@ -5,7 +5,7 @@ Publish standard input as UMM messages, one per line (or per fixed-size
 chunk).  Made to sit at the end of a pipe::
 
     df -h | umm_ms
-    tail -f /var/log/syslog | umm_ms --type 9300
+    tail -f /var/log/syslog | umm_ms --type 9301
     some_tool | umm_ms --chunk 512
 
 Messages (mtype 16 by default; ``--type`` moves it):
@@ -106,6 +106,15 @@ def main(argv=None) -> int:
                    help='Request id carried by every message '
                         '(default: UMM_REQUEST_ID, else 0)')
     args = parse_standard(p, argv)
+
+    # umm_ms's Line and End (101, 102) are umm_cmd's Run and Started: on
+    # umm_cmd's own mtype, output would be read as commands (and refused by
+    # [permissions] that protect Run).  umm_cmd says which mtype it is on.
+    cmd_type = os.environ.get('UMM_CMD_TYPE', '')
+    if cmd_type.lstrip('-').isdigit() and int(cmd_type) == args.type:
+        print(f"umm_ms: --type {args.type} is the mtype of the umm_cmd running this command; "
+              f"give umm_ms an mtype of its own (e.g. --type {args.type + 1})", file=sys.stderr)
+        return 2
 
     if args.channel is None:
         try:
