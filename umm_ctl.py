@@ -613,6 +613,9 @@ class Config:
         kd = root / 'keys'
         if kd.is_dir():
             checks += [(k, 'key') for k in sorted(kd.glob('*.key'))]
+        sd = kd / 'seal'
+        if sd.is_dir():
+            checks += [(sd, 'keydir')] + [(k, 'key') for k in sorted(sd.glob('*.key'))]
         for path, kind in checks:
             try:
                 st = os.stat(path)
@@ -2303,6 +2306,70 @@ def _cmd_agent_help(args, p) -> None:
     _sp.run(cmd)
 
 
+def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
+    """runumm key new NAME [--force] | list | show NAME | remove NAME
+
+    Sealing keys (security stage 4): 32 random bytes in keys/seal/NAME.key,
+    this user only.  Give a copy to each agent that should read fields sealed
+    with it (--key NAME); never part of a release."""
+    from umm.core import seal as _s
+    root = cfg.config_files[0].parent if cfg.config_files else Path(__file__).resolve().parent
+    kd = root / 'keys' / 'seal'
+
+    if sub in (None, 'list'):
+        keys = _s.list_keys(kd)
+        if not keys:
+            info("No sealing keys — make one with: runumm key new NAME")
+            return 0
+        head("Sealing keys")
+        for name, key in keys.items():
+            print(f"  {name:<24} {_s.fingerprint(key)}   keys/seal/{name}.key")
+        info("Copies of one key show the same fingerprint")
+        return 0
+
+    import argparse as _ap
+    p = _ap.ArgumentParser(prog=f'runumm key {sub}')
+    p.add_argument('name')
+    if sub == 'new':
+        p.add_argument('--force', action='store_true', help='Replace an existing key')
+    try:
+        a = p.parse_args(rest)
+    except SystemExit:
+        return 2
+    if not _s.valid_name(a.name):
+        err(f"'{a.name}' is not a valid key name (letters, digits, . _ - ; up to 64)")
+        return 2
+    path = _s.key_path(a.name, kd)
+    if sub == 'new':
+        if path.exists() and not a.force:
+            err(f"Key '{a.name}' already exists (use --force to replace it — anything "
+                f"sealed with the old one can then no longer be read)")
+            return 1
+        key = _s.new_key()
+        os.makedirs(root / 'keys', mode=0o700, exist_ok=True)
+        _s.write_key(path, key)
+        ok(f"Sealing key '{a.name}' ({_s.fingerprint(key)}) in {path}")
+        info("Copy it to keys/seal/ on each machine whose agents should read it, and "
+             f"start them with --key {a.name}; keep it private")
+        return 0
+    if sub == 'show':
+        try:
+            print(f"{a.name}  {_s.fingerprint(_s.read_key(path))}  {path}")
+        except (OSError, ValueError) as exc:
+            err(str(exc))
+            return 1
+        return 0
+    if sub == 'remove':
+        if not path.exists():
+            err(f"No key '{a.name}'")
+            return 1
+        path.unlink()
+        ok(f"Key '{a.name}' removed (copies elsewhere still read what it sealed)")
+        return 0
+    err(f"Unknown: runumm key {sub} — use new, list, show or remove")
+    return 2
+
+
 def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
     """runumm identity new NAME [--tier privileged] | list | remove NAME | show NAME
                    | pending | approve NAME [--fingerprint F] [--tier T]
@@ -2557,6 +2624,9 @@ Commands:
   killall [all]       Kill this system's UMM processes (ignores PID files);
                       'all' kills every UMM process on the machine
   cleanstart [target] Kill this system's stale processes then start fresh
+  identity ...        Identities: new NAME [--tier T] [--password], list, show,
+                      remove, pending, approve, deny, enroll (Security Guide)
+  key ...             Sealing keys: new NAME, list, show NAME, remove NAME
   help [agent]        Show this help, or show an agent's own --help output
 
 Setup targets (run once on a new installation before starting the demos):
@@ -2637,7 +2707,7 @@ This machine's own settings (router_id, a bridge address, ...):
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
-                            'killall','cleanstart','identity','help'],
+                            'killall','cleanstart','identity','key','help'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -2658,13 +2728,15 @@ This machine's own settings (router_id, a bridge address, ...):
         _cmd_agent_help(args, p)
         return
 
-    if extra_args and args.command not in ('start', 'cleanstart', 'identity'):
+    if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
 
     if args.command == 'identity':
         sys.exit(cmd_identity(cfg, args.target, extra_args))
+    if args.command == 'key':
+        sys.exit(cmd_key(cfg, args.target, extra_args))
 
     if args.command == 'validate':
         cmd_validate(cfg)

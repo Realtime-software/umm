@@ -72,6 +72,7 @@ TLV_ROUTER_ID = 17   # RouterId: site(2, NBO) + node(2, NBO)  — inter-router a
 TLV_JSON      = 18   # JSON: null-terminated UTF-8 JSON string — wire-identical to Char
 TLV_SUBSPEC   = 19   # Subscription spec: mtype(4,NBO) + subtype(4,NBO) + match_bytes
 TLV_BITS      = 20   # Bits: 32-bit unsigned set of flags (NBO); matched with AND/OR/NAND/NOR
+TLV_SEALED    = 21   # Sealed: fields encrypted with a named key (security stage 4, umm.core.seal)
 
 # Default match-word (no operator) and meta-word (absent) values
 MWORD_NONE         = 0

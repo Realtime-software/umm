@@ -165,6 +165,16 @@ class MetaRegistry:
         self.register(TLV_BOOL, BOOL_META_CONNECTED, "connected")
         self.register(TLV_BOOL, BOOL_META_RUNNING,   "running")
 
+        # Security (Raw fields): attach proofs (stage 3) and match tokens (stage 4)
+        from ..core.tlv import TLV_RAW
+        self.register(TLV_RAW, 0x55430001, "challenge")
+        self.register(TLV_RAW, 0x55430002, "proof")
+        self.register(TLV_RAW, 0x55430003, "enroll-key")
+        self.register(TLV_RAW, 0x55430004, "salt")
+        self.register(TLV_RAW, 0x55430010, "token")
+        for slot in range(1, 16):
+            self.register(TLV_RAW, 0x55430010 + slot, f"token{slot}")
+
     def register(self, type_id: int, meta_value: int, name: str) -> None:
         """Register a (type_id, meta_value) → name mapping."""
         if meta_value == 0:

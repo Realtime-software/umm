@@ -72,7 +72,7 @@ if sys.platform == 'win32':
 
 
 from ..agent import UMMAgent, UMMConnectionError
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, MWORD_IGNORE_MATCH
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH
 from ..core.meta import meta_registry
 from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
@@ -281,6 +281,11 @@ class MessageFormatter:
         self.truncate:  bool = False
         # Colour rules from parser.conf (empty = built-in defaults only).
         self.color_rules: dict = _empty_color_rules()
+        # Sealed fields (security stage 4): the keys held, and whether to show
+        # what they open (ParserModule: on a terminal, or with --log-opened).
+        self.keyring = None
+        self.open_seals: bool = False
+        self._msg_kind = (0, 0)          # (mtype, subtype) being formatted
 
     def format(self, msg: UMMMsg, show_hex: bool = False,
                raw_mode: bool = False, show_flags: bool = False,
@@ -309,6 +314,7 @@ class MessageFormatter:
             else:
                 type_str = self.names.full_name(msg.mtype, msg.subtype)
 
+        self._msg_kind = (msg.mtype, msg.subtype)
         tlv_str = self._format_tlvs(msg.tdata, show_hex, show_json, raw_mode)
 
         parts = [f'"{ts}"', f'{sender:{self.SRC_WIDTH}s}', f'{type_str:32s}']
@@ -404,6 +410,24 @@ class MessageFormatter:
     def separator() -> str:
         return '-' * 100
 
+    def _format_sealed(self, tlv: TLV, show_hex: bool, show_json: bool,
+                       raw_mode: bool) -> Optional[str]:
+        """A sealed field opened in place, ``Sealed[door] ✓ { Int 3 · Bool true }``;
+        None if the key is not held.  An observer: no replay check."""
+        from ..core.seal import SealError, parts
+        try:
+            name = parts(tlv.value)[0]
+        except SealError:
+            return None
+        if name not in self.keyring:
+            return None
+        try:
+            inner = self.keyring.open(tlv, *self._msg_kind)
+        except SealError:
+            return f'Sealed[{name}] ✗ does not open'
+        body = ' · '.join(self._format_one(t, show_hex, show_json, raw_mode) for t in inner)
+        return f'Sealed[{name}] ✓ {{ {body} }}'
+
     def _format_tlvs(self, tdata: TLV, show_hex: bool, show_json: bool = False, raw_mode: bool = False) -> str:
         """Format TLV payload as readable text."""
         if not tdata.value:
@@ -420,6 +444,16 @@ class MessageFormatter:
 
     def _format_one(self, tlv: TLV, show_hex: bool, show_json: bool = False, raw_mode: bool = False) -> str:
         """Format a single TLV."""
+        if tlv.type_id == TLV_SEALED:
+            if self.keyring and self.open_seals:
+                opened = self._format_sealed(tlv, show_hex, show_json, raw_mode)
+                if opened:
+                    return opened
+            try:
+                from ..core.seal import describe
+                return describe(tlv.value)           # Sealed[door] 48 bytes
+            except Exception:
+                pass
         handler = registry.get_by_id(tlv.type_id)
         type_name = handler.TYPE_NAME if handler else f'Type{tlv.type_id}'
 
@@ -657,6 +691,7 @@ class ParserModule:
                  color:            Optional[bool] = None,
                  config_file:      Optional[str] = None,
                  on_message:       Optional[Callable[[str, UMMMsg], None]] = None,
+                 log_opened:       bool  = False,
                  ) -> None:
 
         self.host             = host
@@ -712,6 +747,10 @@ class ParserModule:
         # id=0 is always the router itself
         self._agent_names: dict = {0: 'Router'}
         self._formatter.agent_names = self._agent_names  # shared reference
+        # Sealing keys (--key): the agent's keyring, opened for display only —
+        # on a terminal, or into a pipe or log with --log-opened.
+        self._formatter.keyring    = self._client.keyring
+        self._formatter.open_seals = is_tty or log_opened
 
         if record_file:
             self._record = MessageLog(record_file)
@@ -1193,6 +1232,10 @@ def _main() -> None:
     p.add_argument('--record',   default=None, metavar='FILE',
                    help='Record all messages to a JSON-lines file for later replay '
                         'via: python3 -m umm.tools.send --replay FILE')
+    p.add_argument('--log-opened', action='store_true',
+                   help='With --key: also show opened sealed fields when the output '
+                        'is not a terminal (a pipe, or the log runumm writes) — '
+                        'otherwise they stay sealed there')
     p.add_argument('--hex',      action='store_true', dest='show_hex',
                    help='Show unknown TLV values as hex')
     p.add_argument('--flags',    action='store_true', dest='show_flags',
@@ -1267,6 +1310,7 @@ def _main() -> None:
         truncate         = args.truncate,
         color            = args.color,
         config_file      = args.config_file,
+        log_opened       = args.log_opened,
     )
     apply_permanent(parser._client, args)
     if args.names:

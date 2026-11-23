@@ -98,6 +98,7 @@ extern "C" {
 #define TLV_JSON      18
 #define TLV_SUBSPEC   19
 #define TLV_BITS      20    /* 32-bit unsigned set of flags; and/or/nand/nor */
+#define TLV_SEALED    21    /* fields encrypted with a named key (security stage 4) */
 
 /* ── TLV constants ────────────────────────────────────────────────────────── */
 

@@ -190,6 +190,10 @@ class UMMAgent:
         self.denials: Deque[str] = collections.deque(maxlen=50)
         # Called with each SysDenied text, e.g. to show it to a person
         self.on_denied: Optional[Callable[[str], None]] = None
+        # Sealing keys held, and seals already acted on (security stage 4)
+        from .core.seal import Keyring, ReplayGuard
+        self.keyring = Keyring()
+        self.replay_guard = ReplayGuard()
         self.attach_flags    = flags
         self.reconnect       = reconnect
         self.reconnect_delay = reconnect_delay
@@ -385,6 +389,36 @@ class UMMAgent:
         public = _ed.public_key(key)
         self._enroll_public = public if enroll else None
         return _id.fingerprint(public)
+
+    # ── sealed fields (security stage 4) ──────────────────────────────────────
+
+    def use_keys(self, names, key_dir=None) -> None:
+        """Hold these sealing keys (keys/seal/NAME.key): to seal fields, and
+        to open sealed fields made with them."""
+        from .core.seal import Keyring
+        ring = Keyring.load(names, key_dir)
+        for name, key in ring.keys.items():
+            self.keyring.add(name, key)
+
+    def seal(self, key_name: str, mtype: int, subtype: int, fields: List[TLV]) -> TLV:
+        """A Sealed field holding ``fields``, for a message (mtype, subtype)
+        this agent is about to send: only holders of the key can read it."""
+        return self.keyring.seal(key_name, mtype, subtype, fields)
+
+    def open(self, msg: UMMMsg, check_replay: bool = True) -> List[TLV]:
+        """The message's fields, with every Sealed field this agent holds the
+        key for opened in place.  Raises umm.core.seal.SealError if one will
+        not open, or (check_replay) is stale or has been opened before — so
+        an agent that acts on a seal acts on it once."""
+        from .core.tlv import decode_all
+        fields = decode_all(msg.tdata.value) if msg.tdata.value else []
+        return self.keyring.open_all(fields, msg.mtype, msg.subtype,
+                                     self.replay_guard if check_replay else None)
+
+    def token(self, key_name: str, field: TLV, slot: int = 0) -> TLV:
+        """A match token for a field's value (see umm.core.seal): send it beside
+        the sealed field, or subscribe with it to route on the secret value."""
+        return self.keyring.token(key_name, field, slot)
 
     # ── requests and replies: the SERVICE channel ─────────────────────────────
     #

@@ -12,6 +12,8 @@ Every agent built with this helper accepts the same long options:
     --permanent            attach as a permanent agent: the router keeps its
                            messages while it is away; reconnect automatically
                            (the supervisor adds this for agents marked C)
+    --key NAME             hold this sealing key (keys/seal/NAME.key), to seal
+                           and open sealed fields; repeat for several
     --identity NAME        prove this identity when attaching through an
                            authenticating link (umm_link --auth, port 5310)
     --key-file FILE        its private key (default keys/NAME.key); with no
@@ -82,6 +84,9 @@ def standard_parser(description: str, default_type: Optional[int],
     g.add_argument('--permanent', action='store_true',
                    help='Attach as a permanent agent (messages kept while away; '
                         'reconnects). Added by the supervisor for agents marked C.')
+    g.add_argument('--key', metavar='NAME', action='append', default=[], dest='keys',
+                   help='Hold this sealing key (keys/seal/NAME.key) to seal and open '
+                        'sealed fields; repeat for several')
     g.add_argument('--identity', metavar='NAME', default=None,
                    help='Prove this identity when attaching through an authenticating '
                         'link (umm_link --auth, normally port 5310)')
@@ -125,6 +130,12 @@ def parse_standard(parser: argparse.ArgumentParser,
 def apply_permanent(agent, args: argparse.Namespace) -> None:
     """Honour ``--permanent``, ``--identity`` and ``--key-file`` on a (not yet
     connected) UMMAgent.  (Named for the first; every agent calls it.)"""
+    if getattr(args, 'keys', None):
+        try:
+            agent.use_keys(args.keys)
+        except (OSError, ValueError) as exc:
+            print(f"{parser_prog()}: --key: {exc}", file=sys.stderr)
+            sys.exit(2)
     if getattr(args, 'identity', None):
         key_file = getattr(args, 'key_file', None)
         try:

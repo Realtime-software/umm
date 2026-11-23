@@ -20,7 +20,7 @@ from ..core.tlv import (
     TLV_TERM, TLV_RAW, TLV_INT, TLV_UINT, TLV_SHORT, TLV_USHORT,
     TLV_FLOAT, TLV_BOOL, TLV_STRING, TLV_UTIME, TLV_METADATA,
     TLV_MSG, TLV_SUBSPEC, TLV_ATTID, TLV_COORD, TLV_LOGID, TLV_MSGREF,
-    TLV_ROUTER_ID, TLV_JSON, TLV_BITS,
+    TLV_ROUTER_ID, TLV_JSON, TLV_BITS, TLV_SEALED,
 )
 from ._base import BaseUMMType, MatchOp
 
@@ -753,6 +753,41 @@ class BitsType(BaseUMMType):
 
 # ── registry of all built-in types ───────────────────────────────────────────
 
+# ── Sealed ────────────────────────────────────────────────────────────────────
+
+class SealedType(BaseUMMType):
+    """
+    Sealed — one or more fields encrypted with a named key (security stage 4).
+
+    The value is three fields: Char [key name] · Raw [24-byte nonce] · Raw
+    [ciphertext and tag], made and opened by umm.core.seal.  Anyone may
+    route, store and replay it; only a holder of the key can read it.  Not
+    matched on: route on secret values with match tokens instead.
+    Text: ``door · 48 bytes`` (shown after the type name: ``Sealed door · 48 bytes``).
+    """
+    TYPE_ID     = TLV_SEALED
+    TYPE_NAME   = "Sealed"
+    DESCRIPTION = "Fields encrypted with a named key"
+    MATCH_OPS   = {}
+
+    def pack(self, value: bytes) -> bytes:
+        return bytes(value)
+
+    def unpack(self, data: bytes) -> bytes:
+        return data
+
+    def to_text(self, value: bytes) -> str:
+        try:
+            from ..core.seal import parts
+            name, _, ct = parts(value)
+            return f"{name} · {max(0, len(ct) - 16)} bytes"
+        except Exception:
+            return f"{len(value)} bytes"
+
+    def from_text(self, text: str) -> bytes:
+        raise ValueError("a Sealed field is made by sealing (umm.core.seal), not typed in")
+
+
 BUILTIN_TYPES: list[type[BaseUMMType]] = [
     RawType,
     IntType,
@@ -771,4 +806,5 @@ BUILTIN_TYPES: list[type[BaseUMMType]] = [
     MsgRefType,
     RouterIdType,
     BitsType,
+    SealedType,
 ]

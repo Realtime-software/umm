@@ -269,6 +269,15 @@ def send_message(agent: UMMAgent, mtype: int, subtype: int,
     tlvs = parse_tlv_args(tlv_args) if tlv_args else []
     if extra_tlvs:
         tlvs = tlvs + list(extra_tlvs)
+    seal = getattr(agent, 'send_seal', None)
+    if seal and tlvs:
+        # --seal NAME: every field goes inside one Sealed field; --token N adds
+        # the match token of field N, so subscribers can route on its value
+        token_of = getattr(agent, 'send_token', None)
+        token = [agent.token(seal, tlvs[token_of - 1])] if token_of else []
+        tlvs = [agent.seal(seal, mtype, subtype, tlvs)] + token
+        print(f"  (sealed with key '{seal}'" + (f", token for field {token_of}" if token else '')
+              + ")")
     agent.send(mtype=mtype, subtype=subtype,
                tlvs=tlvs if tlvs else None,
                flags=flags)
@@ -803,6 +812,12 @@ Examples:
     p.add_argument('--delay', type=int, default=0,
                    help='Shutdown delay in seconds (default: 0 = immediate)')
 
+    p.add_argument('--seal', metavar='NAME',
+                   help='Seal the message fields with this key (also give --key NAME): '
+                        'only holders of the key can read them')
+    p.add_argument('--token', type=int, metavar='N',
+                   help='With --seal: add the match token of field N (1 = first), so '
+                        'a subscriber with the key can route on its value')
     p.add_argument('--wait', type=float, default=0.5, metavar='SECS',
                    help='Seconds to wait after connecting before sending '
                         '(default: 0.5) — increase if subscribers miss messages')
@@ -834,6 +849,14 @@ Examples:
                      flags=attach_flags,
                      agent_mtype=args.type or 0)
     apply_permanent(agent, args)
+    if args.seal:
+        if args.seal not in agent.keyring:
+            print(f"ERROR: --seal {args.seal} needs the key: add --key {args.seal}")
+            sys.exit(2)
+        agent.send_seal, agent.send_token = args.seal, args.token
+    elif args.token:
+        print("ERROR: --token goes with --seal")
+        sys.exit(2)
     if not agent.connect():
         print("ERROR: Could not connect to router")
         sys.exit(1)
