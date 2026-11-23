@@ -479,6 +479,26 @@ class MsgFlag(IntFlag):
     SERIES       = 0x00010  # Message is part of a series
     SERIES_START = 0x00020  # First of a series (OR with SERIES)
     SERIES_END   = 0x00040  # Last of a series  (OR with SERIES)
+    # Relayed tier (security): a bridge says what tier the original sender
+    # had on its own router — 0 = not relayed, 1 open, 2 authenticated,
+    # 3 privileged.  The router uses the lower of this and the connection's
+    # own tier, so it can only lower what the bridge itself may send.
+    RELAY_TIER   = 0x300000
+    RELAY_SHIFT  = 20
+
+
+RELAY_TIER_NAMES = (None, 'open', 'authenticated', 'privileged')
+
+
+def relay_tier(flags: int):
+    """The tier a bridge declared in a message's flags, or None."""
+    return RELAY_TIER_NAMES[(flags & MsgFlag.RELAY_TIER) >> MsgFlag.RELAY_SHIFT]
+
+
+def with_relay_tier(flags: int, tier) -> int:
+    """flags with the relayed tier set (tier: 'open' / 'authenticated' / 'privileged')."""
+    n = RELAY_TIER_NAMES.index(tier) if tier in RELAY_TIER_NAMES[1:] else 1
+    return (flags & ~int(MsgFlag.RELAY_TIER)) | (n << int(MsgFlag.RELAY_SHIFT))
 
 
 class AccountTrans(IntEnum):

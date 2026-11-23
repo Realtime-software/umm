@@ -213,6 +213,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       <div class="tab" data-t="cap">Capability</div>
       <div class="tab" data-t="typ">Types</div>
       <div class="tab" data-t="dbg">Debug</div>
+      <div class="tab" data-t="enr">Enroll</div>
     </div>
 
     <div class="tb active" id="tab-snd">
@@ -301,6 +302,24 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       <p style="font-size:11px;color:var(--text3);margin-bottom:12px;line-height:1.5">All TLV types registered in the router, with their match operators and meta values.</p>
       <div class="br"><button class="btn p" id="btnTypes" style="flex:1">List types</button></div>
       <div id="typ-result" style="margin-top:14px"></div>
+    </div>
+
+    <div class="tb" id="tab-enr">
+      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">
+        Devices asking to join (umm_link <b>--enroll</b>). Check that the fingerprint matches
+        the one the device shows before approving. Approving, denying and opening the window
+        need a <b>privileged</b> identity: log in first. See the Security Guide, Chapter 6.
+      </p>
+      <div class="fr" style="align-items:flex-end;gap:8px;flex-wrap:wrap;margin-bottom:10px">
+        <div class="field" style="max-width:90px"><label>link mtype</label><input type="number" id="enr-mtype" value="18" min="1"></div>
+        <div style="padding-bottom:8px"><button class="btn p" id="btnEnrRefresh">Refresh</button></div>
+        <div class="field" style="max-width:90px"><label>window (s)</label><input type="number" id="enr-secs" value="120" min="0"></div>
+        <div style="padding-bottom:8px"><button class="btn s" id="btnEnrWindow">Open window</button></div>
+        <div style="padding-bottom:8px"><button class="btn sm" id="btnEnrClose">Close</button></div>
+      </div>
+      <div id="enr-window" style="font-size:11px;color:var(--text3);min-height:16px"></div>
+      <div id="enr-list" style="margin-top:8px"></div>
+      <div id="enr-done" style="margin-top:12px;font-size:11px;color:var(--text3)"></div>
     </div>
 
     <div class="tb" id="tab-dbg">
@@ -625,6 +644,62 @@ function setS(ok){
   document.getElementById('btnC').className=ok?'btn d sm':'btn p sm';
 }
 
+// ── enrollment: devices asking to join (umm_link --enroll) ──────────────────
+const enr={pending:{},watching:0};
+function enrMtype(){return parseInt(document.getElementById('enr-mtype').value)||18}
+function enrWatch(){
+  const mt=enrMtype();if(enr.watching===mt)return;enr.watching=mt;
+  // ordinary subscriptions, listed under Subscribe like any other
+  [[113,'EnrollRequest'],[116,'Enrolled'],[104,'link StatusReply']].forEach(([st,d])=>
+    snd({action:'register',mtype:mt,subtype:st,channel:1,desc:`${mt},${st} ${d}`}));
+}
+function enrRefresh(){enrWatch();setTimeout(()=>snd({action:'send',mtype:enrMtype(),subtype:103,tlvs:[]}),300)}
+function enrText(t){let v=(t&&t.value)||'';if(v.length>1&&v[0]==='"'&&v[v.length-1]==='"')v=v.slice(1,-1);return v}
+function enrHandle(d){
+  if(d.mtype!==enrMtype())return;
+  const v=(d.tlvs||[]).map(enrText);
+  if(d.subtype===113){enr.pending[v[0]+'/'+v[1]]={name:v[0],fingerprint:v[1],link:v[2],address:v[3]};enrRender()}
+  else if(d.subtype===116){delete enr.pending[v[0]+'/'+v[1]];enrRender();
+    document.getElementById('enr-done').textContent=`${v[0]} (${v[1]}) admitted as ${v[2]}, approved by ${v[3]||'?'}`}
+  else if(d.subtype===104){
+    try{const doc=JSON.parse(v[0]);
+      if(doc.enroll===undefined)return;
+      enr.pending={};(doc.pending||[]).forEach(r=>enr.pending[r.name+'/'+r.fingerprint]=r);
+      document.getElementById('enr-window').textContent='enrollment: '+doc.enroll+
+        (doc.enroll==='window'?(doc.enroll_window?` — window open, ${doc.enroll_window}s left`:' — window closed'):'');
+      enrRender()}catch(e){}
+  }
+}
+function enrRender(){
+  const el=document.getElementById('enr-list');const rows=Object.values(enr.pending);
+  if(!rows.length){el.innerHTML='<div style="font-size:11px;color:var(--text3)">No requests waiting.</div>';return}
+  el.innerHTML='';
+  rows.forEach(r=>{
+    const row=document.createElement('div');
+    row.style.cssText='display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:0.5px solid var(--border);font-size:12px;flex-wrap:wrap';
+    const info=document.createElement('div');info.style.flex='1';
+    info.innerHTML=`<b></b> <code style="font-family:var(--mono);font-size:12px"></code><div style="font-size:10px;color:var(--text3)"></div>`;
+    info.querySelector('b').textContent=r.name;info.querySelector('code').textContent=r.fingerprint;
+    info.querySelector('div').textContent=`${r.address||''} on ${r.link||''}`;
+    const tier=document.createElement('select');
+    tier.innerHTML='<option value="authenticated">authenticated</option><option value="privileged">privileged</option>';
+    const ok=document.createElement('button');ok.className='btn p sm';ok.textContent='Approve';
+    ok.onclick=()=>{if(!confirm(`Admit ${r.name} with fingerprint ${r.fingerprint}?\n\nOnly if the device shows this same fingerprint.`))return;
+      snd({action:'send',mtype:enrMtype(),subtype:114,tlvs:[{type_id:8,value:r.name},{type_id:8,value:r.fingerprint},{type_id:8,value:tier.value}]});
+      note('Approval sent for '+r.name)};
+    const no=document.createElement('button');no.className='btn d sm';no.textContent='Deny';
+    no.onclick=()=>{snd({action:'send',mtype:enrMtype(),subtype:115,tlvs:[{type_id:8,value:r.name},{type_id:8,value:r.fingerprint}]});
+      delete enr.pending[r.name+'/'+r.fingerprint];enrRender();note('Denied '+r.name)};
+    row.append(info,tier,ok,no);el.appendChild(row);
+  });
+}
+document.getElementById('btnEnrRefresh').onclick=enrRefresh;
+document.getElementById('btnEnrWindow').onclick=()=>{
+  snd({action:'send',mtype:enrMtype(),subtype:117,tlvs:[{type_id:2,value:String(parseInt(document.getElementById('enr-secs').value)||0)}]});
+  setTimeout(enrRefresh,800)};
+document.getElementById('btnEnrClose').onclick=()=>{
+  snd({action:'send',mtype:enrMtype(),subtype:117,tlvs:[{type_id:2,value:'0'}]});setTimeout(enrRefresh,800)};
+
 // ── login (security): the browser derives the key from the password and signs
 //    the challenge; the password never leaves this page ──────────────────────
 let loggedIn=null;
@@ -667,7 +742,7 @@ function handle(m){
     document.getElementById('mc').textContent=msgCount;
     regs={};(m.registrations||[]).forEach(r=>regs[r.reg_id]=r);renderSubs();
   }
-  else if(m.type==='message'){msgCount=m.count;document.getElementById('mc').textContent=msgCount;handleDebugMessage(m.data);appendLog(m.data)}
+  else if(m.type==='message'){msgCount=m.count;document.getElementById('mc').textContent=msgCount;handleDebugMessage(m.data);enrHandle(m.data);appendLog(m.data)}
   else if(m.type==='registered'){regs[m.reg_id]=m.registration;renderSubs()}
   else if(m.type==='unregistered'){delete regs[m.reg_id];renderSubs();handleDebugResponse(m)}
   else if(m.type==='cleared'){document.getElementById('log').innerHTML='<div class="lmt"><div class="lmi">◈</div><div>log cleared</div></div>';msgCount=0;document.getElementById('mc').textContent=0}
@@ -1387,6 +1462,7 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
   document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
   document.querySelectorAll('.tb').forEach(x=>x.classList.remove('active'));
   t.classList.add('active');document.getElementById('tab-'+t.dataset.t).classList.add('active');
+  if(t.dataset.t==='enr'&&connected)enrRefresh();
 });
 // ── Panel resizing ────────────────────────────────────────────────────────────
 (function() {

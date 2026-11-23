@@ -596,6 +596,44 @@ class Config:
         result.extend(remaining)
         return result
 
+    def _file_issues(self) -> List[str]:
+        """Security files anyone but this user could change (or read, for keys).
+
+        Whoever can edit these controls the system: permissions, identities,
+        what runs.  Like ssh, warn when they are open to others."""
+        import stat as _st
+        out: List[str] = []
+        if os.name != 'posix':
+            return out
+        root = self.config_files[0].parent if self.config_files else Path(__file__).parent
+        me = os.getuid()
+        checks = [(Path(f), 'config') for f in self.config_files]
+        checks += [(root / 'identities.conf', 'identities'), (root / 'keys', 'keydir'),
+                   (root, 'folder')]
+        kd = root / 'keys'
+        if kd.is_dir():
+            checks += [(k, 'key') for k in sorted(kd.glob('*.key'))]
+        for path, kind in checks:
+            try:
+                st = os.stat(path)
+            except OSError:
+                continue
+            mode = _st.S_IMODE(st.st_mode)
+            name = path.name if path != root else f"the project folder {path}"
+            if st.st_uid != me and st.st_uid != 0:
+                out.append(f"WARN   {name} belongs to another user (uid {st.st_uid}), who "
+                           f"could change how this system runs")
+            if mode & 0o022:
+                who = 'everyone' if mode & 0o002 else 'its group'
+                out.append(f"WARN   {name} can be changed by {who} — anyone who can edit it "
+                           f"controls this system (chmod go-w {path})")
+            if kind == 'key' and mode & 0o077:
+                out.append(f"WARN   {name} (a private key) can be read by others "
+                           f"(chmod 600 {path})")
+            if kind == 'keydir' and mode & 0o077:
+                out.append(f"WARN   keys/ can be read by others (chmod 700 {path})")
+        return out
+
     def _identity_issues(self) -> List[str]:
         """Agents with identity = NAME: can they, and will anything let them in?"""
         out: List[str] = []
@@ -612,7 +650,7 @@ class Config:
                       and '--auth' in a.options
                       and any(o.startswith(f'tcp:{self.auth_port}') for o in a.options)]
         for a in users:
-            if a.binary or a.is_router or a.module in ('umm.modules.bridge', 'umm_gui.server'):
+            if a.binary or a.is_router or a.module == 'umm_gui.server':
                 out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: only Python "
                            f"agents can prove an identity so far")
                 continue
@@ -643,6 +681,7 @@ class Config:
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
         issues += self._identity_issues()
+        issues += self._file_issues()
 
         # Check dependencies exist
         for agent in self.agents.values():
@@ -1215,7 +1254,10 @@ class ProcessManager:
                     f"add to [settings], set {env_key}=host:port, "
                     f"or add --router-b to options")
 
-            router_a = f"{cfg.router}:{cfg.port}"
+            # identity = NAME on a bridge: it attaches to this router on the
+            # authenticated port, as NAME (the most this router trusts what
+            # the bridge brings from the far side)
+            router_a = f"{cfg.router}:{self._agent_port(agent)}"
             router_b = f"{b_router}:{b_port}"
             cmd += ['--router-a', router_a, '--router-b', router_b]
             if b_mtype_a is not None:
@@ -1223,6 +1265,8 @@ class ProcessManager:
             if b_mtype_b is not None:
                 cmd += ['--mtype-b', str(b_mtype_b)]
             cmd += remaining_opts
+            if agent.identity and '--identity-a' not in cmd:
+                cmd += ['--identity-a', agent.identity]
             if self.debug and '--debug' not in cmd:
                 cmd += ['--debug']
             if extra_args:

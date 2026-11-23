@@ -60,6 +60,18 @@ A message whose first TLV is already a RouterId has been bridged once and is
 never forwarded again.  Every forward is therefore a single hop, so parallel
 bridges and rings of routers cannot loop or multiply messages.
 
+Tiers (security)
+----------------
+On a router with ``[permissions]``, a message is checked against its
+sender's tier.  A bridge forwards other agents' messages, so it must not
+lend them its own tier: it keeps track of each agent's tier on each router
+(ListAgents, and AgentFacts as identities are proven) and marks every
+forwarded message with the tier its original sender had there
+(MsgFlag.RELAY_TIER).  The receiving router uses the lower of that and the
+bridge's own tier.  So the bridge's identity on a router (``--identity-a``,
+``--identity-b``) is the most that router trusts anything from the other
+side: with none, everything forwarded counts as open.
+
 Liveness
 --------
 Each side pings itself through its router — (bridge mtype, Heartbeat=105) on
@@ -92,7 +104,8 @@ from ..core.tlv import (
     TLV, TLVBuffer, decode_all,
     TLV_INT, TLV_STRING, TLV_JSON, TLV_SUBSPEC, TLV_ROUTER_ID, TLV_ATTID,
 )
-from ..core.messages import MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel
+from ..core.messages import (MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel,
+                             relay_tier, with_relay_tier)
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin
 
 logger = logging.getLogger(__name__)
@@ -232,6 +245,9 @@ def parse_register_msg(msg: UMMMsg) -> Optional[Tuple[int, int, int, int, bytes]
     return None
 
 
+_RANK = {'open': 0, 'authenticated': 1, 'privileged': 2}
+
+
 def _router_tuple(router_id: int) -> Tuple[int, int]:
     return (router_id >> 16) & 0xFFFF, router_id & 0xFFFF
 
@@ -291,7 +307,14 @@ class RouterSide:
     """The bridge's agent on one router."""
 
     def __init__(self, label: str, host: str, port: int, mtype: int,
-                 name: str, reconnect_delay: float) -> None:
+                 name: str, reconnect_delay: float, identity: Optional[str] = None,
+                 key_file: Optional[str] = None) -> None:
+        self.identity, self.key_file = identity, key_file
+        # Each agent's tier on this router (attach id → tier), for marking
+        # the messages forwarded from it.
+        self.tiers: Dict[int, str] = {}
+        self._tiers_lock = threading.Lock()
+        self._tiers_asked = 0.0
         self.label  = label
         self.host   = host
         self.port   = port
@@ -331,6 +354,8 @@ class RouterSide:
             reconnect_delay = self.reconnect_delay,
             on_reconnect    = lambda: self.on_reconnect and self.on_reconnect(),
         )
+        if self.identity:
+            agent.use_identity(self.identity, key_file=self.key_file)
         try:
             ok = agent.connect()
         except Exception as exc:
@@ -350,8 +375,70 @@ class RouterSide:
         # is done once.)
         agent.register(int(MType.UMM), int(UMMSubType.LIST_SUBS_RESPONSE),
                        self._on_list_subs, channel=int(Channel.SERVICE))
-        logger.info("Bridge side %s connected to %s:%d", self.label, self.host, self.port)
+        agent.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE),
+                       self._on_list_agents, channel=int(Channel.SERVICE))
+        agent.register(int(MType.UMM), int(UMMSubType.AGENT_FACTS), self._on_facts)
+        logger.info("Bridge side %s connected to %s:%d%s", self.label, self.host, self.port,
+                    f" as {self.identity}" if self.identity else '')
+        self.refresh_tiers()
         return True
+
+    # ── who has which tier on this router ─────────────────────────────────────
+
+    def refresh_tiers(self) -> None:
+        """Ask for the agent list (on SERVICE); the answer refills the cache."""
+        self._tiers_asked = time.monotonic()
+        try:
+            self.agent.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS),
+                            channel=int(Channel.SERVICE))
+        except Exception as exc:
+            logger.debug("Bridge side %s: ListAgents not sent: %s", self.label, exc)
+
+    def _on_list_agents(self, msg: UMMMsg) -> None:
+        if msg.origin.id != 0:                 # only the router's own answer
+            return
+        try:
+            doc = json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00'))
+        except Exception:
+            return
+        tiers = {}
+        for a in doc.get('agents', []):
+            aid = a.get('attach_id')
+            if not aid:
+                continue
+            tiers[aid] = ('privileged' if a.get('via') == 'link-control'
+                          else (a.get('facts') or {}).get('tier') or 'open')
+        with self._tiers_lock:
+            self.tiers = tiers
+
+    def _on_facts(self, msg: UMMMsg) -> None:
+        """AgentFacts (UMM, 117): AttId, then Char key=value — an identity proven."""
+        try:
+            tlvs = decode_all(msg.tdata.value)
+            aid = struct.unpack('!II', tlvs[0].value[:8])[1]
+            tier = 'open'
+            for t in tlvs[1:]:
+                k, _, v = t.value.rstrip(b'\x00').decode('utf-8', 'replace').partition('=')
+                if k == 'tier' and v:
+                    tier = v
+        except Exception:
+            return
+        with self._tiers_lock:
+            self.tiers[aid] = tier
+
+    def forget(self, aid: int) -> None:
+        with self._tiers_lock:
+            self.tiers.pop(aid, None)
+
+    def tier_of(self, aid: int) -> str:
+        """An agent's tier here; unknown counts as open (and asks again)."""
+        with self._tiers_lock:
+            t = self.tiers.get(aid)
+        if t is None:
+            if time.monotonic() - self._tiers_asked > 2.0:
+                self.refresh_tiers()
+            return 'open'
+        return t
 
     @property
     def connected(self) -> bool:
@@ -378,7 +465,7 @@ class RouterSide:
             a._loop.call_soon_threadsafe(lambda: w.transport.abort())
 
     def send_async(self, mtype: int, subtype: int, tlvs: Optional[List[TLV]],
-                   channel: int) -> None:
+                   channel: int, flags: int = 0) -> None:
         """Send without waiting — safe from any thread, including another
         side's event loop.  Sends from one thread keep their order."""
         a = self.agent
@@ -386,7 +473,7 @@ class RouterSide:
             return
         import asyncio
         fut = asyncio.run_coroutine_threadsafe(
-            a._async_send(mtype, subtype, tlvs, 0, channel=channel), a._loop)
+            a._async_send(mtype, subtype, tlvs, flags, channel=channel), a._loop)
 
         def _done(f):
             exc = f.exception()
@@ -529,20 +616,25 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                  hb_timeout:  float = HB_TIMEOUT,
                  name:        str   = 'UMMBridge',
                  reconnect_delay:    float = RECONNECT_DELAY,
-                 reconcile_interval: float = RECONCILE_INTERVAL) -> None:
+                 reconcile_interval: float = RECONCILE_INTERVAL,
+                 identity_a: Optional[str] = None, key_file_a: Optional[str] = None,
+                 identity_b: Optional[str] = None, key_file_b: Optional[str] = None) -> None:
         self.host_a, self.port_a, self.mtype_a = host_a, port_a, mtype_a
         self.host_b, self.port_b, self.mtype_b = host_b, port_b, mtype_b
         self._debug_startup     = debug
         self.reconcile_interval = reconcile_interval
 
         self._sides: Dict[str, RouterSide] = {
-            'A': RouterSide('A', host_a, port_a, mtype_a, name, reconnect_delay),
-            'B': RouterSide('B', host_b, port_b, mtype_b, name, reconnect_delay),
+            'A': RouterSide('A', host_a, port_a, mtype_a, name, reconnect_delay,
+                            identity_a, key_file_a),
+            'B': RouterSide('B', host_b, port_b, mtype_b, name, reconnect_delay,
+                            identity_b, key_file_b),
         }
         self._hb: Dict[str, SideHeartbeat] = {
             k: SideHeartbeat(s, hb_interval, hb_timeout) for k, s in self._sides.items()}
         for label, side in self._sides.items():
-            side.on_reconnect = (lambda l=label: self._jobs.put(('connected', l, None)))
+            side.on_reconnect = (lambda l=label, sd=side: (sd.refresh_tiers(),
+                                                           self._jobs.put(('connected', l, None))))
 
         # wanted[source side][key] → Want.  Changed only by the worker thread.
         self._wanted: Dict[str, Dict[tuple, Want]] = {'A': {}, 'B': {}}
@@ -696,6 +788,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             for tlv in decode_all(msg.tdata.value):
                 if tlv.type_id == TLV_ATTID and len(tlv.value) >= 8:
                     aid = struct.unpack_from('!II', tlv.value)[1]
+                    self._sides[label].forget(aid)
                     self._jobs.put(('detached', label, aid))
                     return
         except Exception:
@@ -920,8 +1013,16 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         site, node = _router_tuple(far_side.router_id)
         tag = TLV(type_id=TLV_ROUTER_ID, value=struct.pack('!HH', site, node))
         src = self._sides[self._other(far)]
+        # The original sender's tier on its own router, never more than any
+        # tier the message already carries (security: no laundering).
+        tier = (far_side.tier_of(msg.origin.id)
+                if msg.origin.router == far_side.router_id else 'open')
+        carried = relay_tier(msg.flags)
+        if carried and _RANK[carried] < _RANK[tier]:
+            tier = carried
+        flags = with_relay_tier(0, tier)
         for ch in sorted(mirror.channels):
-            src.send_async(msg.mtype, msg.subtype, [tag] + tlvs, ch)
+            src.send_async(msg.mtype, msg.subtype, [tag] + tlvs, ch, flags)
         self._note_router((site, node), far)
 
     # ── routers seen ─────────────────────────────────────────────────────────
@@ -1027,6 +1128,14 @@ def _main() -> None:
                     help=f'Seconds between full re-reads of both subscription tables, a '
                          f'safety net behind the immediate per-agent updates '
                          f'(default: {RECONCILE_INTERVAL:g}; 0 = never)')
+    ap.add_argument('--identity-a', metavar='NAME',
+                    help='Prove this identity to router A (point --router-a at its '
+                         'authenticated port, 5310): the most A trusts what comes from B')
+    ap.add_argument('--key-file-a', metavar='FILE', help='Its key (default keys/NAME.key)')
+    ap.add_argument('--identity-b', metavar='NAME',
+                    help='Prove this identity to router B (point --router-b at its '
+                         'authenticated port): the most B trusts what comes from A')
+    ap.add_argument('--key-file-b', metavar='FILE', help='Its key (default keys/NAME.key)')
     ap.add_argument('--debug',       action='store_true', help='Verbose logging')
     args = ap.parse_args()
 
@@ -1051,7 +1160,9 @@ def _main() -> None:
                           hb_interval=args.hb_interval,
                           hb_timeout=args.hb_timeout,
                           reconcile_interval=args.reconcile_interval,
-                          name=args.name)
+                          name=args.name,
+                          identity_a=args.identity_a, key_file_a=args.key_file_a,
+                          identity_b=args.identity_b, key_file_b=args.key_file_b)
     try:
         bridge.run()
     except KeyboardInterrupt:

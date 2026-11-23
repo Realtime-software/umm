@@ -2199,6 +2199,9 @@ static void dispatch(UMMRouter *r, int attach_idx,
     if (r->perm_active) {
         int need = perm_required(r, stamped.mtype, stamped.subtype);
         int tier = attach_tier(a);
+        int relayed = (int)(((uint32_t)stamped.flags & MSG_RELAY_TIER) >> MSG_RELAY_SHIFT);
+        if (relayed && relayed - 1 < tier)      /* a bridge's word can only lower it */
+            tier = relayed - 1;
         if (tier < need) {
             deny_message(r, attach_idx, &stamped, need, tier);
             return;

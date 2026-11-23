@@ -860,7 +860,8 @@ class UMMRouter:
 
             # ── permissions — the sender's tier against [permissions] ──────
             if self.permissions is not None and info is not None:
-                if not self.permissions.allows(self._tier(info), msg.mtype, msg.subtype):
+                if not self.permissions.allows(self._msg_tier(info, msg), msg.mtype,
+                                               msg.subtype):
                     await self._deny_message(info, attach_id, msg)
                     continue
 
@@ -1246,6 +1247,19 @@ class UMMRouter:
             return 'privileged'
         return info.facts.get('tier') or 'open'
 
+    @classmethod
+    def _msg_tier(cls, info, msg) -> str:
+        """The tier a message is sent with: the connection's, lowered to the
+        tier a bridge declared for the original sender (MsgFlag.RELAY_TIER),
+        so a bridge cannot pass on others' messages with its own tier."""
+        from .core.messages import relay_tier
+        from .core.permissions import RANK
+        tier = cls._tier(info)
+        relayed = relay_tier(msg.flags)
+        if relayed and RANK[relayed] < RANK[tier]:
+            return relayed
+        return tier
+
     def _is_trusted(self, attach_id: int) -> bool:
         """May this agent give privileged router commands (SystemShutdown)?
 
@@ -1263,7 +1277,7 @@ class UMMRouter:
         """Refuse a message the sender's tier does not allow: SysDenied to the
         sender, MESSAGE_DENIED for any monitor.  Logged, rate-limited."""
         need = self.permissions.required(msg.mtype, msg.subtype)
-        tier = self._tier(info)
+        tier = self._msg_tier(info, msg)
         info.denied = getattr(info, 'denied', 0) + 1
         if info.denied <= 10 or info.denied % 100 == 0:
             name = info.login.process_name if info.login else f"agent{attach_id}"

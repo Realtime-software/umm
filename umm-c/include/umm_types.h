@@ -274,7 +274,13 @@ typedef enum {
     MSG_SERIES       = 0x00010,
     MSG_SERIES_START = 0x00020,
     MSG_SERIES_END   = 0x00040,
+    /* Relayed tier (security): bits 20-21, 0 = not relayed, 1 open,
+     * 2 authenticated, 3 privileged — the original sender's tier as a
+     * bridge declares it; the router uses the lower of this and the
+     * connection's own.  As umm.core.messages.MsgFlag.RELAY_TIER. */
+    MSG_RELAY_TIER   = 0x300000,
 } UMMMsgFlag;
+#define MSG_RELAY_SHIFT 20
 
 /* ── attach status (internal router use) ──────────────────────────────────── */
 
