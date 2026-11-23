@@ -619,6 +619,10 @@ class Config:
             if a.identity not in known:
                 out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: not in "
                            f"identities.conf (runumm identity new {a.identity})")
+            elif known[a.identity].kind == 'password':
+                out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: a password "
+                           f"identity — an agent started by runumm cannot type it; make it "
+                           f"a key identity (runumm identity new {a.identity} --force)")
             elif not (root / 'keys' / f'{a.identity}.key').exists() \
                     and '--key-file' not in a.options:
                 out.append(f"ERROR  [agent.{a.name}] identity = {a.identity}: no key file "
@@ -1140,6 +1144,8 @@ class ProcessManager:
                 cmd += ['--gui-port', str(cfg.gui_port)]
             if '--gui-host' not in agent.options:
                 cmd += ['--gui-host', cfg.gui_host]
+            if '--auth-port' not in agent.options:
+                cmd += ['--auth-port', str(cfg.auth_port)]
             cmd += agent.options
             if extra_args:
                 cmd += extra_args
@@ -2276,7 +2282,8 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
         head("Identities")
         for name, ident in sorted(ids.items()):
             keyfile = keydir / f'{name}.key'
-            here = f"{GREEN}key here{RESET}" if keyfile.exists() else "key elsewhere"
+            here = ("password" if ident.kind == 'password' else
+                    f"{GREEN}key here{RESET}" if keyfile.exists() else "key elsewhere")
             print(f"  {name:<24} {ident.tier:<14} {_id.encode_key(ident.public)[:24]}…  {here}")
         return 0
 
@@ -2331,6 +2338,9 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
     if sub == 'new':
         p.add_argument('--tier', choices=_id.TIERS, default='authenticated')
         p.add_argument('--force', action='store_true', help='Replace an existing identity')
+        p.add_argument('--password', action='store_true',
+                       help='A password identity: the key is derived from a password you '
+                            'type (or one line on stdin); no key file')
     try:
         a = p.parse_args(rest)
     except SystemExit:
@@ -2344,6 +2354,18 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
         if a.name in ids and not a.force:
             err(f"Identity '{a.name}' already exists (use --force to replace it)")
             return 1
+        if a.password:
+            from umm.cli import read_password
+            try:
+                _id.password_identity(conf, a.name, read_password(a.name, confirm=True),
+                                      a.tier)
+            except ValueError as exc:
+                err(str(exc))
+                return 2
+            ok(f"Password identity '{a.name}' ({a.tier}) added to {conf.name}")
+            info(f"{conf.name} is now readable by you only: with a password identity in it, "
+                 "it could be used to guess passwords")
+            return 0
         seed = _ed.new_seed()
         keyfile = keydir / f'{a.name}.key'
         os.makedirs(keydir, mode=0o700, exist_ok=True)

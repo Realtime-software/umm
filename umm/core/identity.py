@@ -41,6 +41,16 @@ Enrollment (umm_link --enroll) — a device that is not listed yet asks to join:
 
 Requests are taken always, or only while an enrollment window is open
 (enroll-window, opened by runumm identity enroll --for 2m).
+
+Password identities (runumm identity new NAME --password): the key pair is
+derived from the password, so a person needs only to remember it — no key
+file — and the exchange above is unchanged: the password never crosses the
+wire.  The seed is scrypt(password, "UMM-PW" + this installation's salt +
+name), N = 2^15, r = 8, p = 1.  The installation salt is random, kept in
+identities.conf ([umm] salt) and sent by umm_link in INIT — Raw (16 bytes),
+meta META_SALT — so a guess made for one UMM system is useless on another.
+Because the public key now lets someone test password guesses (slowly),
+identities.conf is written owner-only while it holds a password identity.
 """
 
 from __future__ import annotations
@@ -63,6 +73,11 @@ from . import ed25519
 META_CHALLENGE = 0x55430001          # 'UC' 1: in INIT, from umm_link
 META_PROOF     = 0x55430002          # 'UC' 2: in ATTACH, from the agent
 META_ENROLL    = 0x55430003          # 'UC' 3: in ATTACH, a new public key asking to join
+META_SALT      = 0x55430004          # 'UC' 4: in INIT, this installation's password salt
+
+SALT_LEN = 16
+SCRYPT_N, SCRYPT_R, SCRYPT_P = 2 ** 15, 8, 1
+MIN_PASSWORD = 8
 
 CHALLENGE_LEN = 32
 TIERS = ('authenticated', 'privileged')
@@ -74,6 +89,7 @@ class Identity:
     name:   str
     public: bytes            # 32-byte Ed25519 public key
     tier:   str = 'authenticated'
+    kind:   str = 'key'          # 'key' (a key file) or 'password'
 
 
 def valid_name(name: str) -> bool:
@@ -111,7 +127,9 @@ def load_identities(path) -> Dict[str, Identity]:
         tier = s.get('tier', 'authenticated').strip()
         if tier not in TIERS:
             raise ValueError(f"[{section}] tier must be one of {TIERS}, not {tier!r}")
-        out[name] = Identity(name, decode_key(s.get('key', '')), tier)
+        kind = s.get('kind', 'key').strip()
+        out[name] = Identity(name, decode_key(s.get('key', '')), tier,
+                             'password' if kind == 'password' else 'key')
     return out
 
 
@@ -125,6 +143,10 @@ def add_identity(path, ident: Identity) -> None:
         p.add_section(section)
     p[section]['key'] = encode_key(ident.public)
     p[section]['tier'] = ident.tier
+    if ident.kind == 'password':
+        p[section]['kind'] = 'password'
+    elif p.has_option(section, 'kind'):
+        p.remove_option(section, 'kind')
     _write(path, p)
 
 
@@ -142,10 +164,13 @@ def remove_identity(path, name: str) -> bool:
 def _write(path, p: configparser.ConfigParser) -> None:
     header = ("# identities.conf — who may prove an identity to this UMM system\n"
               "# Public keys only: safe to read.  Managed with: runumm identity ...\n\n")
+    private = any(p.get(sec, 'kind', fallback='') == 'password' for sec in p.sections())
     tmp = str(path) + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600 if private else 0o644)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(header)
         p.write(f)
+    os.chmod(tmp, 0o600 if private else 0o644)
     os.replace(tmp, path)
 
 
@@ -309,3 +334,50 @@ def window_left(path) -> float:
             return max(0.0, float(f.read().strip()) - time.time())
     except (OSError, ValueError):
         return 0.0
+
+
+# ── password identities ───────────────────────────────────────────────────────
+
+def install_salt(path, create: bool = False) -> Optional[bytes]:
+    """This installation's password salt, from identities.conf [umm] salt;
+    made (and saved) if create and there is none.  None if there is none."""
+    p = configparser.ConfigParser(inline_comment_prefixes=('#',))
+    if path and os.path.exists(path):
+        p.read(path)
+    text = p.get('umm', 'salt', fallback='').strip()
+    if text:
+        try:
+            raw = base64.b64decode(text)
+            if len(raw) == SALT_LEN:
+                return raw
+        except ValueError:
+            pass
+    if not create:
+        return None
+    raw = os.urandom(SALT_LEN)
+    if not p.has_section('umm'):
+        p.add_section('umm')
+    p['umm']['salt'] = base64.b64encode(raw).decode('ascii')
+    _write(path, p)
+    return raw
+
+
+def password_seed(password: str, salt: bytes, name: str) -> bytes:
+    """The Ed25519 seed for a password identity (scrypt; ~0.1-0.3 s)."""
+    import unicodedata
+    pw = unicodedata.normalize('NFC', password).encode('utf-8')
+    return hashlib.scrypt(pw, salt=b'UMM-PW\x00' + salt + name.encode('utf-8'),
+                          n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, maxmem=64 * 1024 * 1024,
+                          dklen=32)
+
+
+def password_identity(path, name: str, password: str, tier: str = 'authenticated',
+                      ) -> Identity:
+    """Add (or replace) a password identity in identities.conf."""
+    if len(password) < MIN_PASSWORD:
+        raise ValueError(f"a password needs at least {MIN_PASSWORD} characters")
+    salt = install_salt(path, create=True)
+    ident = Identity(name, ed25519.public_key(password_seed(password, salt, name)),
+                     tier, 'password')
+    add_identity(path, ident)
+    return ident

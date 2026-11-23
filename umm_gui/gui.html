@@ -124,6 +124,13 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
     <button class="btn p sm" id="btnC">Connect</button>
     <span class="cl" id="cl">disconnected</span>
   </div>
+  <div class="cr" id="loginBox" title="Log in with a password identity (runumm identity new NAME --password) to act from another machine">
+    <span class="cl" id="who" style="white-space:nowrap"></span>
+    <input type="text" id="ln" style="width:100px" placeholder="identity" autocomplete="username">
+    <input type="password" id="lpw" style="width:110px" placeholder="password" autocomplete="current-password">
+    <button class="btn sm" id="btnL" style="white-space:nowrap">Log in</button>
+  </div>
+  <span class="cl" id="note" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
   <div class="mt">messages: <b id="mc">0</b></div>
 </header>
 
@@ -342,6 +349,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 
 </div>
 
+<script src="/umm_crypto.js"></script>
 <script>/* Talk to the server this page came from: gui_port need not be 8765. */
 if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementById(id);if(e)e.value=location.port}const h=document.getElementById('wh');if(h)h.value=location.hostname;const u=document.getElementById('wsUrl');if(u)u.value=location.host}</script>
 <script>
@@ -617,8 +625,44 @@ function setS(ok){
   document.getElementById('btnC').className=ok?'btn d sm':'btn p sm';
 }
 
+// ── login (security): the browser derives the key from the password and signs
+//    the challenge; the password never leaves this page ──────────────────────
+let loggedIn=null;
+function note(t,bad){const n=document.getElementById('note');n.textContent=t||'';n.style.color=bad?'var(--danger)':'';n.title=t||'';
+  clearTimeout(note._t);if(t)note._t=setTimeout(()=>{n.textContent=''},10000)}
+function showWho(m){
+  loggedIn=m.identity||null;
+  const who=document.getElementById('who'),btn=document.getElementById('btnL');
+  const show=!loggedIn;['ln','lpw'].forEach(id=>document.getElementById(id).style.display=show?'':'none');
+  who.textContent=loggedIn?('logged in as '+loggedIn):(m.watch_only?'watch only':'');
+  who.style.color=m.watch_only?'var(--danger)':'';
+  btn.textContent=loggedIn?'Log out':'Log in';
+}
+document.getElementById('btnL').onclick=()=>{
+  if(loggedIn){snd({action:'logout'});return}
+  const name=document.getElementById('ln').value.trim();
+  if(!name||!document.getElementById('lpw').value){note('Give an identity and its password',true);return}
+  note('Logging in…');snd({action:'login',name});
+};
+document.getElementById('lpw').addEventListener('keydown',e=>{if(e.key==='Enter')document.getElementById('btnL').click()});
+function answerChallenge(m){
+  const pw=document.getElementById('lpw');
+  setTimeout(()=>{            // let the "working" note paint first: scrypt takes a moment
+    try{
+      const C=window.UMMCrypto;
+      const proof=C.passwordProof(pw.value,C.fromB64(m.salt),C.fromB64(m.challenge),m.router_id,m.attach_id,m.name);
+      snd({action:'login_proof',proof:C.toB64(proof)});
+    }catch(e){snd({action:'login_proof',proof:''});note('Login failed: '+e,true)}
+    pw.value='';
+  },30);
+  note('Checking password…');
+}
+
 function handle(m){
-  if(m.type==='status'){
+  if(m.type==='login_challenge'){answerChallenge(m);return}
+  if(m.type==='login_result'){note(m.ok?('Logged in as '+m.identity):('Login refused: '+m.msg),!m.ok);return}
+  if(m.type==='error'){note(m.msg,true);return}
+  if(m.type==='status'){showWho(m);
     setS(m.connected);msgCount=m.msg_count||0;
     document.getElementById('mc').textContent=msgCount;
     regs={};(m.registrations||[]).forEach(r=>regs[r.reg_id]=r);renderSubs();

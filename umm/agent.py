@@ -182,9 +182,14 @@ class UMMAgent:
         # use_identity().  The link adds a challenge to INIT; we sign it.
         self.identity: Optional[str] = None
         self._identity_seed: Optional[bytes] = None
+        self._identity_password: Optional[str] = None
+        self._prover = None
+        self._salt: Optional[bytes] = None
         self._challenge: Optional[bytes] = None
         # SysDenied texts the router sent this agent (newest last; the last 50)
         self.denials: Deque[str] = collections.deque(maxlen=50)
+        # Called with each SysDenied text, e.g. to show it to a person
+        self.on_denied: Optional[Callable[[str], None]] = None
         self.attach_flags    = flags
         self.reconnect       = reconnect
         self.reconnect_delay = reconnect_delay
@@ -341,7 +346,9 @@ class UMMAgent:
     # ── identity (security stage 3) ───────────────────────────────────────────
 
     def use_identity(self, name: str, key: Optional[bytes] = None,
-                     key_file: Optional[str] = None, enroll: bool = False) -> str:
+                     key_file: Optional[str] = None, enroll: bool = False,
+                     password: Optional[str] = None,
+                     prover: Optional[Callable[..., bytes]] = None) -> Optional[str]:
         """Prove this identity when attaching through an authenticating link
         (umm_link --auth).  Give the 32-byte private key, or the key file
         that ``runumm identity new NAME`` wrote (keys/NAME.key).  Call before
@@ -352,8 +359,20 @@ class UMMAgent:
         pair; the public key goes with the attach.  Until someone approves
         the request, connect() fails with "waiting for approval"; try again
         later.  Returns the key's fingerprint, to show on the device so the
-        person approving can check it."""
+        person approving can check it.
+
+        password: a password identity (runumm identity new NAME --password).
+        The key is derived from it when the link sends its salt; no key file.
+
+        prover: someone else signs — prover(challenge, salt, router_id,
+        attach_id, name) returns the 64-byte proof.  The console uses this
+        so the browser signs and the password never reaches the server.
+        """
         from .core import identity as _id, ed25519 as _ed
+        self._identity_password, self._prover = password, prover
+        if password is not None or prover is not None:
+            self.identity, self._identity_seed, self._enroll_public = name, None, None
+            return None
         path = key_file or f'keys/{name}.key'
         if key is None:
             if enroll and not os.path.exists(path):
@@ -1101,12 +1120,15 @@ class UMMAgent:
             # added a challenge for us to sign (see use_identity).
             from .core.identity import META_CHALLENGE
             self._challenge = None
+            self._salt = None
             self.denials.clear()             # a new connection
             if msg.tdata.value:
                 tlvs = decode_all(msg.tdata.value)
                 for tlv in tlvs:
                     if tlv.type_id == 1 and tlv.meta == META_CHALLENGE:
                         self._challenge = bytes(tlv.value)
+                    elif tlv.type_id == 1 and tlv.meta == 0x55430004:   # META_SALT
+                        self._salt = bytes(tlv.value)
                 for tlv in tlvs:
                     if tlv.type_id == 12:   # TLV_ATTID
                         router_id, client_id = struct.unpack("!II", tlv.value)
@@ -1134,11 +1156,38 @@ class UMMAgent:
             text = self._extract_string(msg)
             if st == UMMSubType.SYS_DENIED:
                 self.denials.append(text)
+                if self.on_denied:
+                    try:
+                        self.on_denied(text)
+                    except Exception:
+                        pass
             level = {UMMSubType.SYS_ERROR: logger.error,
                      UMMSubType.SYS_DENIED: logger.warning,
                      UMMSubType.SYS_WARN:  logger.warning,
                      UMMSubType.SYS_INFO:  logger.info}.get(st, logger.info)
             level("Router: %s", text)
+
+    async def _outside_proof(self) -> bytes:
+        """A proof from a password or a prover, worked out off the event loop
+        (scrypt, or waiting for a browser, takes a while)."""
+        from .core.identity import make_proof, password_seed
+        ch, salt = self._challenge, getattr(self, '_salt', None)
+        rid, aid, name = self.attach_id.router, self.attach_id.id, self.identity
+        if self._prover is not None:
+            fn = lambda: self._prover(ch, salt, rid, aid, name)        # noqa: E731
+        else:
+            if salt is None:
+                logger.warning("This link sent no password salt — it has no password "
+                               "identities; attaching will be refused")
+                salt = b''
+            pw = self._identity_password
+            fn = lambda: make_proof(password_seed(pw, salt, name), ch, rid, aid, name)  # noqa: E731
+        try:
+            proof = await asyncio.get_event_loop().run_in_executor(None, fn)
+        except Exception as exc:
+            logger.warning("No proof of identity: %s", exc)
+            proof = b''
+        return proof or b'\x00' * 64
 
     async def _async_attach(self) -> None:
         """Send the MTUMMAttach message."""
@@ -1157,7 +1206,10 @@ class UMMAgent:
         buf.add(TLV(type_id=15, value=log_bytes))  # TLV_LOGID
 
         # Proof of identity, when the link asked for one (a challenge in INIT)
-        if self._challenge is not None:
+        if self._challenge is not None and self.identity and \
+                (getattr(self, '_prover', None) or getattr(self, '_identity_password', None)):
+            buf.add(TLV(type_id=1, value=await self._outside_proof(), meta=0x55430002))
+        elif self._challenge is not None:
             if self.identity and self._identity_seed:
                 from .core.identity import make_proof, META_PROOF
                 proof = make_proof(self._identity_seed, self._challenge,

@@ -14,7 +14,9 @@ Every agent built with this helper accepts the same long options:
                            (the supervisor adds this for agents marked C)
     --identity NAME        prove this identity when attaching through an
                            authenticating link (umm_link --auth, port 5310)
-    --key-file FILE        its private key (default keys/NAME.key)
+    --key-file FILE        its private key (default keys/NAME.key); with no
+                           key file the identity is a password identity and
+                           the password is asked for (or read from stdin)
     --debug                verbose logging
     --version              print the UMM version and exit
 
@@ -124,8 +126,13 @@ def apply_permanent(agent, args: argparse.Namespace) -> None:
     """Honour ``--permanent``, ``--identity`` and ``--key-file`` on a (not yet
     connected) UMMAgent.  (Named for the first; every agent calls it.)"""
     if getattr(args, 'identity', None):
+        key_file = getattr(args, 'key_file', None)
         try:
-            agent.use_identity(args.identity, key_file=getattr(args, 'key_file', None))
+            if key_file is None and not os.path.exists(f'keys/{args.identity}.key'):
+                # no key file: a password identity — ask for the password
+                agent.use_identity(args.identity, password=read_password(args.identity))
+            else:
+                agent.use_identity(args.identity, key_file=key_file)
         except (OSError, ValueError) as exc:
             print(f"{parser_prog()}: --identity {args.identity}: cannot read its key: {exc}",
                   file=sys.stderr)
@@ -138,3 +145,18 @@ def apply_permanent(agent, args: argparse.Namespace) -> None:
 
 def parser_prog() -> str:
     return os.path.basename(sys.argv[0]) if sys.argv and sys.argv[0] else 'umm'
+
+
+def read_password(name: str, confirm: bool = False) -> str:
+    """Ask for a password on the terminal, or read one line from stdin when
+    it is not a terminal (``echo … | umm-send``).  ValueError if none."""
+    import getpass
+    if sys.stdin is not None and sys.stdin.isatty():
+        pw = getpass.getpass(f"Password for {name}: ")
+        if confirm and getpass.getpass("Again: ") != pw:
+            raise ValueError("the passwords do not match")
+    else:
+        pw = (sys.stdin.readline() if sys.stdin is not None else '').rstrip('\r\n')
+    if not pw:
+        raise ValueError(f"no password for {name}, and no key file keys/{name}.key")
+    return pw

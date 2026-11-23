@@ -324,7 +324,8 @@ class Connection:
                 # Facts (identity, tier) go to the router before the ATTACH,
                 # so the device is never attached without them.
                 challenge = os.urandom(CHALLENGE_LEN)
-                init = _with_challenge(first, challenge)
+                init = _with_challenge(first, challenge,
+                                       idmod.install_salt(self.relay.args.identities))
                 self.dev.sendall(init)
                 self.bytes_out += len(init)
                 self.dev.settimeout(15)
@@ -764,11 +765,14 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.agent.run()
 
 
-def _with_challenge(init: bytes, challenge: bytes) -> bytes:
-    """The router's INIT with a Challenge field added to its payload."""
+def _with_challenge(init: bytes, challenge: bytes, salt: Optional[bytes] = None) -> bytes:
+    """The router's INIT with a Challenge field (and, if this installation
+    has password identities, its Salt) added to its payload."""
     length = struct.unpack('!I', init[HEADER + 12:HEADER + 16])[0]
     inner = init[HEADER + TLV_HDR:HEADER + TLV_HDR + length]
     inner += TLV(type_id=1, value=challenge, meta=META_CHALLENGE).encode()
+    if salt:
+        inner += TLV(type_id=1, value=salt, meta=idmod.META_SALT).encode()
     return init[:HEADER] + TLV(type_id=TLV_MSG, value=inner).encode()
 
 

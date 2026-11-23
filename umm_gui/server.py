@@ -13,10 +13,12 @@ Run::
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, Optional, Set
@@ -242,6 +244,11 @@ class ClientSession:
         self._cap_pending: Dict[Any, tuple] = {}
         self._list_agents_pending: Optional[tuple] = None
         self._list_types_pending:  Optional[tuple] = None
+        # Security: where the browser is, and who it has logged in as
+        self.remote   = False                 # not on this machine
+        self.identity: Optional[str] = None   # logged in as (a password identity)
+        self._proof_wait: Optional[tuple] = None   # (Event, [proof]) during a login
+        self.login_error = ''
 
     @property
     def connected(self) -> bool:
@@ -317,12 +324,20 @@ class ClientSession:
         return _on_msg
 
     # ── agent lifecycle ───────────────────────────────────────────────────────
-    def connect_agent(self) -> bool:
-        """Connect this session's own UMMAgent to the router (synchronous)."""
+    def connect_agent(self, identity: Optional[str] = None, prover=None) -> bool:
+        """Connect this session's own UMMAgent to the router (synchronous).
+
+        With an identity (a console login), connect to the authenticated
+        port, with ``prover`` asking the browser to sign the challenge.  The
+        old agent is kept until the new one is attached, so a failed login
+        leaves the session as it was."""
         srv = self.server
-        if self.agent:
+        old = self.agent
+        if identity is None:
+            self.identity = None
+        if old and identity is None:
             try:
-                self.agent.disconnect()
+                old.disconnect()
             except Exception:
                 pass
 
@@ -341,14 +356,34 @@ class ClientSession:
                     }),
                     srv._loop)
 
-        self.agent = UMMAgent(
-            host=srv.umm_host, port=srv.umm_port,
-            process_name=self.name,
+        agent = UMMAgent(
+            host=srv.umm_host, port=srv.auth_port if identity else srv.umm_port,
+            process_name=self.name + (f"@{identity}" if identity else ''),
             agent_mtype=srv.mtype,
             flags=int(AttachFlag.PERM_KEEP_CONN) if srv.permanent else 0,
-            reconnect=True,
+            # a login is not repeated by itself: the browser would have to sign again
+            reconnect=identity is None,
             on_reconnect=_on_reconnect)
-        ok = self.agent.connect()
+        if identity:
+            agent.use_identity(identity, prover=prover)
+        agent.on_denied = self._on_denied
+        try:
+            ok = agent.connect()
+        except Exception as exc:
+            if identity is None:
+                raise
+            self.login_error = agent.denials[-1] if agent.denials else str(exc)
+            return False
+        if identity:
+            if not ok:
+                self.login_error = agent.denials[-1] if agent.denials else 'not accepted'
+                return False
+            if old:
+                try:
+                    old.disconnect()
+                except Exception:
+                    pass
+        self.agent = agent
         if ok:
             logger.info("Session %s attached as %d", self.name, self.agent.attach_id.id)
             self._register_capability()   # mixin handlers only — no deadlock risk
@@ -416,6 +451,50 @@ class ClientSession:
                       self._on_list_types_response),
         ))
 
+    def _on_denied(self, text: str) -> None:
+        """Show the person what the router refused (SysDenied)."""
+        srv = self.server
+        if srv._loop and srv._loop.is_running():
+            asyncio.run_coroutine_threadsafe(
+                srv._send_to(self.ws, {"type": "error", "msg": f"Refused: {text}"}), srv._loop)
+
+    def browser_prover(self, challenge, salt, router_id, attach_id, name) -> bytes:
+        """Ask the browser to sign the login challenge (runs off the event loop).
+        The password stays in the browser: it derives the key and signs."""
+        srv = self.server
+        if not salt:
+            raise ValueError("this UMM system has no password identities")
+        ev, box = threading.Event(), []
+        self._proof_wait = (ev, box)
+        asyncio.run_coroutine_threadsafe(srv._send_to(self.ws, {
+            "type": "login_challenge", "name": name,
+            "challenge": base64.b64encode(challenge).decode(),
+            "salt": base64.b64encode(salt).decode(),
+            "router_id": router_id, "attach_id": attach_id}), srv._loop)
+        ev.wait(timeout=12)               # umm_link waits 15 s for the ATTACH
+        self._proof_wait = None
+        if not box:
+            raise ValueError("the browser did not answer in time")
+        return box[0]
+
+    async def resubscribe(self, old_regs: Dict[int, Dict]) -> None:
+        """Make this session's subscriptions again on its (new) agent."""
+        self.regs = {}
+        loop = asyncio.get_event_loop()
+        for info in old_regs.values():
+            match_list = None
+            enc = build_tlvs(info.get("match_tlvs") or [])
+            if enc:
+                try:
+                    match_list = list(decode_all(enc))
+                except Exception:
+                    pass
+            reg_id = await loop.run_in_executor(None, lambda i=info, m=match_list:
+                self.agent.register(mtype=i["mtype"], subtype=i["subtype"],
+                                    callback=self.make_message_callback(),
+                                    match_tlvs=m, channel=i["channel"]))
+            self.regs[reg_id] = dict(info, reg_id=reg_id)
+
     def disconnect_agent(self) -> None:
         if self.agent:
             try:
@@ -428,11 +507,12 @@ class ClientSession:
 class GUIServer:
     def __init__(self, umm_host: str, umm_port: int, gui_port: int,
                  mtype: int = int(MType.GUI), permanent: bool = False,
-                 gui_host: str = 'localhost') -> None:
+                 gui_host: str = 'localhost', auth_port: int = 5310) -> None:
         self.umm_host  = umm_host
         self.umm_port  = umm_port
         self.gui_port  = gui_port
         self.gui_host  = gui_host     # interface the console listens on
+        self.auth_port = auth_port    # the authenticated link, for console logins
         self.mtype     = mtype        # each browser session's agent uses this
         self.permanent = permanent
         # One ClientSession per connected WebSocket.
@@ -453,6 +533,9 @@ class GUIServer:
         # handler works on both.
         self._session_counter += 1
         session = ClientSession(self, ws, name=f"UMMGui#{self._session_counter}")
+        peer = (getattr(ws, 'remote_address', None) or ('',))[0] or ''
+        session.remote = peer not in ('127.0.0.1', '::1', 'localhost') \
+            and not peer.startswith('::ffff:127.')
         self._clients[ws] = session
 
         # Each client connects its own agent to the router.
@@ -469,6 +552,7 @@ class GUIServer:
             "types":         registry.directory_entries(),
             "registrations": [],
             "msg_count":     0,
+            **self._who(session),
         }))
         try:
             async for raw in ws:
@@ -486,11 +570,52 @@ class GUIServer:
             logger.info("Session %s closed (%d subscription(s))",
                         session.name, len(session.regs))
 
+    # Commands that act on the bus.  From another machine they need a login;
+    # "connect" (which moves the whole console server to another router) is
+    # never taken from another machine.
+    ACTING = {"send", "timer", "system_shutdown", "set_debug", "set_log_level",
+              "connect", "disconnect"}
+
+    def _who(self, session: 'ClientSession') -> dict:
+        return {"identity": session.identity, "remote": session.remote,
+                "watch_only": session.remote and not session.identity}
+
     async def handle_cmd(self, cmd: dict, session: 'ClientSession') -> None:
         action = cmd.get("action")
         logger.info("handle_cmd[%s]: action=%s", session.name, action)
         ws    = session.ws
         agent = session.agent
+
+        if action == "login_proof":
+            wait = session._proof_wait
+            if wait:
+                try:
+                    wait[1].append(base64.b64decode(cmd.get("proof", "")))
+                except Exception:
+                    pass
+                wait[0].set()
+            return
+        if action == "login":
+            # run beside the command loop: it must go on reading, to receive
+            # the browser's login_proof while the login waits for it
+            asyncio.ensure_future(self._login(session, str(cmd.get("name", "")).strip()))
+            return
+        if action == "logout":
+            old = dict(session.regs)
+            session.identity = None
+            ok = await asyncio.get_event_loop().run_in_executor(None, session.connect_agent)
+            if ok:
+                await session.register_permanent_subs()
+                await session.resubscribe(old)
+            await self._send_status(session, ok)
+            return
+        if action in self.ACTING and session.remote and \
+                (action in ("connect", "disconnect") or not session.identity):
+            await self._send_to(ws, {"type": "error", "msg":
+                "This console is on another machine: log in to send messages"
+                if action not in ("connect", "disconnect") else
+                "The router can only be changed from the console's own machine"})
+            return
 
         if action == "connect":
             host = cmd.get("host", self.umm_host)
@@ -951,6 +1076,41 @@ class GUIServer:
             session.msg_count = 0
             await self._send_to(ws, {"type": "cleared"})
 
+    async def _send_status(self, session: 'ClientSession', ok: bool) -> None:
+        await self._send_to(session.ws, {
+            "type": "status", "connected": ok,
+            "router": f"{self.umm_host}:{self.auth_port if session.identity else self.umm_port}",
+            "attach_id": str(session.agent.attach_id.id) if ok and session.agent else "—",
+            "types": registry.directory_entries(),
+            "registrations": list(session.regs.values()), "msg_count": session.msg_count,
+            **self._who(session)})
+
+    async def _login(self, session: 'ClientSession', name: str) -> None:
+        """Log in as a password identity: a new connection on the authenticated
+        port, whose challenge the browser signs.  On success it replaces the
+        session's connection, keeping its subscriptions."""
+        from umm.core.identity import valid_name
+        if not valid_name(name):
+            await self._send_to(session.ws, {"type": "login_result", "ok": False,
+                                             "msg": "not a valid identity name"})
+            return
+        old = dict(session.regs)
+        session.login_error = ''
+        ok = await asyncio.get_event_loop().run_in_executor(
+            None, lambda: session.connect_agent(identity=name,
+                                                prover=session.browser_prover))
+        if not ok:
+            logger.warning("Console login as %s refused: %s", name, session.login_error)
+            await self._send_to(session.ws, {"type": "login_result", "ok": False,
+                                             "msg": session.login_error or 'not accepted'})
+            return
+        session.identity = name
+        logger.info("Session %s logged in as %s", session.name, name)
+        await session.register_permanent_subs()
+        await session.resubscribe(old)
+        await self._send_to(session.ws, {"type": "login_result", "ok": True, "identity": name})
+        await self._send_status(session, True)
+
     async def serve(self) -> None:
         self._loop = asyncio.get_event_loop()
 
@@ -1029,6 +1189,12 @@ class GUIServer:
                     return html_response(html_path.read_bytes())
                 return html_response(b'<h1>gui.html not found</h1>', 404)
 
+            elif path == '/umm_crypto.js':
+                js = Path(__file__).parent / 'umm_crypto.js'
+                if js.exists():
+                    return respond(js.read_bytes(), 200, 'application/javascript; charset=utf-8')
+                return html_response(b'<h1>umm_crypto.js not found</h1>', 404)
+
             elif path in ('/feed', '/feed_browser.html', '/feeds'):
                 if fb_path.exists():
                     return html_response(fb_path.read_bytes())
@@ -1084,7 +1250,8 @@ class GUIServer:
         print(f"\nUMM GUI ready  ->  http://localhost:{self.gui_port}"
               f"   (websockets {getattr(websockets, '__version__', '?')})")
         print("Listening on   ->  " + ('this machine only (gui_host = localhost)' if local
-              else f"{bind or 'every interface'} — open to the network; UMM has no login yet"))
+              else f"{bind or 'every interface'} — open to the network: other machines may watch, "
+                 f"and act only after logging in with a password identity"))
         print(f"UMM Router     ->  {self.umm_host}:{self.umm_port}")
         print("Each browser tab connects as its own UMM agent.\n")
 
@@ -1102,6 +1269,8 @@ def main() -> None:
     p = standard_parser('UMM GUI Server', default_type=int(MType.GUI),
                         default_name='UMMGui')
     p.add_argument('--gui-port', type=int, default=8765)
+    p.add_argument('--auth-port', type=int, default=5310, metavar='N',
+                   help='The authenticated link (umm_link --auth) used for console logins')
     p.add_argument('--gui-host', default='localhost', metavar='HOST',
                    help="Interface the console listens on (default: localhost, this "
                         "machine only; 'all' for every interface — UMM has no login yet)")
@@ -1128,7 +1297,7 @@ def main() -> None:
         logging.getLogger().setLevel(logging.DEBUG)
     server = GUIServer(args.host, args.port, args.gui_port,
                        mtype=args.type, permanent=args.permanent,
-                       gui_host=args.gui_host)
+                       gui_host=args.gui_host, auth_port=args.auth_port)
     try:
         asyncio.run(server.serve())
     except KeyboardInterrupt:
