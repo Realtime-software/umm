@@ -17,6 +17,8 @@
 # Works with Ruby 2.6 (the version macOS ships) and later.
 
 require 'socket'
+require 'digest'
+require 'base64'
 
 module UMM
   # ── TLV type ids (Volume 2, Table 3.1) ─────────────────────────────────────
@@ -55,6 +57,11 @@ module UMM
   ST_DETACH         = 3
   ST_REGISTER       = 4
   ST_SYS_ERROR      = 100
+  ST_SYS_DENIED     = 103
+
+  # Identities (security, Volume 2 §5.8): meta words on Raw fields
+  META_CHALLENGE = 0x55430001   # in INIT, from an authenticating link
+  META_PROOF     = 0x55430002   # in ATTACH: the signed proof
 
   HEADER_SIZE  = 56          # fixed message header
   TLV_HEADER   = 16          # type, match, meta, length
@@ -122,11 +129,104 @@ module UMM
 
   class Error < StandardError; end
 
+  # Ed25519 signatures (RFC 8032 §5.1) in plain Ruby, as umm/core/ed25519.py,
+  # for proving an identity when attaching through umm_link --auth.  One
+  # signature per attach; Ruby's Integers do the arithmetic.
+  module Ed25519
+    P = 2**255 - 19
+    Q = 2**252 + 27742317777372353535851937790883648493
+    def self.inv(x) x.pow(P - 2, P) end
+    D = (-121665 * inv(121666)) % P
+    SQRT_M1 = 2.pow((P - 1) / 4, P)
+
+    def self.add(a, b)
+      aa = (a[1] - a[0]) * (b[1] - b[0]) % P
+      bb = (a[1] + a[0]) * (b[1] + b[0]) % P
+      c = 2 * a[3] * b[3] * D % P
+      d = 2 * a[2] * b[2] % P
+      e, f, g, h = bb - aa, d - c, d + c, bb + aa
+      [e * f % P, g * h % P, f * g % P, e * h % P]
+    end
+
+    def self.mul(s, pt)
+      q = [0, 1, 1, 0]
+      while s > 0
+        q = add(q, pt) if s.odd?
+        pt = add(pt, pt)
+        s >>= 1
+      end
+      q
+    end
+
+    def self.recover_x(y, sign)
+      x2 = (y * y - 1) * inv(D * y * y + 1) % P
+      return 0 if x2.zero?
+      x = x2.pow((P + 3) / 8, P)
+      x = x * SQRT_M1 % P unless (x * x - x2) % P == 0
+      x = P - x if (x & 1) != sign
+      x
+    end
+
+    GY = 4 * inv(5) % P
+    GX = recover_x(GY, 0)
+    G = [GX, GY, 1, GX * GY % P]
+
+    def self.le(bytes) bytes.unpack('C*').reverse.inject(0) { |n, b| (n << 8) | b } end
+    def self.to_le(n, len) Array.new(len) { |i| (n >> (8 * i)) & 0xFF }.pack('C*') end
+    def self.sha512_int(b) le(Digest::SHA512.digest(b)) end
+
+    def self.compress(pt)
+      zi = inv(pt[2])
+      x, y = pt[0] * zi % P, pt[1] * zi % P
+      to_le(y | ((x & 1) << 255), 32)
+    end
+
+    def self.expand(seed)
+      raise ArgumentError, 'an Ed25519 key is 32 bytes' unless seed.bytesize == 32
+      h = Digest::SHA512.digest(seed)
+      a = le(h.byteslice(0, 32))
+      a &= (1 << 254) - 8
+      a |= (1 << 254)
+      [a, h.byteslice(32, 32)]
+    end
+
+    def self.public_key(seed) compress(mul(expand(seed)[0], G)) end
+
+    def self.sign(seed, msg)
+      a, prefix = expand(seed)
+      pub = compress(mul(a, G))
+      r = sha512_int(prefix + msg) % Q
+      rs = compress(mul(r, G))
+      h = sha512_int(rs + pub + msg) % Q
+      rs + to_le((r + h * a) % Q, 32)
+    end
+  end
+
+  # A private key file written by `runumm identity new NAME` (keys/NAME.key).
+  def self.read_key(path)
+    kind, b64 = File.read(path).strip.split(':', 2)
+    raise Error, "#{path}: not an ed25519 key" unless kind == 'ed25519' && b64
+    key = Base64.decode64(b64).b
+    raise Error, "#{path}: an ed25519 key is 32 bytes" unless key.bytesize == 32
+    key
+  end
+
+  # What an agent signs to prove its identity (umm.core.identity.proof_message)
+  def self.proof_message(challenge, router_id, attach_id, name)
+    "UMM-ATTACH\0".b + challenge.b + [router_id, attach_id].pack('N2') + name.b
+  end
+
   class Agent
     attr_reader :name, :attach_id
 
-    def initialize(host: 'localhost', port: 5300, name: 'RubyAgent', mtype: 0)
+    # identity: prove this identity when attaching through an authenticating
+    # link (umm_link --auth, port 5310), with key (32 bytes) or key_file
+    # (default keys/NAME.key).
+    def initialize(host: 'localhost', port: 5300, name: 'RubyAgent', mtype: 0,
+                   identity: nil, key: nil, key_file: nil)
       @host, @port, @name, @mtype = host, port, name, mtype
+      @identity = identity
+      @key = key || (identity && UMM.read_key(key_file || "keys/#{identity}.key"))
       @subs = {}         # reg_id => block
       @next_reg = 1
       @next_msg = 1
@@ -143,14 +243,26 @@ module UMM
       init = read_until(timeout) { |m| m.mtype == MT_UMM && m.subtype == ST_INIT }
       att = init.fields.find { |f| f.type == ATTID }
       @attach_id = att.value.unpack('N2') if att
+      challenge = init.fields.find { |f| f.type == RAW && f.meta == META_CHALLENGE }
 
-      send_msg(MT_UMM, ST_ATTACH, [
+      fields = [
         Field.new(ATTID, @attach_id.pack('N2'), 0, 0),
-        Field.new(LOGID, "#{@name}\0\0\0".b, 0, 0),      # process, login, password
-        (UMM.int(@mtype) if @mtype != 0),
-      ].compact)
+        Field.new(LOGID, "#{@name}\0#{@identity}\0\0".b, 0, 0),   # process, login (identity), password
+      ]
+      if challenge && @identity
+        proof = Ed25519.sign(@key, UMM.proof_message(challenge.value, @attach_id[0],
+                                                     @attach_id[1], @identity))
+        fields << Field.new(RAW, proof, META_PROOF, 0)
+      end
+      fields << UMM.int(@mtype) if @mtype != 0
+      send_msg(MT_UMM, ST_ATTACH, fields)
 
-      read_until(timeout) { |m| m.mtype == MT_UMM && m.subtype == ST_ATTACH_CONFIRM }
+      reply = read_until(timeout) do |m|
+        m.mtype == MT_UMM && [ST_ATTACH_CONFIRM, ST_SYS_DENIED].include?(m.subtype)
+      end
+      if reply.subtype == ST_SYS_DENIED     # an authenticating link says why
+        raise Error, "the attach was refused: #{reply.fields.first&.value.to_s.delete("\0")}"
+      end
       self
     end
 
@@ -286,13 +398,16 @@ module UMM
   #   --router HOST --port N --name NAME --type MTYPE [--debug]
   def self.options(default_name, default_type = 0)
     require 'optparse'
-    opts = { host: 'localhost', port: 5300, name: default_name, mtype: default_type, debug: false }
+    opts = { host: 'localhost', port: 5300, name: default_name, mtype: default_type, debug: false,
+             identity: nil, key_file: nil }
     OptionParser.new do |o|
       o.on('--router HOST')       { |v| opts[:host] = v }
       o.on('--port N', Integer)   { |v| opts[:port] = v }
       o.on('--name NAME')         { |v| opts[:name] = v }
       o.on('--type N', Integer)   { |v| opts[:mtype] = v }
       o.on('--debug')             { opts[:debug] = true }
+      o.on('--identity NAME')     { |v| opts[:identity] = v }   # prove it (port 5310)
+      o.on('--key-file FILE')     { |v| opts[:key_file] = v }
     end.parse!(ARGV)
     opts
   end

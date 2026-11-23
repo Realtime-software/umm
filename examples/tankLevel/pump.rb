@@ -25,7 +25,8 @@ BOOL_META_RUNNING = 4
 
 opts  = UMM.options('PumpAgent', MT_PUMP)
 agent = UMM::Agent.new(host: opts[:host], port: opts[:port],
-                       name: opts[:name], mtype: opts[:mtype])
+                       name: opts[:name], mtype: opts[:mtype],
+                       identity: opts[:identity], key_file: opts[:key_file])
 pumps = {}   # tank number => running?
 
 agent.connect

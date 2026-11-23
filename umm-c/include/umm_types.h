@@ -282,6 +282,10 @@ typedef enum {
 } UMMMsgFlag;
 #define MSG_RELAY_SHIFT 20
 
+/* Identities (security): meta words on Raw TLVs at attach */
+#define META_CHALLENGE 0x55430001u   /* in INIT, from an authenticating link */
+#define META_PROOF     0x55430002u   /* in ATTACH: the signed proof */
+
 /* ── attach status (internal router use) ──────────────────────────────────── */
 
 #define EAS_UNUSED          0x00

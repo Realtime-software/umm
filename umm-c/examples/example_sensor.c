@@ -50,12 +50,28 @@ static void on_high_temp(UMMAgent *ag, const UMMMsg *msg, void *userdata) {
 
 /* ── publisher mode ───────────────────────────────────────────────────────── */
 
+/* --identity NAME [--key-file FILE]: prove it when attaching through an
+ * authenticating link (umm_link --auth, port 5310) */
+static const char *g_identity = NULL, *g_key_file = NULL;
+
+static bool attach(UMMAgent *ag, const char *host, uint16_t port) {
+    if (g_identity && !umm_agent_use_identity(ag, g_identity, g_key_file)) {
+        fprintf(stderr, "%s\n", umm_agent_last_error(ag));
+        return false;
+    }
+    if (!umm_agent_connect_tcp(ag, host, port)) {
+        const char *why = umm_agent_last_error(ag);
+        fprintf(stderr, "Failed to connect to %s:%u%s%s\n", host, port, *why ? ": " : "", why);
+        return false;
+    }
+    return true;
+}
+
 static void run_publisher(const char *host, uint16_t port) {
     UMMAgent *ag = umm_agent_create("TempSensor", MT_SENSOR);
     if (!ag) { fprintf(stderr, "Failed to create agent\n"); return; }
 
-    if (!umm_agent_connect_tcp(ag, host, port)) {
-        fprintf(stderr, "Failed to connect to %s:%u\n", host, port);
+    if (!attach(ag, host, port)) {
         umm_agent_destroy(ag);
         return;
     }
@@ -89,8 +105,7 @@ static void run_subscriber(const char *host, uint16_t port, double threshold) {
     UMMAgent *ag = umm_agent_create("AlarmConsole", 0);
     if (!ag) { fprintf(stderr, "Failed to create agent\n"); return; }
 
-    if (!umm_agent_connect_tcp(ag, host, port)) {
-        fprintf(stderr, "Failed to connect to %s:%u\n", host, port);
+    if (!attach(ag, host, port)) {
         umm_agent_destroy(ag);
         return;
     }
@@ -129,6 +144,8 @@ int main(int argc, char *argv[]) {
         else if (!strcmp(argv[i], "--port")      && i+1<argc) port      = (uint16_t)atoi(argv[++i]);
         else if (!strcmp(argv[i], "--mode")      && i+1<argc) mode      = argv[++i];
         else if (!strcmp(argv[i], "--threshold") && i+1<argc) threshold = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--identity")  && i+1<argc) g_identity = argv[++i];
+        else if (!strcmp(argv[i], "--key-file")  && i+1<argc) g_key_file = argv[++i];
     }
 
     if (!strcmp(mode, "publish"))

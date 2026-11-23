@@ -176,6 +176,19 @@ bool umm_agent_connect_tcp(UMMAgent *ag, const char *host, uint16_t port);
 bool umm_agent_connect(UMMAgent *ag, uint32_t flags);
 
 /**
+ * Prove an identity when attaching through an authenticating link
+ * (umm_link --auth, port 5310; Volume 2 §5.8): the challenge in INIT is
+ * signed with the identity's Ed25519 key and the proof sent in ATTACH.
+ * use_identity reads the key file `runumm identity new NAME` wrote
+ * (key_file NULL = keys/NAME.key).  Call before connecting.
+ */
+bool umm_agent_set_identity(UMMAgent *ag, const char *name, const uint8_t key[32]);
+bool umm_agent_use_identity(UMMAgent *ag, const char *name, const char *key_file);
+
+/** Why the last connect failed, when known (e.g. the link refused the identity). */
+const char *umm_agent_last_error(const UMMAgent *ag);
+
+/**
  * Gracefully detach from the router and close the transport.
  */
 void umm_agent_disconnect(UMMAgent *ag);

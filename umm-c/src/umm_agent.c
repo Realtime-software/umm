@@ -7,6 +7,7 @@
 #include "umm_agent.h"
 #include "umm_types.h"
 #include "umm_tlv.h"
+#include "umm_ed25519.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -57,6 +58,12 @@ struct UMMAgent {
     UMMStateCallback state_cb;
     void            *state_userdata;
 
+    /* Identity (security): proven when the link sends a challenge */
+    char             identity[65];
+    uint8_t          identity_key[32];
+    bool             has_identity;
+    char             last_error[200];
+
     /* scratch buffer for encoding outgoing messages */
     uint8_t          send_buf[UMM_MAX_BUFF_SIZE];
     /* scratch buffer for reading incoming messages */
@@ -103,8 +110,33 @@ bool umm_agent_connect_tcp(UMMAgent *ag, const char *host, uint16_t port) {
     return umm_agent_connect(ag, ATTACH_NORMAL);
 }
 
+bool umm_agent_set_identity(UMMAgent *ag, const char *name, const uint8_t key[32]) {
+    if (!name || !*name || strlen(name) >= sizeof ag->identity) return false;
+    snprintf(ag->identity, sizeof ag->identity, "%s", name);
+    memcpy(ag->identity_key, key, 32);
+    ag->has_identity = true;
+    return true;
+}
+
+bool umm_agent_use_identity(UMMAgent *ag, const char *name, const char *key_file) {
+    char path[512];
+    uint8_t key[32];
+    if (!key_file) {
+        snprintf(path, sizeof path, "keys/%s.key", name ? name : "");
+        key_file = path;
+    }
+    if (!umm_read_key(key_file, key)) {
+        snprintf(ag->last_error, sizeof ag->last_error, "cannot read key file %s", key_file);
+        return false;
+    }
+    return umm_agent_set_identity(ag, name, key);
+}
+
+const char *umm_agent_last_error(const UMMAgent *ag) { return ag->last_error; }
+
 bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
     if (!ag->transport) return false;
+    ag->last_error[0] = '\0';
 
     /* open the transport connection */
     if (!ag->transport->connect(ag->transport, NULL))
@@ -143,6 +175,22 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
             goto fail;
     }
 
+    /* an authenticating link (umm_link --auth) adds a Challenge to INIT */
+    const uint8_t *challenge = NULL;
+    uint8_t challenge_buf[64];
+    size_t challenge_len = 0;
+    if (hdr.mtype == MTYPE_UMM && hdr.subtype == ST_INIT) {
+        size_t off = 0; UMMTLV t;
+        while (off < tlv_len && tlv_decode_one(ag->recv_buf, tlv_len, &off, &t)) {
+            if (t.type_id == TLV_TERM) break;
+            if (t.type_id == TLV_RAW && t.meta == META_CHALLENGE &&
+                t.length <= sizeof challenge_buf) {
+                memcpy(challenge_buf, t.value, t.length);
+                challenge = challenge_buf; challenge_len = t.length;
+            }
+        }
+    }
+
     /* extract attach_id from the ATTID TLV in the INIT payload */
     if (hdr.mtype == MTYPE_UMM && hdr.subtype == ST_INIT && tlv_len >= 8) {
         UMMTLV attid;
@@ -157,9 +205,23 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
     {
         uint8_t  pay[256]; size_t plen = 0;
 
-        /* LogId TLV: process_name + "" + "" */
-        tlv_encode_logid(pay, sizeof pay, &plen,
-                         ag->process_name, "", "");
+        /* LogId TLV: process_name + login (the identity, if any) + "" */
+        tlv_encode_logid(pay, sizeof pay, &plen, ag->process_name,
+                         ag->has_identity ? ag->identity : "", "");
+
+        /* Proof of identity: sign the challenge, our attach id and name */
+        if (challenge && ag->has_identity) {
+            uint8_t m[11 + 64 + 8 + 65], sig[64];
+            size_t ml = 0, nl = strlen(ag->identity);
+            uint32_t r = htonl(ag->router_id), a = htonl(ag->attach_id);
+            memcpy(m, "UMM-ATTACH\0", 11); ml = 11;
+            memcpy(m + ml, challenge, challenge_len); ml += challenge_len;
+            memcpy(m + ml, &r, 4); ml += 4;
+            memcpy(m + ml, &a, 4); ml += 4;
+            memcpy(m + ml, ag->identity, nl); ml += nl;
+            umm_ed25519_sign(ag->identity_key, m, ml, sig);
+            tlv_encode(pay, sizeof pay, &plen, TLV_RAW, MWORD_NONE, META_PROOF, sig, 64);
+        }
 
         /* Int(agent_mtype) if set */
         if (ag->agent_mtype != 0)
@@ -197,6 +259,17 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
                 goto fail;
         }
 
+        if (hdr.mtype == MTYPE_UMM && hdr.subtype == ST_SYS_DENIED) {
+            /* an authenticating link says why */
+            UMMTLV t; size_t off = 0;
+            if (tlv_decode_one(ag->recv_buf, cl, &off, &t) && t.type_id == TLV_STRING) {
+                int n = 0;
+                while ((uint32_t)n < t.length && t.value[n]) n++;
+                snprintf(ag->last_error, sizeof ag->last_error, "the attach was refused: %.*s",
+                         n, (const char *)t.value);
+            }
+            goto fail;
+        }
         if (hdr.mtype != MTYPE_UMM || hdr.subtype != ST_ATTACH_CONFIRM)
             goto fail;
     }

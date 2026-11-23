@@ -23,6 +23,8 @@
 //! sending side. A `Bus` is cheap to clone and can be used from other threads,
 //! so a gateway can publish from a device thread while `run()` dispatches.
 
+pub mod ed25519;
+
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
@@ -66,6 +68,11 @@ pub const ST_ATTACH_CONFIRM: i32 = 2;
 pub const ST_DETACH: i32 = 3;
 pub const ST_REGISTER: i32 = 4;
 pub const ST_SYS_ERROR: i32 = 100;
+pub const ST_SYS_DENIED: i32 = 103;
+
+// Identities (security, Volume 2 §5.8): meta words on Raw fields
+pub const META_CHALLENGE: u32 = 0x5543_0001; // in INIT, from an authenticating link
+pub const META_PROOF: u32 = 0x5543_0002;     // in ATTACH: the signed proof
 
 pub const HEADER_SIZE: usize = 56;
 pub const TLV_HEADER: usize = 16;
@@ -343,13 +350,28 @@ pub struct Agent {
 impl Agent {
     /// Connect with the standard options (see [`Options`]).
     pub fn connect(opts: &Options) -> io::Result<Agent> {
-        Agent::connect_to(&opts.host, opts.port, &opts.name, opts.mtype)
+        match &opts.identity {
+            Some(id) => {
+                let file = opts.key_file.clone().unwrap_or_else(|| format!("keys/{id}.key"));
+                let key = read_key(&file)?;
+                Agent::connect_as(&opts.host, opts.port, &opts.name, opts.mtype, Some((id, key)))
+            }
+            None => Agent::connect_to(&opts.host, opts.port, &opts.name, opts.mtype),
+        }
     }
 
     /// Open the connection and attach (Volume 2, §1.1): the router sends INIT
     /// with our attach id, we send ATTACH, the router confirms.
     /// `mtype` is this agent's primary mtype (0 = none).
     pub fn connect_to(host: &str, port: u16, name: &str, mtype: i32) -> io::Result<Agent> {
+        Agent::connect_as(host, port, name, mtype, None)
+    }
+
+    /// As [`Agent::connect_to`], proving an identity — `(name, private key)`
+    /// — when the link asks for one (`umm_link --auth`, port 5310): the
+    /// challenge in INIT is signed and the proof sent in ATTACH.
+    pub fn connect_as(host: &str, port: u16, name: &str, mtype: i32,
+                      identity: Option<(&str, [u8; 32])>) -> io::Result<Agent> {
         let timeout = Duration::from_secs(10);
         let addr = (host, port).to_socket_addrs()?.next()
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("cannot resolve {host}")))?;
@@ -375,13 +397,29 @@ impl Agent {
         let mut att = agent.bus.attach_id.0.to_be_bytes().to_vec();
         att.extend_from_slice(&agent.bus.attach_id.1.to_be_bytes());
         let mut logid = name.as_bytes().to_vec();
-        logid.extend_from_slice(&[0, 0, 0]); // process, login, password
+        logid.push(0); // process, login (the identity), password
+        if let Some((id, _)) = identity {
+            logid.extend_from_slice(id.as_bytes());
+        }
+        logid.extend_from_slice(&[0, 0]);
         let mut fields = vec![Field::new(ATTID, att), Field::new(LOGID, logid)];
+        let challenge = init.fields.iter().find(|f| f.type_id == RAW && f.meta == META_CHALLENGE);
+        if let (Some(ch), Some((id, key))) = (challenge, identity) {
+            let (r, a) = agent.bus.attach_id;
+            let proof = ed25519::sign(&key, &proof_message(&ch.value, r, a, id));
+            fields.push(Field::raw(&proof).meta(META_PROOF));
+        }
         if mtype != 0 {
             fields.push(Field::int(mtype));
         }
         agent.bus.send(MT_UMM, ST_ATTACH, &fields, CH_APP, 0)?;
-        agent.read_until(timeout, |m| m.mtype == MT_UMM && m.subtype == ST_ATTACH_CONFIRM)?;
+        let reply = agent.read_until(timeout, |m| {
+            m.mtype == MT_UMM && (m.subtype == ST_ATTACH_CONFIRM || m.subtype == ST_SYS_DENIED)
+        })?;
+        if reply.subtype == ST_SYS_DENIED {
+            // an authenticating link says why
+            return err(format!("the attach was refused: {}", reply.string(0).unwrap_or("")));
+        }
         Ok(agent)
     }
 
@@ -536,6 +574,10 @@ pub struct Options {
     pub name: String,
     pub mtype: i32,
     pub debug: bool,
+    /// `--identity NAME`: prove it when attaching (umm_link --auth, port 5310)
+    pub identity: Option<String>,
+    /// `--key-file FILE`: its private key (default keys/NAME.key)
+    pub key_file: Option<String>,
     /// Arguments this parser did not recognise, for the agent's own use.
     pub rest: Vec<String>,
 }
@@ -548,7 +590,8 @@ impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>, default_name: &str, default_type: i32) -> Options {
         let mut o = Options {
             host: "localhost".into(), port: 5300, name: default_name.into(),
-            mtype: default_type, debug: false, rest: Vec::new(),
+            mtype: default_type, debug: false, identity: None, key_file: None,
+            rest: Vec::new(),
         };
         if let Ok(r) = std::env::var("UMM_ROUTER") {
             o.set_router(&r);
@@ -566,6 +609,8 @@ impl Options {
                 "--name" => o.name = val(&mut it),
                 "--type" => o.mtype = val(&mut it).parse().unwrap_or(o.mtype),
                 "--debug" => o.debug = true,
+                "--identity" => o.identity = Some(val(&mut it)),
+                "--key-file" => o.key_file = Some(val(&mut it)),
                 _ => o.rest.push(a),
             }
         }
@@ -643,4 +688,44 @@ mod tests {
         let o = Options::parse(a(&["--router", "10.0.0.2", "--port", "6000"]), "D", 1);
         assert_eq!((o.host.as_str(), o.port), ("10.0.0.2", 6000));
     }
+}
+
+
+// ── identities (security, Volume 2 §5.8) ──────────────────────────────────────
+
+/// What an agent signs to prove its identity (as umm.core.identity.proof_message).
+pub fn proof_message(challenge: &[u8], router_id: u32, attach_id: u32, name: &str) -> Vec<u8> {
+    let mut m = b"UMM-ATTACH\0".to_vec();
+    m.extend_from_slice(challenge);
+    m.extend_from_slice(&router_id.to_be_bytes());
+    m.extend_from_slice(&attach_id.to_be_bytes());
+    m.extend_from_slice(name.as_bytes());
+    m
+}
+
+/// A private key file written by `runumm identity new NAME` (keys/NAME.key):
+/// `ed25519:` and the 32-byte key in base64.
+pub fn read_key(path: &str) -> io::Result<[u8; 32]> {
+    let text = std::fs::read_to_string(path)?;
+    let b64 = text.trim().strip_prefix("ed25519:")
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, format!("{path}: not an ed25519 key")))?;
+    let raw = base64_decode(b64);
+    raw.try_into().map_err(|_| io::Error::new(io::ErrorKind::InvalidData,
+                                              format!("{path}: an ed25519 key is 32 bytes")))
+}
+
+fn base64_decode(s: &str) -> Vec<u8> {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let (mut out, mut acc, mut n) = (Vec::new(), 0u32, 0);
+    for c in s.bytes() {
+        let Some(v) = A.iter().position(|&x| x == c) else { continue };
+        acc = (acc << 6) | v as u32;
+        n += 6;
+        if n >= 8 {
+            n -= 8;
+            out.push((acc >> n) as u8);
+            acc &= (1 << n) - 1;
+        }
+    }
+    out
 }
