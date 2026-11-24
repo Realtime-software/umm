@@ -194,6 +194,9 @@ class UMMAgent:
         from .core.seal import Keyring, ReplayGuard
         self.keyring = Keyring()
         self.replay_guard = ReplayGuard()
+        # --fetch-keys: ask the key service for this identity's keys on connect
+        self.fetch_keys_on_connect = False
+        self._password_seed: Optional[bytes] = None
         self.attach_flags    = flags
         self.reconnect       = reconnect
         self.reconnect_delay = reconnect_delay
@@ -312,6 +315,13 @@ class UMMAgent:
         # Give the loop a moment to finish its current cycle
         # before run_coroutine_threadsafe calls begin
         time.sleep(0.05)
+        if self._attached and self.fetch_keys_on_connect:
+            try:
+                got = self.fetch_keys()
+                logger.info("Keys from the key service: %s%s", ', '.join(got['granted']) or 'none',
+                            ''.join(f"; {n} refused: {why}" for n, why in got['denied'].items()))
+            except Exception as exc:
+                logger.warning("No keys from the key service: %s", exc)
         return self._attached
 
     def disconnect(self) -> None:
@@ -414,6 +424,70 @@ class UMMAgent:
         fields = decode_all(msg.tdata.value) if msg.tdata.value else []
         return self.keyring.open_all(fields, msg.mtype, msg.subtype,
                                      self.replay_guard if check_replay else None)
+
+    def fetch_keys(self, names: Optional[List[str]] = None, timeout: float = 8.0,
+                   mtype: int = 19) -> Dict[str, Any]:
+        """Ask the key service (umm_keys, mtype 19) for the sealing keys this
+        agent's identity is entitled to — the ones named, or all.  Needs a
+        proven identity (attach through the authenticated port).  The keys
+        arrive boxed to this identity, are opened, and join the keyring.
+        Returns {'granted': [...], 'denied': {name: reason}}.  Call from your
+        own thread, not from a message callback."""
+        import threading as _th
+        from .core import keybox
+        from .core.tlv import TLV_ATTID, TLV_RAW
+        seed = self._identity_seed or self._password_seed
+        if not self.identity or seed is None:
+            raise RuntimeError("fetching keys needs a proven identity with its key or password")
+        me = self.attach_id.id
+        grants, denied, done = [], {}, _th.Event()
+
+        def mine(msg):
+            for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+                if t.type_id == TLV_ATTID:
+                    return struct.unpack('!II', t.value[:8])[1] == me
+            return False
+
+        def texts(msg):
+            return [t.value.rstrip(b'\x00').decode('utf-8', 'replace')
+                    for t in decode_all(msg.tdata.value) if t.type_id == TLV_STRING]
+
+        def on_grant(msg):
+            if mine(msg):
+                tl = decode_all(msg.tdata.value)
+                grants.append((texts(msg)[0], next(bytes(t.value) for t in tl if t.type_id == TLV_RAW)))
+
+        def on_denied(msg):
+            if mine(msg):
+                t = texts(msg) + ['', '']
+                denied[t[0]] = t[1]
+
+        def on_done(msg):
+            if mine(msg):
+                done.set()
+
+        svc = int(Channel.SERVICE)
+        regs = [self.register(mtype, 102, on_grant, channel=svc),
+                self.register(mtype, 103, on_denied, channel=svc),
+                self.register(mtype, 104, on_done, channel=svc)]
+        try:
+            time.sleep(0.2)
+            self.send(mtype, 101, [TLV(type_id=TLV_STRING, value=n.encode('utf-8') + b'\x00')
+                                   for n in (names or [])], channel=svc)
+            if not done.wait(timeout):
+                raise TimeoutError("the key service did not answer — is umm_keys running?")
+        finally:
+            for r in regs:
+                self.unregister(r)
+        from .modules.keyservice import box_aad
+        got = []
+        for name, box in grants:
+            try:
+                self.keyring.add(name, keybox.open_box(seed, box, box_aad(name, self.identity, me)))
+                got.append(name)
+            except Exception as exc:
+                denied[name] = f"could not open the key box: {exc}"
+        return {'granted': got, 'denied': denied}
 
     def token(self, key_name: str, field: TLV, slot: int = 0) -> TLV:
         """A match token for a field's value (see umm.core.seal): send it beside
@@ -1215,7 +1289,10 @@ class UMMAgent:
                                "identities; attaching will be refused")
                 salt = b''
             pw = self._identity_password
-            fn = lambda: make_proof(password_seed(pw, salt, name), ch, rid, aid, name)  # noqa: E731
+            def fn():
+                seed = password_seed(pw, salt, name)
+                self._password_seed = seed       # kept for opening key boxes
+                return make_proof(seed, ch, rid, aid, name)
         try:
             proof = await asyncio.get_event_loop().run_in_executor(None, fn)
         except Exception as exc:

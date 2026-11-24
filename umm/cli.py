@@ -87,6 +87,9 @@ def standard_parser(description: str, default_type: Optional[int],
     g.add_argument('--key', metavar='NAME', action='append', default=[], dest='keys',
                    help='Hold this sealing key (keys/seal/NAME.key) to seal and open '
                         'sealed fields; repeat for several')
+    g.add_argument('--fetch-keys', action='store_true',
+                   help='With --identity: on connecting, ask the key service (umm_keys) for '
+                        'the sealing keys this identity is granted')
     g.add_argument('--identity', metavar='NAME', default=None,
                    help='Prove this identity when attaching through an authenticating '
                         'link (umm_link --auth, normally port 5310)')
@@ -136,6 +139,12 @@ def apply_permanent(agent, args: argparse.Namespace) -> None:
         except (OSError, ValueError) as exc:
             print(f"{parser_prog()}: --key: {exc}", file=sys.stderr)
             sys.exit(2)
+    if getattr(args, 'fetch_keys', False):
+        if not getattr(args, 'identity', None):
+            print(f"{parser_prog()}: --fetch-keys needs --identity NAME (and the authenticated "
+                  f"port)", file=sys.stderr)
+            sys.exit(2)
+        agent.fetch_keys_on_connect = True
     if getattr(args, 'identity', None):
         key_file = getattr(args, 'key_file', None)
         try:

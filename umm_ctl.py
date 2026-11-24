@@ -548,6 +548,8 @@ class Config:
     config_files:  List[Path]    = field(default_factory=list)  # umm.conf, then any local overlay
     permissions:   Optional[object] = None   # umm.core.permissions.Permissions, from [permissions]
     permissions_error: str        = ''       # why [permissions] could not be read
+    key_grants:    Optional[dict] = None     # [keys]: key name → identities / @tiers
+    key_grants_error: str         = ''
 
     @property
     def link_dir(self) -> Optional[str]:
@@ -595,6 +597,30 @@ class Config:
         # Append any with unresolved deps at the end
         result.extend(remaining)
         return result
+
+    def _key_grant_issues(self) -> List[str]:
+        """[keys]: a malformed section, a key not here, an identity not known."""
+        if self.key_grants_error:
+            return [f"ERROR  {self.key_grants_error}"]
+        if not self.key_grants:
+            return []
+        from umm.core import identity as _id
+        root = self.config_files[0].parent if self.config_files else Path(__file__).parent
+        try:
+            known = _id.load_identities(root / 'identities.conf')
+        except (OSError, ValueError):
+            known = {}
+        out = []
+        for name, who in sorted(self.key_grants.items()):
+            if not (root / 'keys' / 'seal' / f'{name}.key').exists():
+                out.append(f"WARN   [keys] {name}: no key keys/seal/{name}.key "
+                           f"(runumm key new {name})")
+            for w in who:
+                if not w.startswith('@') and w not in known:
+                    out.append(f"WARN   [keys] {name}: '{w}' is not in identities.conf")
+        if not any(a.module == 'umm.modules.keyservice' for a in self.agents.values()):
+            out.append("WARN   [keys] is set but no agent runs umm.modules.keyservice")
+        return out
 
     def _file_issues(self) -> List[str]:
         """Security files anyone but this user could change (or read, for keys).
@@ -685,6 +711,7 @@ class Config:
             issues.append(f"ERROR  {self.permissions_error}")
         issues += self._identity_issues()
         issues += self._file_issues()
+        issues += self._key_grant_issues()
 
         # Check dependencies exist
         for agent in self.agents.values():
@@ -904,6 +931,14 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             cfg.permissions = parse_section(cfg_parser.items('permissions'))
         except ValueError as exc:
             cfg.permissions_error = str(exc)
+
+    # [keys] — which identities the key service gives each sealing key to
+    if cfg_parser.has_section('keys'):
+        from umm.modules.keyservice import parse_grants
+        try:
+            cfg.key_grants = parse_grants(cfg_parser.items('keys'))
+        except ValueError as exc:
+            cfg.key_grants_error = str(exc)
 
     # Parse [group.<name>] sections — per-group config (startup messages etc.)
     for section in cfg_parser.sections():
@@ -1301,6 +1336,13 @@ class ProcessManager:
             if mod == 'umm.modules.link' and cfg.link_dir \
                     and '--link-dir' not in agent.options:
                 cmd += ['--link-dir', cfg.link_dir]
+            # The key service gets [keys], compiled into the pid directory
+            if mod == 'umm.modules.keyservice' and '--grants' not in agent.options:
+                from umm.modules.keyservice import compiled
+                cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+                path = cfg.pid_dir / 'key-grants'
+                path.write_text(compiled(cfg.key_grants or {}), encoding='utf-8')
+                cmd += ['--grants', str(path)]
 
         # --name (most modules accept this)
         if mod not in self.NO_NAME_ARG:

@@ -66,6 +66,8 @@ BUILTIN_MTYPE_NAMES: Dict[int, str] = {
     9:   'MicroBill',
     10:  'TypeDir',
     11:  'Bridge',
+    18:  'Link',
+    19:  'Keys',
     100: 'Sensor',
     101: 'Actuator',
     102: 'Alarm',

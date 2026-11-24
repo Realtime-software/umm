@@ -216,7 +216,7 @@ class MType(IntEnum):
     MS          = 16   # umm_ms  — standard input (or a pipe) as messages
     CMD         = 17   # umm_cmd — runs command lines, reports start/exit/errors
     LINK        = 18   # umm_link — agents over Bluetooth and other links
-    # 19 reserved for future system use
+    KEYS        = 19   # umm_keys — hands proven identities their sealing keys
     UTILITY     = 20   # Miscellaneous utility / information messages
 
     # Manufacturing block
