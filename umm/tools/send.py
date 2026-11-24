@@ -848,9 +848,36 @@ def _handle_line(agent: UMMAgent, line: str) -> bool:
     return True
 
 
+HISTORY_FILE = Path.home() / '.umm_send_history'
+
+
+def _line_editing() -> None:
+    """Arrow keys, Ctrl-A/E and the like while typing, and the up arrow for
+    earlier messages — kept in ~/.umm_send_history between runs.  Where
+    readline is missing (Windows without pyreadline3) input is plain."""
+    try:
+        import readline
+    except ImportError:
+        return
+    import atexit
+    try:
+        readline.read_history_file(str(HISTORY_FILE))
+    except OSError:
+        pass
+    readline.set_history_length(1000)
+
+    def save():
+        try:
+            readline.write_history_file(str(HISTORY_FILE))
+        except OSError:
+            pass
+    atexit.register(save)
+
+
 def run_interactive(agent: UMMAgent) -> None:
     """Interactive REPL for sending messages."""
     print(REPL_HELP)
+    _line_editing()
     while True:
         try:
             line = input('umm> ').strip()
