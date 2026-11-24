@@ -360,7 +360,10 @@ class ClientSession:
             host=srv.umm_host, port=srv.auth_port if identity else srv.umm_port,
             process_name=self.name + (f"@{identity}" if identity else ''),
             agent_mtype=srv.mtype,
-            flags=int(AttachFlag.PERM_KEEP_CONN) if srv.permanent else 0,
+            # an observer: counted apart from real receivers (receiver counts),
+            # and a slow tab loses old messages rather than its connection
+            flags=int(AttachFlag.MONITOR) |
+                  (int(AttachFlag.PERM_KEEP_CONN) if srv.permanent else 0),
             # a login is not repeated by itself: the browser would have to sign again
             reconnect=identity is None,
             on_reconnect=_on_reconnect)

@@ -36,6 +36,8 @@ def free_port() -> int:
         with socket.socket() as s:
             s.bind(('127.0.0.1', 0))
             p = s.getsockname()[1]
+        if p >= 65535:
+            continue
         with socket.socket() as s:          # the Python router also takes port + 1
             try:
                 s.bind(('127.0.0.1', p + 1))

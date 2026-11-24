@@ -90,7 +90,7 @@ ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.SYS_DENIED,
     UMMSubType.LIST_AGENTS_RESPONSE, UMMSubType.LIST_TYPES_RESPONSE,
     UMMSubType.LIST_SUBS_RESPONSE, UMMSubType.AGENT_FACTS,
-    UMMSubType.MESSAGE_DENIED,
+    UMMSubType.MESSAGE_DENIED, UMMSubType.RECEIVER_COUNT, UMMSubType.RECEIVER_COUNTS,
 ))
 
 # Read-only questions the router also answers on the SERVICE channel (8),
@@ -102,7 +102,14 @@ QUERY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.CAPABILITY_QUERY, UMMSubType.VERSION_REQUEST,
     UMMSubType.STATUS_REQUEST, UMMSubType.MATCH_QUERY,
     UMMSubType.LIST_AGENTS, UMMSubType.LIST_TYPES, UMMSubType.LIST_SUBS,
+    UMMSubType.RECEIVER_QUERY,
 ))
+
+def _counted(msg) -> bool:
+    """SEND_RCVS asked for — not on the router's own mtype, whose flags
+    field means other things there (ATTACH: the attach flags)."""
+    return bool(msg.flags & MsgFlag.SEND_RCVS) and msg.mtype != MType.UMM
+
 
 # Link sockets (see umm_link): local Unix sockets in the router's link
 # directory.  Devices a link plug-in relays connect on LINK_SOCKET; the
@@ -448,6 +455,7 @@ class _PendingPluginReq:
     entries:        List['RegEntry']
     sync_delivered: int
     needs_confirm:  bool
+    delivered_to:   List[int] = field(default_factory=list)   # attach ids (SEND_RCVS)
     # Set for MATCH_QUERY dry-runs — deliver a second MATCH_RESULT instead
     dry_run:               bool = False
     dry_run_req_msg_id:    int  = 0
@@ -546,6 +554,26 @@ def router_subtypes() -> List[dict]:
         S(115, 'ListSubsResponse', 'Subscriptions: reg_id, attach_id, agent_name, agent_mtype, '
                                    'channel, mtype, subtype, match_hex.', 'out',
           output_tlvs=[T(JSON, 'subscriptions', 'JSON subscription table.')], responds_to=114),
+        S(119, 'ReceiverCount', 'Sent to the sender of a message sent with SEND_RCVS: its '
+                                'receivers by kind (MONITOR = observer, PERM_KEEP_CONN = critical).',
+          'out',
+          output_tlvs=[T(MSGREF, 'message', 'The message counted.'),
+                       T(INT, 'critical', 'Receivers attached with PERM_KEEP_CONN.'),
+                       T(INT, 'non_critical', 'Other receivers.'),
+                       T(INT, 'observers', 'Receivers attached with MONITOR.')]),
+        S(120, 'ReceiverQuery', 'Ask who would receive a message, by kind; nothing is '
+                                'delivered. Any further TLVs are the message fields.', 'in',
+          input_tlvs=[T(INT, 'mtype', 'The message type.'),
+                      T(INT, 'subtype', 'The subtype.'),
+                      T(INT, 'channel', 'The channel (default 1).', required=False)],
+          response_subtype=121),
+        S(121, 'ReceiverCounts', 'Who would receive the message, by kind.', 'out',
+          output_tlvs=[T(INT, 'mtype', 'As asked.'), T(INT, 'subtype', 'As asked.'),
+                       T(INT, 'channel', 'As asked.'),
+                       T(INT, 'critical', 'Receivers attached with PERM_KEEP_CONN.'),
+                       T(INT, 'non_critical', 'Other receivers.'),
+                       T(INT, 'observers', 'Receivers attached with MONITOR.')],
+          responds_to=120),
     ]
     return [asdict(s) for s in specs]
 
@@ -999,6 +1027,8 @@ class UMMRouter:
             await self._svc_status(from_attach, msg.reg_id, channel=msg.channel or 1)
         elif st == UMMSubType.MATCH_QUERY:
             await self._svc_match_query(msg, from_attach)
+        elif st == UMMSubType.RECEIVER_QUERY:
+            await self._svc_receiver_query(msg, from_attach)
         elif st == UMMSubType.SYSTEM_SHUTDOWN:
             await self._svc_system_shutdown(msg, from_attach)
         elif 1 <= st <= 99:
@@ -1054,6 +1084,7 @@ class UMMRouter:
                          f"ch={msg.channel} from={from_attach} "
                          f"→ {len(sync_matches)+len(plugin_pending)} subscriber(s)")
         delivered = 0
+        delivered_to: List[int] = []
         for entry in sync_matches:
             # Don't send to self if DONT_SEND_SELF
             if (entry.attach_id == from_attach and
@@ -1064,15 +1095,19 @@ class UMMRouter:
             msg.attach_id = AttachId(router=self.router_id, id=entry.attach_id)
             await self._deliver(entry.attach_id, msg)
             delivered += 1
+            delivered_to.append(entry.attach_id)
 
         # Send confirmation(s) if the sender requested them
         needs_confirm = bool(msg.flags & (MsgFlag.CONFIRM_RTR | MsgFlag.CONFIRM_RCV))
 
         if plugin_pending:
             await self._dispatch_plugin_match(
-                msg, from_attach, plugin_pending, delivered, needs_confirm)
-        elif needs_confirm and from_attach != 0:
-            await self._send_confirm(msg, delivered)
+                msg, from_attach, plugin_pending, delivered, needs_confirm, delivered_to)
+        else:
+            if needs_confirm and from_attach != 0:
+                await self._send_confirm(msg, delivered)
+            if _counted(msg) and from_attach != 0:
+                await self._send_receiver_count(msg, from_attach, delivered_to)
 
     # ── UMM control handlers ──────────────────────────────────────────────────
 
@@ -2347,7 +2382,8 @@ class UMMRouter:
                                       from_attach: int,
                                       plugin_entries: List['RegEntry'],
                                       sync_delivered: int,
-                                      needs_confirm: bool) -> None:
+                                      needs_confirm: bool,
+                                      delivered_to: Optional[List[int]] = None) -> None:
         """Send a match_req to the plugin(s) and store the pending delivery."""
         req_id = self._plugin_req_counter
         self._plugin_req_counter += 1
@@ -2359,6 +2395,7 @@ class UMMRouter:
             entries        = plugin_entries,
             sync_delivered = sync_delivered,
             needs_confirm  = needs_confirm,
+            delivered_to   = list(delivered_to or []),
         )
 
         msg_tlvs_hex = msg.tdata.value.hex() if msg.tdata.value else ''
@@ -2456,8 +2493,82 @@ class UMMRouter:
             await self._deliver(entry.attach_id, omsg)
             delivered += 1
 
+            pending.delivered_to.append(entry.attach_id)
+
         if pending.needs_confirm and pending.from_attach != 0:
             await self._send_confirm(omsg, delivered)
+        if _counted(omsg) and pending.from_attach != 0:
+            await self._send_receiver_count(omsg, pending.from_attach, pending.delivered_to)
+
+    # ── receiver counts: critical, non-critical, observers ────────────────────
+
+    def _receiver_kinds(self, attach_ids) -> Tuple[int, int, int]:
+        """(critical, non-critical, observers) among these agents, by their
+        attach flags: MONITOR = observer, PERM_KEEP_CONN = critical."""
+        crit = non = obs = 0
+        for aid in set(attach_ids):
+            info = self._attaches.get(aid)
+            flags = info.attach_flags if info else 0
+            if flags & AttachFlag.MONITOR:
+                obs += 1
+            elif flags & AttachFlag.PERM_KEEP_CONN:
+                crit += 1
+            else:
+                non += 1
+        return crit, non, obs
+
+    async def _send_receiver_count(self, msg: UMMMsg, to_attach: int, attach_ids) -> None:
+        """RECEIVER_COUNT to the sender of a message sent with SEND_RCVS."""
+        crit, non, obs = self._receiver_kinds(attach_ids)
+        buf = TLVBuffer()
+        buf.add(TLV(type_id=TLV_MSGREF, value=struct.pack('!III', self.router_id, to_attach,
+                                                           msg.msg_id & 0xFFFFFFFF)))
+        for n in (crit, non, obs):
+            buf.add(TLV(type_id=TLV_INT, value=struct.pack('!i', n)))
+        resp = self._make_router_msg(to_attach, UMMSubType.RECEIVER_COUNT, buf)
+        # As confirms: stamp the sender's own matching subscription, so an
+        # agent registered for (UMM, RECEIVER_COUNT) gets its callback.
+        for entry in self._lookup.find_matches(resp):
+            if entry.attach_id == to_attach:
+                resp.reg_id = entry.reg_id
+                break
+        await self._deliver(to_attach, resp)
+
+    async def _svc_receiver_query(self, msg: UMMMsg, from_attach: int) -> None:
+        """RECEIVER_QUERY: who would receive (mtype, subtype) on a channel,
+        given these fields — counted by kind, nothing delivered.  Criteria a
+        match plug-in would decide are counted as receiving."""
+        tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
+        ints, rest = [], []
+        for t in tlvs:
+            if len(ints) < 3 and t.type_id == TLV_INT and not rest:
+                ints.append(struct.unpack('!i', t.value[:4])[0])
+            else:
+                rest.append(t)
+        if len(ints) < 2:
+            await self._send_error(from_attach, "ReceiverQuery needs Int mtype, Int subtype "
+                                                "[, Int channel]")
+            return
+        mtype, subtype = ints[0], ints[1]
+        channel = ints[2] if len(ints) > 2 else 1
+        payload = TLVBuffer()
+        for t in rest:
+            payload.add(t)
+        enc = payload.encode()
+        probe = UMMMsg(mtype=mtype, subtype=subtype, channel=channel,
+                       tdata=TLV(type_id=TLV_MSG, value=enc) if enc else TLV(type_id=TLV_TERM))
+        if self._plugins:
+            sync, pending = self._lookup.find_candidates_split(probe, set(self._plugins.keys()))
+            entries = list(sync) + list(pending)
+        else:
+            entries = self._lookup.find_matches(probe)
+        crit, non, obs = self._receiver_kinds(e.attach_id for e in entries)
+        buf = TLVBuffer()
+        for n in (mtype, subtype, channel, crit, non, obs):
+            buf.add(TLV(type_id=TLV_INT, value=struct.pack('!i', n)))
+        reply_ch = int(Channel.SERVICE) if msg.channel == int(Channel.SERVICE) else 1
+        await self._process_msg(self._make_router_msg(0, UMMSubType.RECEIVER_COUNTS, buf,
+                                                      channel=reply_ch), 0)
 
     async def _send_confirm(self, msg: UMMMsg, receiver_count: int) -> None:
         """

@@ -293,6 +293,30 @@ def send_message(agent: UMMAgent, mtype: int, subtype: int,
     time.sleep(0.5)
 
 
+def send_counted(agent: UMMAgent, mtype: int, subtype: int, tlv_args: List[str]) -> None:
+    """--count: send with SEND_RCVS and print who received it, by kind."""
+    import threading
+    from umm.core.messages import MsgFlag
+    from umm.core.tlv import decode_all
+    got, done = [], threading.Event()
+
+    def on_count(msg):
+        got.append([struct.unpack('!i', t.value[:4])[0]
+                    for t in decode_all(msg.tdata.value) if t.type_id == TLV_INT])
+        done.set()
+    agent.register(int(MType.UMM), int(UMMSubType.RECEIVER_COUNT), on_count)
+    time.sleep(0.2)
+    send_message(agent, mtype, subtype, tlv_args, flags=int(MsgFlag.SEND_RCVS))
+    if done.wait(3.0) and len(got[0]) >= 3:
+        crit, non, obs = got[0][:3]
+        print(f"  Received by: {crit} critical, {non} non-critical, {obs} observer(s)")
+        if crit + non == 0:
+            print("  (nothing but observers — no agent acted on it)" if obs
+                  else "  (nobody is subscribed)")
+    else:
+        print("  No receiver count from the router (an older router?)")
+
+
 # ── timer request builder ─────────────────────────────────────────────────────
 
 def send_timer_request(agent: UMMAgent,
@@ -923,6 +947,9 @@ Examples:
     p.add_argument('--token', type=int, metavar='N',
                    help='With --seal: add the match token of field N (1 = first), so '
                         'a subscriber with the key can route on its value')
+    p.add_argument('--count', action='store_true',
+                   help='Ask the router who received the message: prints the critical, '
+                        'non-critical and observer counts (MsgFlag.SEND_RCVS)')
     p.add_argument('--wait', type=float, default=0.5, metavar='SECS',
                    help='Seconds to wait after connecting before sending '
                         '(default: 0.5) — increase if subscribers miss messages')
@@ -1045,7 +1072,10 @@ Examples:
                     print(f"ERROR: {exc}")
                     sys.exit(2)
                 tlv_args = positional[2:] if consumed else positional[1:]
-            send_message(agent, mtype, subtype, tlv_args)
+            if args.count:
+                send_counted(agent, mtype, subtype, tlv_args)
+            else:
+                send_message(agent, mtype, subtype, tlv_args)
             print("  Sent ✓")
 
         else:
