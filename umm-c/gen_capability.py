@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 from umm.router import router_subtypes   # noqa: E402
 
 # Router messages the C router handles or sends.
-C_SUBTYPES = {0, 1, 2, 3, 4, 5, 7, 8, 9, 51, 52, 53, 54, 100, 110, 111, 114, 115}
+C_SUBTYPES = {0, 1, 2, 3, 4, 5, 7, 8, 9, 51, 52, 53, 54, 100, 110, 111, 114, 115, 119, 120, 121}
 
 subs = [s for s in router_subtypes() if s['subtype'] in C_SUBTYPES]
 text = json.dumps(subs, separators=(', ', ': '), ensure_ascii=False)

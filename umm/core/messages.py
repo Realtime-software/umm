@@ -442,6 +442,11 @@ class UMMSubType(IntEnum):
     AGENT_FACTS         = 117  # R→*  AttId(device) Char("key=value")… — facts were set
     MESSAGE_DENIED      = 118  # R→*  AttId(sender) Int(mtype) Int(subtype) Char(tier needed)
                                #      — a message refused by [permissions]
+    RECEIVER_COUNT      = 119  # R→sender  MsgRef Int(critical) Int(non-critical) Int(observers)
+                               #      — for a message sent with MsgFlag.SEND_RCVS
+    RECEIVER_QUERY      = 120  # →R  Int(mtype) Int(subtype) Int(channel) [fields...]
+    RECEIVER_COUNTS     = 121  # R→*  Int(mtype) Int(subtype) Int(channel) Int(critical)
+                               #      Int(non-critical) Int(observers) — reply to 120
 
 
 class AttachFlag(IntFlag):

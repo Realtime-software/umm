@@ -1203,8 +1203,7 @@ static void router_publish(UMMRouter *r,
         /* exact mtype + exact subtype */
         for (int mb_pass = 0; mb_pass < 3; mb_pass++) {
             int32_t mt = (mb_pass == 0) ? mtype : 0;
-            int32_t st = (mb_pass == 1) ? subtype : (mb_pass == 0) ? subtype : 0;
-            if (mb_pass == 2) { mt = 0; st = 0; }
+            int32_t st = (mb_pass == 0) ? subtype : 0;
 
             unsigned mb = MTYPE_BUCKET(mt);
             unsigned sb = SUB_BUCKET(st);
@@ -1854,7 +1853,36 @@ static const char *const ROUTER_SUBTYPES_JSON[] = {
     "onse\", \"description\": \"Subscriptions: reg_id, attach_id, agent_name, agent_mtype, channel, mtype, su",
     "btype, match_hex.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 18, \"name\": \"s",
     "ubscriptions\", \"description\": \"JSON subscription table.\", \"required\": true, \"repeated\": false, \"unit",
-    "\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 114, \"notes\": \"\"}]",
+    "\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 114, \"notes\": \"\"}, {",
+    "\"subtype\": 119, \"name\": \"ReceiverCount\", \"description\": \"Sent to the sender of a message sent with S",
+    "END_RCVS: its receivers by kind (MONITOR = observer, PERM_KEEP_CONN = critical).\", \"direction\": \"out",
+    "\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 16, \"name\": \"message\", \"description\": \"The message ",
+    "counted.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id",
+    "\": 2, \"name\": \"critical\", \"description\": \"Receivers attached with PERM_KEEP_CONN.\", \"required\": true",
+    ", \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"non_critical",
+    "\", \"description\": \"Other receivers.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": ",
+    "[], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"observers\", \"description\": \"Receivers attached with MONITO",
+    "R.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subt",
+    "ype\": null, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 120, \"name\": \"ReceiverQuery\", \"descriptio",
+    "n\": \"Ask who would receive a message, by kind; nothing is delivered. Any further TLVs are the messag",
+    "e fields.\", \"direction\": \"in\", \"input_tlvs\": [{\"type_id\": 2, \"name\": \"mtype\", \"description\": \"The me",
+    "ssage type.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type",
+    "_id\": 2, \"name\": \"subtype\", \"description\": \"The subtype.\", \"required\": true, \"repeated\": false, \"uni",
+    "t\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"channel\", \"description\": \"The channel",
+    " (default 1).\", \"required\": false, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"o",
+    "utput_tlvs\": [], \"response_subtype\": 121, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 121, \"name\"",
+    ": \"ReceiverCounts\", \"description\": \"Who would receive the message, by kind.\", \"direction\": \"out\", \"i",
+    "nput_tlvs\": [], \"output_tlvs\": [{\"type_id\": 2, \"name\": \"mtype\", \"description\": \"As asked.\", \"require",
+    "d\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"subt",
+    "ype\", \"description\": \"As asked.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], ",
+    "\"notes\": \"\"}, {\"type_id\": 2, \"name\": \"channel\", \"description\": \"As asked.\", \"required\": true, \"repea",
+    "ted\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"critical\", \"descript",
+    "ion\": \"Receivers attached with PERM_KEEP_CONN.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"o",
+    "perators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"non_critical\", \"description\": \"Other receivers.",
+    "\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"n",
+    "ame\": \"observers\", \"description\": \"Receivers attached with MONITOR.\", \"required\": true, \"repeated\": ",
+    "false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 120, \"no",
+    "tes\": \"\"}]",
     NULL
 };
 /* END GENERATED */
@@ -1941,9 +1969,31 @@ static void handle_version(UMMRouter *r, const UMMHeader *req) {
 /* Route an application message to all matching subscribers.
  * Returns the number of agents the message was delivered to (the
  * receiver_count reported by a ROUTER_CONFIRM). */
-static int route_message(UMMRouter *r, int from_attach,
-                          const UMMHeader *hdr,
-                          const uint8_t *payload, size_t pay_len)
+/* ── receiver counts: critical, non-critical, observers ──────────────────────
+ * By attach flags: MONITOR = observer, else PERM_KEEP = critical, else
+ * non-critical.  Each agent once, however many of its subscriptions match.
+ * As UMMRouter._receiver_kinds. */
+typedef struct {
+    uint8_t seen[(MAX_CLIENTS + 7) / 8];
+    int     crit, non, obs;
+} RcvKinds;
+
+static void kinds_add(UMMRouter *r, RcvKinds *k, int idx) {
+    if (!k || idx < 0 || idx >= MAX_CLIENTS) return;
+    if (k->seen[idx >> 3] & (1u << (idx & 7))) return;
+    k->seen[idx >> 3] |= (uint8_t)(1u << (idx & 7));
+    uint32_t f = r->attaches[idx].attach_flags;
+    if (f & ATTACH_MONITOR)        k->obs++;
+    else if (f & ATTACH_PERM_KEEP) k->crit++;
+    else                           k->non++;
+}
+
+/* Deliver to every matching subscription (dry_run: only count).  kinds, if
+ * given, collects the receivers by kind. */
+static int route_message_ex(UMMRouter *r, int from_attach,
+                            const UMMHeader *hdr,
+                            const uint8_t *payload, size_t pay_len,
+                            RcvKinds *kinds, bool dry_run)
 {
     int delivered = 0;
 
@@ -1973,6 +2023,9 @@ static int route_message(UMMRouter *r, int from_attach,
                                         e->match_tlvs, e->match_len))
                     continue;
 
+                kinds_add(r, kinds, e->attach_idx);
+                if (dry_run) { delivered++; continue; }
+
                 /* stamp and deliver */
                 UMMHeader dh = *hdr;
                 dh.reg_id       = e->reg_id;
@@ -1986,6 +2039,12 @@ static int route_message(UMMRouter *r, int from_attach,
         }
     }
     return delivered;
+}
+
+static int route_message(UMMRouter *r, int from_attach, const UMMHeader *hdr,
+                         const uint8_t *payload, size_t pay_len, RcvKinds *kinds)
+{
+    return route_message_ex(r, from_attach, hdr, payload, pay_len, kinds, false);
 }
 
 /* ── delivery confirmations ───────────────────────────────────────────────
@@ -2095,6 +2154,7 @@ static bool router_only_subtype(int32_t st) {
     case ST_SYS_ERROR: case ST_SYS_INFO: case ST_SYS_WARN: case ST_SYS_DENIED:
     case ST_LIST_AGENTS_RESPONSE: case ST_LIST_TYPES_RESPONSE:
     case ST_LIST_SUBS_RESPONSE: case ST_AGENT_FACTS: case ST_MESSAGE_DENIED:
+    case ST_RECEIVER_COUNT: case ST_RECEIVER_COUNTS:
         return true;
     default:
         return false;
@@ -2164,10 +2224,76 @@ static void deny_message(UMMRouter *r, int attach_idx, const UMMHeader *h,
 }
 
 /* Read-only questions: also answered on the SERVICE channel (see dispatch).
- * The C router implements these four of the Python router's seven. */
+ * The C router implements these five of the Python router's eight. */
 static bool query_subtype(int32_t st) {
     return st == ST_LIST_AGENTS || st == ST_LIST_SUBS ||
-           st == ST_VERSION_REQUEST || st == ST_CAPABILITY_QUERY;
+           st == ST_VERSION_REQUEST || st == ST_CAPABILITY_QUERY ||
+           st == ST_RECEIVER_QUERY;
+}
+
+/* RECEIVER_COUNT to the sender of a message sent with MSG_SEND_RCVS:
+ * MsgRef Int(critical) Int(non-critical) Int(observers).  Stamped with the
+ * sender's own matching subscription, as confirms are. */
+static void send_receiver_count(UMMRouter *r, int origin_idx,
+                                const UMMHeader *orig, const RcvKinds *k)
+{
+    uint8_t msgref[12];
+    uint32_t v;
+    v = htonl(orig->origin_router);    memcpy(msgref,     &v, 4);
+    v = htonl(orig->origin_id);        memcpy(msgref + 4, &v, 4);
+    v = htonl((uint32_t)orig->msg_id); memcpy(msgref + 8, &v, 4);
+    uint8_t pay[128]; size_t plen = 0;
+    tlv_encode(pay, sizeof pay, &plen, TLV_MSGREF, MWORD_NONE, META_NONE,
+               msgref, sizeof msgref);
+    tlv_encode_int(pay, sizeof pay, &plen, k->crit, MWORD_NONE, META_NONE);
+    tlv_encode_int(pay, sizeof pay, &plen, k->non,  MWORD_NONE, META_NONE);
+    tlv_encode_int(pay, sizeof pay, &plen, k->obs,  MWORD_NONE, META_NONE);
+    int32_t reg_id = find_origin_reg_id(r, origin_idx, MTYPE_UMM, ST_RECEIVER_COUNT,
+                                        CHAN_APP, pay, plen);
+    router_send_to(r, origin_idx, MTYPE_UMM, ST_RECEIVER_COUNT, CHAN_APP, 0,
+                   reg_id, pay, plen);
+}
+
+/* RECEIVER_QUERY: Int(mtype) Int(subtype) [Int(channel)] [fields...] — who
+ * would receive it, counted by kind, nothing delivered.  Published as
+ * RECEIVER_COUNTS on SERVICE if asked there, else on the app bus.  As
+ * UMMRouter._svc_receiver_query. */
+static void handle_receiver_query(UMMRouter *r, int attach_idx, const UMMHeader *q,
+                                  const uint8_t *payload, size_t pay_len)
+{
+    int32_t ints[3]; int ni = 0;
+    size_t off = 0, rest = 0;
+    while (ni < 3 && off < pay_len) {
+        size_t at = off;
+        UMMTLV t;
+        if (!tlv_decode_one(payload, pay_len, &off, &t)) { off = at; break; }
+        if (t.type_id != TLV_INT || !tlv_get_int(&t, &ints[ni])) { off = at; break; }
+        ni++;
+    }
+    rest = off;
+    if (ni < 2) {
+        uint8_t pay[160]; size_t plen = 0;
+        tlv_encode_string(pay, sizeof pay, &plen,
+                          "ReceiverQuery needs Int mtype, Int subtype [, Int channel]",
+                          MWORD_NONE, META_NONE);
+        router_send_to(r, attach_idx, MTYPE_UMM, ST_SYS_ERROR, CHAN_APP, 0, 0, pay, plen);
+        return;
+    }
+    int32_t channel = ni > 2 ? ints[2] : CHAN_APP;
+    UMMHeader probe = *q;
+    probe.mtype = ints[0];
+    probe.subtype = ints[1];
+    probe.channel = (uint8_t)channel;
+    RcvKinds *k = calloc(1, sizeof *k);
+    if (!k) return;
+    route_message_ex(r, -1, &probe, payload + rest, pay_len - rest, k, true);
+    uint8_t pay[128]; size_t plen = 0;
+    int32_t vals[6] = { ints[0], ints[1], channel, k->crit, k->non, k->obs };
+    for (int i = 0; i < 6; i++)
+        tlv_encode_int(pay, sizeof pay, &plen, vals[i], MWORD_NONE, META_NONE);
+    free(k);
+    router_publish(r, MTYPE_UMM, ST_RECEIVER_COUNTS,
+                   q->channel == CHAN_SERVICE ? CHAN_SERVICE : CHAN_APP, 0, pay, plen);
 }
 
 /* ── dispatch one message from a client ──────────────────────────────────── */
@@ -2178,6 +2304,7 @@ static void dispatch(UMMRouter *r, int attach_idx,
 {
     AttachInfo *a = &r->attaches[attach_idx];
     int delivered = 0;
+    RcvKinds *kinds = NULL;
 
     /* The router, not the client, says who sent a message: attach_id and
      * origin are always the connection's own identity (matches the Python
@@ -2256,18 +2383,27 @@ static void dispatch(UMMRouter *r, int attach_idx,
         case ST_CAPABILITY_QUERY:
             handle_capability_query(r, payload, pay_len);
             break;
+        case ST_RECEIVER_QUERY:
+            handle_receiver_query(r, attach_idx, &stamped, payload, pay_len);
+            break;
         default:
             break;
         }
-        /* Also dispatch through subscription system so monitors see it */
-        delivered = route_message(r, attach_idx, &stamped, payload, pay_len);
-    } else {
-        delivered = route_message(r, attach_idx, &stamped, payload, pay_len);
     }
+    /* SEND_RCVS: count the receivers by kind.  Not for the router's own
+     * mtype, whose flags field means other things (ATTACH: attach flags). */
+    if ((stamped.flags & MSG_SEND_RCVS) && stamped.mtype != MTYPE_UMM)
+        kinds = calloc(1, sizeof *kinds);
+    /* (control messages too, so monitors see them) */
+    delivered = route_message(r, attach_idx, &stamped, payload, pay_len, kinds);
 
     /* Delivery confirmations, if the sender requested them */
     if (stamped.flags & (MSG_CONFIRM_RTR | MSG_CONFIRM_RCV))
         router_send_confirm(r, attach_idx, &stamped, delivered);
+    if (kinds) {
+        send_receiver_count(r, attach_idx, &stamped, kinds);
+        free(kinds);
+    }
 }
 
 /* ── main event loop ──────────────────────────────────────────────────────── */
