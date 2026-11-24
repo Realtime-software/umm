@@ -218,6 +218,7 @@ class MType(IntEnum):
     LINK        = 18   # umm_link — agents over Bluetooth and other links
     KEYS        = 19   # umm_keys — hands proven identities their sealing keys
     UTILITY     = 20   # Miscellaneous utility / information messages
+    RELAY       = 21   # umm_relay — puts bridged messages on the app bus
 
     # Manufacturing block
     SENSOR      = 100
@@ -484,6 +485,10 @@ class MsgFlag(IntFlag):
     SERIES       = 0x00010  # Message is part of a series
     SERIES_START = 0x00020  # First of a series (OR with SERIES)
     SERIES_END   = 0x00040  # Last of a series  (OR with SERIES)
+    # Relayed: republished on this router's app bus by a relay (umm_relay)
+    # from a bridge's copy.  Bridges never forward it again, so a message
+    # relayed both ways cannot loop.  Receivers need not look at it.
+    RELAYED      = 0x00080
     # Relayed tier (security): a bridge says what tier the original sender
     # had on its own router — 0 = not relayed, 1 open, 2 authenticated,
     # 3 privileged.  The router uses the lower of this and the connection's

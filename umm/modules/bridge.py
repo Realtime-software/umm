@@ -27,7 +27,9 @@ Each forwarded copy is published on the destination router's channel 7
 fields, so it never mixes with local traffic.  Anything subscribed there
 receives it — a parser with ``--channel 7``, an agent subscribing on channel
 7.  A copy whose first field is already a RouterId is never forwarded
-again: every forward is one hop, so rings of routers cannot loop.
+again: every forward is one hop, so rings of routers cannot loop.  Nor
+is a message marked RELAYED — one a relay (umm_relay) republished on the
+app bus from a copy — so forwards and relays both ways cannot loop.
 
 Who may ask the bridge for what is a matter for [permissions] (e.g.
 ``11,101 = authenticated``), not for the bridge.  A project that wants its
@@ -65,7 +67,7 @@ from ..agent import UMMAgent, reply_channel
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec
 from ..core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_ROUTER_ID
 from ..core.messages import (MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel,
-                             relay_tier, with_relay_tier)
+                             MsgFlag, relay_tier, with_relay_tier)
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin
 
 logger = logging.getLogger(__name__)
@@ -540,6 +542,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
 
     def _forward(self, f: Forward, msg: UMMMsg) -> None:
         src, dst = self._sides[self._other(f.to)], self._sides[f.to]
+        if msg.flags & MsgFlag.RELAYED:
+            return            # a relay put it here from another router: not again
         try:
             tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
         except Exception as exc:
