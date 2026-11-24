@@ -64,6 +64,7 @@ subscriptions of its own.
 from __future__ import annotations
 
 import json
+import argparse
 import logging
 import os
 import re
@@ -390,13 +391,29 @@ def _router_id(text: str) -> Tuple[int, int]:
     return int(site), int(node)
 
 
+class _AllowAny(argparse.Action):
+    """--allow-any: replaces any --allow-file given before it."""
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, **kw)
+
+    def __call__(self, parser, ns, values, option_string=None):
+        ns.allow_any, ns.allow_file = True, None
+
+
+class _AllowFile(argparse.Action):
+    """--allow-file FILE: replaces any --allow-any or --allow-file before it."""
+    def __call__(self, parser, ns, values, option_string=None):
+        ns.allow_any, ns.allow_file = False, values
+
+
 def main(argv=None) -> int:
     p = standard_parser('Run command lines received as UMM messages (umm_cmd).',
                         default_type=int(MType.CMD), default_name='umm_cmd')
-    safety = p.add_argument_group('safety (one of --allow-any / --allow-file is required)')
-    safety.add_argument('--allow-any', action='store_true',
+    safety = p.add_argument_group('safety (--allow-any or --allow-file is required; '
+                                  'the last one given wins)')
+    safety.add_argument('--allow-any', action=_AllowAny, default=False,
                         help='Run any command line that arrives')
-    safety.add_argument('--allow-file', metavar='FILE',
+    safety.add_argument('--allow-file', action=_AllowFile, metavar='FILE', default=None,
                         help='Run only command lines matching the patterns in FILE')
     safety.add_argument('--allow-root', action='store_true',
                         help='Allow running as root')
@@ -411,10 +428,12 @@ def main(argv=None) -> int:
     args = parse_standard(p, argv)
     logger.setLevel(logging.INFO)            # every command is logged
 
-    if args.allow_any == bool(args.allow_file):
-        print("umm_cmd: choose exactly one of --allow-any or --allow-file FILE "
+    if not args.allow_any and not args.allow_file:
+        print("umm_cmd: say what may run: --allow-any, or --allow-file FILE "
               "(see --help)", file=sys.stderr)
         return 2
+    if args.allow_any:
+        logger.warning("--allow-any: any command line that arrives will be run")
     if hasattr(os, 'geteuid') and os.geteuid() == 0 and not args.allow_root:
         print("umm_cmd: refusing to run as root (use --allow-root to override)",
               file=sys.stderr)

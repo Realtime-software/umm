@@ -45,13 +45,39 @@ PASSWORD = 'pässwörd horse 7'
 
 
 def lan_address():
+    """A non-loopback address of this machine that it can connect to itself
+    on (a VPN's address may not be), or None."""
+    candidates = []
     try:
         s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         s.connect(('192.0.2.1', 9))           # no packet is sent
-        ip = s.getsockname()[0]
-        return None if ip.startswith('127.') else ip
+        candidates.append(s.getsockname()[0])
     except OSError:
-        return None
+        pass
+    try:
+        candidates += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    try:
+        out = subprocess.run(['ifconfig'], capture_output=True, text=True, timeout=5).stdout
+        candidates += [w.split()[1] for w in out.split('inet ')[1:]]
+    except Exception:
+        pass
+    for ip in dict.fromkeys(candidates):
+        if ip.startswith('127.') or ':' in ip:
+            continue
+        srv = socket.socket()
+        try:
+            srv.bind((ip, 0))
+            srv.listen(1)
+            c = socket.create_connection((ip, srv.getsockname()[1]), timeout=1)
+            c.close()
+            return ip
+        except OSError:
+            continue
+        finally:
+            srv.close()
+    return None
 
 
 @unittest.skipUnless(JSC.exists(), "no JavaScriptCore (macOS) to run the console's JavaScript")

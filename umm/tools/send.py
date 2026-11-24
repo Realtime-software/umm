@@ -9,6 +9,13 @@ Single message:
     python3 -m umm.tools.send --router localhost --port 5300 \\
         100,1 Float 85.3  Char "sensor_1"
 
+By name — any part of mtype,subtype may be a name instead of a number:
+    python3 -m umm.tools.send Timer,Request ...
+    python3 -m umm.tools.send Pump,101 Int 3 Bool true
+Names come from the supplied agents, umm_names.conf, project.conf (and
+--names / --project files), and — for a name none of those know — from the
+running agents themselves, which are asked for their capabilities.
+
 With match operator (for testing subscriptions):
     python3 -m umm.tools.send ... Float > 80.0
 
@@ -351,19 +358,117 @@ def send_timer_request(agent: UMMAgent,
 
 # ── script file parser ────────────────────────────────────────────────────────
 
+# ── names: Timer,Request as well as 2,101 ────────────────────────────────────
+
+_NAMES = None            # umm.names.NameRegistry, set up by _setup_names
+_LEARN = None            # asks the running agents for their names (once)
+
+
+def _setup_names(agent: Optional[UMMAgent] = None, extra_files=(), projects=()) -> None:
+    """Names the send tool understands: the supplied agents', the names
+    files, and — on demand — the running agents' capabilities."""
+    global _NAMES, _LEARN
+    from pathlib import Path as _P
+    from ..names import NameRegistry
+    _NAMES = NameRegistry()
+    _NAMES.load_capabilities()
+    root = _P(__file__).resolve().parents[2]
+    for f in (root / 'umm_names.conf', _P('umm_names.conf'), *map(_P, extra_files)):
+        if f.exists():
+            _NAMES.load_file(str(f))
+    try:
+        from ..project import load_project
+        for pf in [root / 'project.conf', *map(_P, projects)]:
+            if pf.exists():
+                load_project(str(pf), _NAMES, {})
+    except Exception as exc:
+        logger.debug("send: project names not loaded: %s", exc)
+    if agent is not None:
+        _LEARN = lambda: _learn_names(agent)            # noqa: E731
+
+
+def _learn_names(agent: UMMAgent) -> None:
+    """Ask every running agent for its capability (names of its mtype and
+    subtypes), as the parser does at start-up."""
+    global _LEARN
+    _LEARN = None                                       # once is enough
+    from ..capability import AgentCapability
+    from ..core.messages import Channel as _CH
+    from ..core.tlv import decode_all
+
+    def on_cap(msg):
+        for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+            if t.type_id == 8:
+                try:
+                    cap = AgentCapability.from_json(t.value.rstrip(b'\x00').decode('utf-8'))
+                    if cap and cap.mtype > 0:
+                        _NAMES.register_capability(cap)
+                except Exception:
+                    pass
+                return
+    try:
+        rid = agent.register(1, int(UMMSubType.CAPABILITY_RESPONSE), on_cap,
+                             channel=int(_CH.META))
+        agent.send(mtype=1, subtype=int(UMMSubType.CAPABILITY_QUERY))
+        time.sleep(1.0)
+        agent.unregister(rid)
+    except Exception as exc:
+        logger.debug("send: capability query failed: %s", exc)
+
+
+def _resolve_mtype(text: str) -> int:
+    t = text.strip()
+    try:
+        return int(t, 0)
+    except ValueError:
+        pass
+    for attempt in (0, 1):
+        found = _NAMES.find_mtype(t) if _NAMES else []
+        if len(found) == 1:
+            return found[0]
+        if len(found) > 1:
+            raise ValueError(f"'{t}' is the name of several mtypes ({', '.join(map(str, found))}) "
+                             f"— use the number")
+        if attempt == 0 and _LEARN:
+            _LEARN()
+    raise ValueError(f"no mtype is called '{t}' — use its number, or check the name "
+                     f"(the parser shows names)")
+
+
+def _resolve_subtype(mtype: int, text: str) -> int:
+    t = text.strip()
+    try:
+        return int(t, 0)
+    except ValueError:
+        pass
+    for attempt in (0, 1):
+        sub = _NAMES.find_subtype(mtype, t) if _NAMES else None
+        if sub is not None:
+            return sub
+        if attempt == 0 and _LEARN:
+            _LEARN()
+    known = _NAMES.known_subtypes(mtype) if _NAMES else {}
+    hint = (f" — {_NAMES.mtype_name(mtype)} has: " +
+            ', '.join(f"{n} ({s})" for s, n in sorted(known.items()) if s > 3)) if known else ''
+    raise ValueError(f"mtype {mtype} has no subtype called '{t}'{hint}")
+
+
 def _parse_mtype_subtype(token: str, next_token: str = None):
     """
     Parse mtype and subtype from either 'mtype,subtype' (preferred) or
-    legacy 'mtype subtype' (two separate tokens).
+    legacy 'mtype subtype' (two separate tokens).  Either may be a name:
+    'Timer,Request', 'Pump,101', '5001,Start'.
 
     Returns (mtype, subtype, consumed_next) where consumed_next is True
     if next_token was used as the subtype.
     """
     if ',' in token:
-        parts = token.split(',', 1)
-        return int(parts[0]), int(parts[1]), False
+        a, b = token.split(',', 1)
+        mtype = _resolve_mtype(a)
+        return mtype, _resolve_subtype(mtype, b), False
     elif next_token is not None:
-        return int(token), int(next_token), True
+        mtype = _resolve_mtype(token)
+        return mtype, _resolve_subtype(mtype, next_token), True
     else:
         raise ValueError(f"Expected mtype,subtype but got '{token}' with no following token")
 
@@ -826,7 +931,12 @@ Examples:
 
     # Positional: mtype,subtype TLV TLV ...
     p.add_argument('args', nargs='*',
-                   help='mtype,subtype [TypeName [op] value ...]')
+                   help='mtype,subtype [TypeName [op] value ...] — mtype and subtype '
+                        'may be names, e.g. Timer,Request')
+    p.add_argument('--names', action='append', default=[], metavar='FILE',
+                   help='Extra names file (as umm_names.conf) for mtype and subtype names')
+    p.add_argument('--project', action='append', default=[], metavar='FILE',
+                   help='Project file whose names to use (as the parser\'s --project)')
 
     p.add_argument('--attach-mtype', type=int, dest='type', metavar='MTYPE',
                    help='Same as --type (kept for older scripts)')
@@ -861,6 +971,7 @@ Examples:
         print("ERROR: Could not connect to router")
         sys.exit(1)
     print(f"Connected — attach_id={agent.attach_id.id}")
+    _setup_names(agent, args.names, args.project)
     # Brief pause so any subscribing agents (parser etc.) have time to
     # register before we send — avoids race condition on fast sends
     time.sleep(args.wait)
@@ -927,8 +1038,12 @@ Examples:
                     print("ERROR: Need at least mtype,subtype")
                     p.print_help()
                     sys.exit(1)
-                mtype, subtype, consumed = _parse_mtype_subtype(
-                    positional[0], positional[1] if len(positional) > 1 else None)
+                try:
+                    mtype, subtype, consumed = _parse_mtype_subtype(
+                        positional[0], positional[1] if len(positional) > 1 else None)
+                except ValueError as exc:
+                    print(f"ERROR: {exc}")
+                    sys.exit(2)
                 tlv_args = positional[2:] if consumed else positional[1:]
             send_message(agent, mtype, subtype, tlv_args)
             print("  Sent ✓")

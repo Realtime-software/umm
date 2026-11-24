@@ -305,6 +305,21 @@ class UmmCmdTest(_Base):
         self.assertEqual(r[102], [])
         self.assertFalse(os.path.exists('/tmp/umm_cmd_should_not_exist'))
 
+    def test_last_allow_option_wins(self):
+        # runumm adds options after umm.conf's: --allow-any must replace the
+        # --allow-file there, and an --allow-file after it must replace it back
+        f = tempfile.NamedTemporaryFile('w', suffix='.allow', delete=False)
+        f.write('uptime\n')
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        self.start_cmd('--allow-file', f.name, '--allow-any', name='CmdAny')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 6, 'echo not-in-the-file')
+        self.assertTrue(_wait_until(lambda: r[103], 10))
+        self.assertEqual(r[104], [])
+
     def test_type_option_and_two_nodes_on_one_mtype(self):
         """Two umm_cmd agents on the same mtype both run the command."""
         self.start_cmd('--allow-any', '--type', '9400', name='CmdA')

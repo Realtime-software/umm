@@ -42,7 +42,7 @@ from __future__ import annotations
 
 import logging
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import List, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +336,23 @@ class NameRegistry:
             spart = sn or str(subtype)
 
         return f"{mpart},{spart}"
+
+    # ── reverse lookup: names → numbers (the send tool) ───────────────────────
+
+    def find_mtype(self, name: str) -> List[int]:
+        """The mtypes with this name (ignoring case), e.g. 'Timer' → [2]."""
+        n = name.strip().lower()
+        return sorted(mt for mt, nm in self._mtype.items() if nm.lower() == n and mt > 0)
+
+    def find_subtype(self, mtype: int, name: str) -> Optional[int]:
+        """The subtype of mtype with this name (ignoring case), or None."""
+        n = name.strip().lower()
+        found = sorted(sub for (mt, sub), nm in self._subtype.items()
+                       if mt == mtype and nm.lower() == n)
+        # an agent's own subtypes (positive) before the reserved system ones,
+        # which reuse names such as Status
+        own = [s for s in found if s >= 0]
+        return (own or found or [None])[0]
 
     def known_mtypes(self) -> Dict[int, str]:
         """Return all known mtype → name mappings."""
