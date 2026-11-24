@@ -110,9 +110,10 @@ class RustPumpTest(unittest.TestCase):
 
 @unittest.skipUnless(CARGO, "cargo is not installed")
 class RustBridgeTest(unittest.TestCase):
-    """A Rust agent on router 1.1 receives messages published on router 1.2."""
+    """A Rust agent on router 1.1 watches channel 7, where the bridge
+    forwards router 1.2's messages."""
 
-    def test_remote_subscription(self):
+    def test_watches_forwarded_messages(self):
         import logging
         from test_slow_subscriber import _RouterThread, _wait_until
         from umm.modules.bridge import BridgeModule
@@ -123,19 +124,17 @@ class RustBridgeTest(unittest.TestCase):
         ra.start()
         rb.start()
         bridge = BridgeModule(host_a='127.0.0.1', port_a=ra.port, host_b='127.0.0.1', port_b=rb.port,
-                              hb_interval=1.0, hb_timeout=2.0, reconnect_delay=0.5,
-                              reconcile_interval=1.0)
+                              reconnect_delay=0.5, forwards_to_a=[(700, 1)])
         procs, agent = [], None
         try:
             bridge.start()
             self.assertTrue(_wait_until(lambda: bridge.status()['sides']['B']['connected'], 5.0),
                             "bridge did not connect")
-            watch = subprocess.Popen([str(EXAMPLES / 'watch'), '700', '1', '--from', '1.2', '--count', '2',
+            watch = subprocess.Popen([str(EXAMPLES / 'watch'), '700', '1', '--channel', '7', '--count', '2',
                                       '--router', f'127.0.0.1:{ra.port}'],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
             procs.append(watch)
-            self.assertTrue(_wait_until(lambda: bridge.status()['mirrors']['B'] >= 1, 5.0),
-                            "bridge did not mirror the Rust agent's subscription")
+            time.sleep(1.0)
 
             agent = UMMAgent(host='127.0.0.1', port=rb.port, process_name='FarPublisher')
             agent.connect()

@@ -35,7 +35,7 @@ from umm.core.messages import Channel                             # noqa: E402
 from umm.core.tlv import decode_all, TLV_INT, TLV_STRING          # noqa: E402
 from umm.modules.bridge import BridgeModule                       # noqa: E402
 from umm.modules.cmd import AllowList                             # noqa: E402
-from umm.types.builtin import IntType, RouterIdType               # noqa: E402
+from umm.types.builtin import IntType                              # noqa: E402
 
 from test_slow_subscriber import _RouterThread, _wait_until       # noqa: E402
 
@@ -331,8 +331,9 @@ class UmmCmdTest(_Base):
         self.assertTrue(_wait_until(lambda: len(r[103]) == 2, 10))
 
     def test_across_a_bridge(self):
-        """Controller on router A; umm_cmd on router B takes commands from A
-        (--from-router) and its output comes back via remote subscriptions."""
+        """Controller on router A; umm_cmd on router B.  The bridge's own
+        options forward A's Run to B and B's replies and output back to A
+        — umm_cmd knows nothing about the bridge."""
         rb = _RouterThread(router_id=(1 << 16) | 2)
         rb.start()
         self.extra.append(rb)
@@ -342,24 +343,29 @@ class UmmCmdTest(_Base):
         self.rt = _RouterThread(router_id=ra_id)
         self.rt.start()
         br = BridgeModule(host_a='127.0.0.1', port_a=self.rt.port,
-                          host_b='127.0.0.1', port_b=rb.port, reconnect_delay=0.5)
+                          host_b='127.0.0.1', port_b=rb.port, reconnect_delay=0.5,
+                          forwards_to_b=[(CMD, 101), (CMD, 105)],
+                          forwards_to_a=[(CMD, 0), (MS, 0)])
         br.start()
         self.extra.append(br)
         self.assertTrue(_wait_until(lambda: br.status()['sides']['B']['connected'], 5))
 
-        self.start_cmd('--allow-any', '--from-router', '1.1', router=rb, name='RemoteCmd')
+        self.start_cmd('--allow-any', router=rb, name='RemoteCmd')
         w = self.agent(router=self.rt)
         exits, lines = [], []
-        w.register(CMD, 103, lambda m: exits.append(m), channel=int(Channel.BRIDGE),
-                   match_tlvs=[RouterIdType.make_tlv(1, 2)])
-        w.register(MS, 101, lambda m: lines.append(m), channel=int(Channel.BRIDGE),
-                   match_tlvs=[RouterIdType.make_tlv(1, 2)])
-        time.sleep(2.0)                                  # let the bridge mirror both ways
+        w.register(CMD, 103, lambda m: exits.append(m), channel=int(Channel.BRIDGE))
+        w.register(MS, 101, lambda m: lines.append(m), channel=int(Channel.BRIDGE))
+        time.sleep(2.0)
         self.run_cmd(w, 11, 'echo from-b | umm_ms')
         self.assertTrue(_wait_until(lambda: exits and lines, 10),
                         f"exits={len(exits)} lines={len(lines)}")
         self.assertEqual(fields(lines[0])[1:], [11, 1, 'from-b'])   # after the RouterId tag
         self.assertEqual(fields(exits[0])[1], 11)
+
+    def test_old_from_router_option_is_accepted(self):
+        p = subprocess.run([os.path.join(BIN, 'umm_cmd'), '--allow-any', '--from-router', '1.1',
+                            '--help'], env=self.env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(p.returncode, 0)
 
 
 if __name__ == '__main__':

@@ -692,7 +692,6 @@ class ParserModule:
                  config_file:      Optional[str] = None,
                  on_message:       Optional[Callable[[str, UMMMsg], None]] = None,
                  log_opened:       bool  = False,
-                 from_router:      Optional[Tuple[int, int]] = None,
                  ) -> None:
 
         self.host             = host
@@ -714,7 +713,6 @@ class ParserModule:
         self.show_json        = show_json
         self.show_reg         = show_reg
         self.on_message       = on_message
-        self.from_router      = from_router
 
         # MONITOR: if the parser falls behind (e.g. a paused terminal), the
         # router drops its oldest queued messages rather than disconnecting it.
@@ -775,31 +773,15 @@ class ParserModule:
         sub_channels = self.filter_channels if self.filter_channels else [0]
         sub_mtypes   = self.filter_mtypes   if self.filter_mtypes   else [0]
 
-        if self.from_router is not None:
-            # Another router's messages, through a bridge: a remote
-            # subscription (channel 7, RouterId first) for as long as the
-            # parser runs.  Copies arrive on channel 7, tagged RouterId.
-            from ..types.builtin import RouterIdType
-            site, node = self.from_router
+        for ch in sub_channels:
             for mt in sub_mtypes:
                 self._client.register(
                     mtype          = mt,
                     subtype        = self.filter_subtype,
-                    channel        = 7,
+                    channel        = ch,
                     callback       = self._on_msg,
-                    match_tlvs     = [RouterIdType.make_tlv(site, node)],
                     dont_send_self = True,
                 )
-        else:
-            for ch in sub_channels:
-                for mt in sub_mtypes:
-                    self._client.register(
-                        mtype          = mt,
-                        subtype        = self.filter_subtype,
-                        channel        = ch,
-                        callback       = self._on_msg,
-                        dont_send_self = True,
-                    )
 
         # Subscribe to agent lifecycle events to auto-load capability names.
         self._client.register(
@@ -871,10 +853,6 @@ class ParserModule:
             ch_str = 'ALL'
         banner = (f"UMM Parser — {self.host}:{self.port}  "
                   f"mtype={mtype_str}  subtype={sub_str}  channel={ch_str}")
-        if self.from_router is not None:
-            banner = (f"UMM Parser — {self.host}:{self.port}  mtype={mtype_str}  "
-                      f"subtype={sub_str}  from router "
-                      f"{self.from_router[0]}.{self.from_router[1]} through the bridge")
         if self.use_color:
             banner = self._formatter.header_color() + banner + _Ansi.RESET
         print(banner)
@@ -1254,10 +1232,6 @@ def _main() -> None:
     p.add_argument('--record',   default=None, metavar='FILE',
                    help='Record all messages to a JSON-lines file for later replay '
                         'via: python3 -m umm.tools.send --replay FILE')
-    p.add_argument('--from-router', metavar='SITE.NODE', default=None,
-                   help="Show another router's messages instead, through a bridge "
-                        '(e.g. --from-router 1.2 --mtype 5001; 0.0 = the router across '
-                        'the bridge).  The bridge forwards them while the parser runs.')
     p.add_argument('--log-opened', action='store_true',
                    help='With --key: also show opened sealed fields when the output '
                         'is not a terminal (a pipe, or the log runumm writes) — '
@@ -1337,7 +1311,6 @@ def _main() -> None:
         color            = args.color,
         config_file      = args.config_file,
         log_opened       = args.log_opened,
-        from_router      = _site_node(args.from_router) if args.from_router else None,
     )
     apply_permanent(parser._client, args)
     if args.names:
@@ -1407,19 +1380,6 @@ def _main() -> None:
         print("  Is the router running?  Start it with: ./umm.sh start router")
     finally:
         stop_evt.set()
-
-
-def _site_node(text: str):
-    """'1.2' → (1, 2), for --from-router."""
-    try:
-        site, node = (int(x) for x in text.split('.'))
-        if 0 <= site <= 0xFFFF and 0 <= node <= 0xFFFF:
-            return site, node
-    except ValueError:
-        pass
-    print(f"parser: --from-router {text!r}: give the router id as SITE.NODE, e.g. 1.2",
-          file=sys.stderr)
-    sys.exit(2)
 
 
 if __name__ == '__main__':

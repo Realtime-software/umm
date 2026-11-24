@@ -26,8 +26,12 @@ router_id = 1.1
 # Bridge to a second router, here one on a Raspberry Pi.  umm.conf already has
 # an [agent.bridge-pi] section; these keys complete it.  Change the address to
 # your other router's, or delete this section if you have no bridge.
+# --forward-to-a MTYPE,SUBTYPE brings the Pi's messages here (0 = any subtype);
+# --forward-to-b sends this router's to the Pi.  Here: the Pi's tank pump
+# (5001) comes here, and this router's commands for the Pi's umm_cmd (9300,101
+# Run and 9300,105 Kill) go there, with its replies (9300) coming back.
 [agent.bridge-pi]
-options = --router-b 192.168.1.50:5300
+options = --router-b 192.168.1.50:5300 --forward-to-a 5001,0 --forward-to-b 9300,101 --forward-to-b 9300,105 --forward-to-a 9300,0
 # Start the bridge with everything else on "runumm start".  Leave this line
 # out to start it only when asked: runumm start bridge
 after   = supervisor

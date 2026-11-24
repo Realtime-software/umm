@@ -373,36 +373,26 @@ make -C umm-c
 
 ## Bridging two routers
 
-The bridge (`umm.modules.bridge`) connects two routers. It is an ordinary agent on
-each one, configured entirely by messages — the routers know nothing about it.
+The bridge (`umm.modules.bridge`) joins two routers by forwarding chosen
+messages from one to the other. It is an ordinary agent on each — the routers
+know nothing about it — and it forwards only what it is asked to, never caring
+who asked:
 
-**Remote subscription.** Subscribe on channel 7 (BRIDGE) with a RouterId TLV
-*first*, then any ordinary criteria:
-
-```python
-from umm.types.builtin import RouterIdType, IntType
-from umm.types._base import MatchOp
-
-agent.register(100, 1, on_msg, channel=7,
-               match_tlvs=[RouterIdType.make_tlv(1, 2),        # router 1.2
-                           IntType().make_subscription_tlv(80, MatchOp.GT)])
+```bash
+python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5300 \
+    --forward-to-a 5001,0          # router B's 5001 messages, to router A
 ```
 
-The bridge mirrors it (without the RouterId) on the far router's app bus. Matching
-messages arrive on channel 7 with the source router's RouterId TLV in front of the
-original payload, so your criteria line up and you can see where each message came
-from. RouterId `0.0` means whichever router is across the bridge.
+**Forwards** come from the bridge's options (`--forward-to-a MTYPE,SUBTYPE`,
+`--forward-to-b MTYPE,SUBTYPE`; subtype 0 = any), which last as long as it runs,
+or from a **ForwardRequest** — `(bridge mtype, 101) Int(mtype) Int(subtype)
+[Int(seconds)]` — which any agent, the send tool included, may send to the bridge
+on either router; it lasts that many seconds (0 = until cancelled), and
+`(bridge mtype, 108)` with the same mtype and subtype, from anyone, cancels it.
 
-**ForwardRequest.** Alternatively send `(bridge mtype, 101)` with `Int(mtype)
-Int(subtype)`; matching far-side messages arrive the same way. `(bridge mtype, 108)`
-with the same payload cancels it; it also ends when the requester detaches.
-
-**How it keeps track.** On each REGISTER/UNREGISTER/AGENT_DETACHED notification
-the bridge asks the router for that agent's subscriptions (`LIST_SUBS` with an
-`Int(attach_id)` filter) and brings its mirrors into line; it re-reads the whole
-table on reconnect and every 30 s (`--reconcile-interval SECS`, 0 = never).
-These queries go on the SERVICE channel (8), keeping them off the app bus.
-Identical requests share one mirror.
+**Copies** arrive on channel 7 (BRIDGE) of the receiving router with the source
+router's RouterId TLV in front of the original fields. Watch them with
+`./runumm start parser -- --channel 7`, or subscribe on channel 7.
 
 **The SERVICE channel.** Channel 8 has the same meanings as channel 1: a
 request asked on 8 is answered on 8. The router's questions (ListAgents,
@@ -412,12 +402,9 @@ their housekeeping off the app bus. Every other channel keeps its own meanings.
 **Loops.** A message that already starts with a RouterId has been bridged once and
 is never forwarded again, so parallel bridges and rings of routers can't loop.
 
-**Liveness.** When a side is quiet the bridge pings itself through that router;
-no echo within `--hb-timeout` drops and re-establishes the connection.
-
-```bash
-python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5300
-```
+**Liveness.** TCP keepalive (`--keepalive SECS`, default 10) notices a vanished
+router or network with nothing sent on the bus; the bridge reconnects and its
+forwards resume.
 
 ---
 

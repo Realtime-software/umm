@@ -55,10 +55,12 @@ command with its sender.
 
 Across a bridge
 ---------------
-``--from-router SITE.NODE`` also takes Run and Kill from that router through
-a bridge (a remote subscription on channel 7).  Replies and umm_ms output are
-published on this router; the controller receives them with remote
-subscriptions of its own.
+umm_cmd also takes Run and Kill on channel 7, where a bridge publishes the
+messages it forwards from another router (with that router's RouterId in
+front).  So to run commands here from another router, have the bridge
+forward them: ``--forward-to-b 9300,101 --forward-to-b 9300,105`` (or to-a,
+whichever side this router is).  Replies and umm_ms output are published on
+this router; forward them back the same way.
 """
 
 from __future__ import annotations
@@ -208,11 +210,13 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         a.connect()
         a.register_request(self.mtype, ST_RUN, self._on_run)      # app bus and SERVICE
         a.register_request(self.mtype, ST_KILL, self._on_kill)
+        # what a bridge forwards here from another router arrives on channel 7
+        for st, cb in ((ST_RUN, self._on_run), (ST_KILL, self._on_kill)):
+            a.register(self.mtype, st, cb, channel=int(Channel.BRIDGE))
         if self.args.from_router:
-            site, node = self.args.from_router
-            for st, cb in ((ST_RUN, self._on_run), (ST_KILL, self._on_kill)):
-                a.register(self.mtype, st, cb, channel=int(Channel.BRIDGE),
-                           match_tlvs=[RouterIdType.make_tlv(site, node)])
+            logger.warning("--from-router is no longer needed and is ignored: umm_cmd takes "
+                           "Run and Kill on channel 7 from any bridge that forwards them "
+                           "(the bridge's --forward-to-a / --forward-to-b)")
         # sender names for the log
         a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents)
         a.register(int(MType.UMM), int(UMMSubType.AGENT_ATTACHED), self._on_attached)
@@ -424,7 +428,7 @@ def main(argv=None) -> int:
     p.add_argument('--max-running', type=int, default=16, metavar='N',
                    help='Most commands running at once (default: 16)')
     p.add_argument('--from-router', type=_router_id, metavar='SITE.NODE',
-                   help='Also take commands from this router through a bridge')
+                   help=argparse.SUPPRESS)        # no longer used; still accepted
     args = parse_standard(p, argv)
     logger.setLevel(logging.INFO)            # every command is logged
 

@@ -1,11 +1,11 @@
 //! Print messages of one mtype, from this router or through a bridge.
 //!
-//!   watch MTYPE [SUBTYPE] [--from SITE.NODE] [--count N] [--router HOST:PORT]
+//!   watch MTYPE [SUBTYPE] [--channel N] [--count N] [--router HOST:PORT]
 //!
-//! SUBTYPE 0 (the default) means any. With --from, the subscription goes on
-//! channel 7 with a RouterId first, so the bridge mirrors it on that router
-//! (Volume 3, Chapter 10); 0.0 means whichever router is across the bridge.
-//! Each line shows mtype, subtype, the router it came from, and the fields.
+//! SUBTYPE 0 (the default) means any. --channel 7 watches what a bridge
+//! forwards from another router (Volume 2, §8.10): each copy starts with
+//! that router's RouterId. Each line shows mtype, subtype, the router it
+//! came from, and the fields.
 //! With --key NAME, sealed fields made with that key are opened and shown as
 //! sealed[NAME]{...}; --seal NAME instead sends one sealed message
 //! (MTYPE,SUBTYPE holding Int 7 and Char "from rust") and exits.
@@ -31,25 +31,22 @@ fn show(f: &Field) -> String {
 fn main() -> std::io::Result<()> {
     let opts = Options::from_args("RustWatch", 0);
     let mut nums = Vec::new();
-    let (mut from, mut count) = (None, 0usize);
+    let (mut channel, mut count) = (CH_APP, 0usize);
     let mut seal_with: Option<String> = None;
     let mut rest = opts.rest.iter();
     while let Some(a) = rest.next() {
         match a.as_str() {
-            "--from" => from = rest.next().and_then(|s| {
-                let (a, b) = s.split_once('.')?;
-                Some((a.parse::<u16>().ok()?, b.parse::<u16>().ok()?))
-            }),
+            "--channel" => channel = rest.next().and_then(|s| s.parse().ok()).unwrap_or(CH_APP),
             "--count" => count = rest.next().and_then(|s| s.parse().ok()).unwrap_or(0),
             "--seal" => seal_with = rest.next().cloned(),
             n => nums.push(n.parse::<i32>().unwrap_or_else(|_| {
-                eprintln!("usage: watch MTYPE [SUBTYPE] [--from SITE.NODE] [--count N]");
+                eprintln!("usage: watch MTYPE [SUBTYPE] [--channel N] [--count N]");
                 std::process::exit(2)
             })),
         }
     }
     let (Some(&mtype), subtype) = (nums.first(), nums.get(1).copied().unwrap_or(0)) else {
-        eprintln!("usage: watch MTYPE [SUBTYPE] [--from SITE.NODE] [--count N]");
+        eprintln!("usage: watch MTYPE [SUBTYPE] [--channel N] [--count N]");
         std::process::exit(2)
     };
 
@@ -80,10 +77,7 @@ fn main() -> std::io::Result<()> {
             std::process::exit(0);
         }
     };
-    match from {
-        Some(r) => agent.subscribe_remote(r, mtype, subtype, &[], print)?,
-        None => agent.subscribe(mtype, subtype, CH_APP, &[], print)?,
-    };
-    println!("watching {mtype},{subtype} {}", from.map_or("here".into(), |(s, n)| format!("on router {s}.{n}")));
+    agent.subscribe(mtype, subtype, channel, &[], print)?;
+    println!("watching {mtype},{subtype} on channel {channel}");
     agent.run()
 }

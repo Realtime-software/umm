@@ -55,7 +55,7 @@ pub const BITS: u32 = 20;
 // ── Channels (Volume 2, Table 4.1) ───────────────────────────────────────────
 pub const CH_ALL: u8 = 0;
 pub const CH_APP: u8 = 1;
-/// Remote subscriptions through a bridge (Volume 3, Chapter 10).
+/// Where a bridge publishes what it forwards from another router (Volume 2, §8.10).
 pub const CH_BRIDGE: u8 = 7;
 /// Same meanings as [`CH_APP`], for requests and their replies: a request
 /// asked on SERVICE is answered on SERVICE, keeping housekeeping off the app bus.
@@ -457,18 +457,6 @@ impl Agent {
         let a = self.subscribe(mtype, subtype, CH_APP, criteria, callback.clone())?;
         let b = self.subscribe(mtype, subtype, CH_SERVICE, criteria, callback)?;
         Ok((a, b))
-    }
-
-    /// Subscribe through a bridge to messages published on router `site.node`
-    /// (0.0 = whichever router is across the bridge).
-    pub fn subscribe_remote<F>(&mut self, router: (u16, u16), mtype: i32, subtype: i32,
-                               criteria: &[Field], callback: F) -> io::Result<i32>
-    where
-        F: FnMut(&Message, &Bus) + Send + 'static,
-    {
-        let mut all = vec![Field::router_id(router.0, router.1)];
-        all.extend_from_slice(criteria);
-        self.subscribe(mtype, subtype, CH_BRIDGE, &all, callback)
     }
 
     /// Receive and dispatch messages until the router closes the connection.

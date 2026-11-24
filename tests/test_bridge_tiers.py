@@ -33,7 +33,6 @@ from umm.agent import UMMAgent                                   # noqa: E402
 from umm.core import ed25519, identity as I                      # noqa: E402
 from umm.core.messages import relay_tier, with_relay_tier       # noqa: E402
 from umm.core.tlv import decode_all                              # noqa: E402
-from umm.types.builtin import RouterIdType                      # noqa: E402
 
 from test_ruby_agent import free_port, wait_listening            # noqa: E402
 
@@ -89,7 +88,7 @@ class _BridgeTest:
                         f'tcp:{port}@127.0.0.1', '--auth', '--identities', str(conf)])
             self.assertTrue(wait_listening(port))
         bridge = [sys.executable, '-m', 'umm.modules.bridge', '--router-a',
-                  f'127.0.0.1:{self.pa}', '--reconcile-interval', '2']
+                  f'127.0.0.1:{self.pa}', '--forward-to-b', f'{MT},1', '--forward-to-b', f'{MT},2']
         if self.bridge_identity:
             bridge += ['--router-b', f'127.0.0.1:{self.lb}', '--identity-b', 'bridge',
                        '--key-file-b', str(self.dir / 'bridge.key')]
@@ -100,11 +99,10 @@ class _BridgeTest:
         self.got, self.denied = [], []
         rx = self.agent(self.pb, 'Receiver')
         for st in (1, 2):
-            rx.register(MT, st, lambda m: self.got.append(self.who(m)), channel=7,
-                        match_tlvs=[RouterIdType.make_tlv(0, 0)])
+            rx.register(MT, st, lambda m: self.got.append(self.who(m)), channel=7)
         rx.register(1, 118, lambda m: self.denied.append(
             struct.unpack('!i', decode_all(m.tdata.value)[2].value)[0]))
-        time.sleep(3)                         # the bridge mirrors the subscriptions
+        time.sleep(3)                         # the bridge connects and subscribes
 
     def spawn(self, cmd):
         self.procs.append(subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.DEVNULL,
