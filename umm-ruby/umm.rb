@@ -19,6 +19,7 @@
 require 'socket'
 require 'digest'
 require 'base64'
+require 'openssl'
 
 module UMM
   # ── TLV type ids (Volume 2, Table 3.1) ─────────────────────────────────────
@@ -202,6 +203,169 @@ module UMM
     end
   end
 
+  # ── Sealed fields (security stage 4, Volume 2 §5.9) ────────────────────────
+  # XChaCha20-Poly1305 in plain Ruby (RFC 8439, draft-irtf-cfrg-xchacha), as
+  # umm/core/xchacha.py: fields only holders of a named key can read.
+  SEALED = 21
+  UTIME  = 9
+  META_TOKEN = 0x55430010
+
+  module XChaCha
+    M32 = 0xFFFFFFFF
+    SIGMA = 'expand 32-byte k'.unpack('V4')
+
+    def self.rotl(x, n) ((x << n) | (x >> (32 - n))) & M32 end
+
+    def self.quarter(s, a, b, c, d)
+      s[a] = (s[a] + s[b]) & M32; s[d] = rotl(s[d] ^ s[a], 16)
+      s[c] = (s[c] + s[d]) & M32; s[b] = rotl(s[b] ^ s[c], 12)
+      s[a] = (s[a] + s[b]) & M32; s[d] = rotl(s[d] ^ s[a], 8)
+      s[c] = (s[c] + s[d]) & M32; s[b] = rotl(s[b] ^ s[c], 7)
+    end
+
+    def self.rounds(s)
+      10.times do
+        quarter(s, 0, 4, 8, 12); quarter(s, 1, 5, 9, 13); quarter(s, 2, 6, 10, 14); quarter(s, 3, 7, 11, 15)
+        quarter(s, 0, 5, 10, 15); quarter(s, 1, 6, 11, 12); quarter(s, 2, 7, 8, 13); quarter(s, 3, 4, 9, 14)
+      end
+    end
+
+    def self.block(key, counter, nonce12)
+      init = SIGMA + key.unpack('V8') + [counter & M32] + nonce12.unpack('V3')
+      s = init.dup
+      rounds(s)
+      s.each_with_index.map { |x, i| (x + init[i]) & M32 }.pack('V16')
+    end
+
+    def self.hchacha20(key, nonce16)
+      s = SIGMA + key.unpack('V8') + nonce16.unpack('V4')
+      rounds(s)
+      (s[0, 4] + s[12, 4]).pack('V8')
+    end
+
+    def self.xor(key, counter, nonce12, data)
+      out = ''.b
+      (0...data.bytesize).step(64).each_with_index do |off, i|
+        ks = block(key, counter + i, nonce12).bytes
+        chunk = data.byteslice(off, 64).bytes
+        out << chunk.each_with_index.map { |b, j| b ^ ks[j] }.pack('C*')
+      end
+      out
+    end
+
+    def self.poly1305(key, msg)
+      r = key.byteslice(0, 16).unpack('C*').reverse.inject(0) { |n, b| (n << 8) | b } &
+          0x0ffffffc0ffffffc0ffffffc0fffffff
+      s = key.byteslice(16, 16).unpack('C*').reverse.inject(0) { |n, b| (n << 8) | b }
+      p = (1 << 130) - 5
+      acc = 0
+      (0...msg.bytesize).step(16) do |i|
+        chunk = msg.byteslice(i, 16) + "\x01".b
+        acc = (acc + chunk.unpack('C*').reverse.inject(0) { |n, b| (n << 8) | b }) * r % p
+      end
+      t = (acc + s) & ((1 << 128) - 1)
+      Array.new(16) { |i| (t >> (8 * i)) & 0xFF }.pack('C*')
+    end
+
+    def self.pad16(b) "\0".b * ((16 - b.bytesize % 16) % 16) end
+
+    def self.tag(otk, aad, ct)
+      poly1305(otk, aad + pad16(aad) + ct + pad16(ct) + [aad.bytesize, ct.bytesize].pack('Q<Q<'))
+    end
+
+    def self.encrypt(key, nonce24, plain, aad)
+      k = hchacha20(key, nonce24.byteslice(0, 16)); n = "\0\0\0\0".b + nonce24.byteslice(16, 8)
+      ct = xor(k, 1, n, plain.b)
+      ct + tag(block(k, 0, n).byteslice(0, 32), aad.b, ct)
+    end
+
+    def self.decrypt(key, nonce24, sealed, aad)
+      raise Error, 'too short to be sealed' if sealed.bytesize < 16
+      k = hchacha20(key, nonce24.byteslice(0, 16)); n = "\0\0\0\0".b + nonce24.byteslice(16, 8)
+      ct, t = sealed.byteslice(0, sealed.bytesize - 16), sealed.byteslice(-16, 16)
+      want = tag(block(k, 0, n).byteslice(0, 32), aad.b, ct)
+      raise Error, 'does not open: altered, the wrong key, or taken from another message' unless
+        want.bytes.zip(t.bytes).inject(0) { |d, (a, b)| d | (a ^ b) }.zero?
+      xor(k, 1, n, ct)
+    end
+  end
+
+  # The sealing keys an agent holds (keys/seal/NAME.key, from runumm key new).
+  class Keyring
+    WINDOW = 300
+
+    def initialize
+      @keys = {}
+      @seen = {}
+    end
+
+    def self.read_key(path)
+      kind, b64 = File.read(path).strip.split(':', 2)
+      raise Error, "#{path}: not a sealing key" unless kind == 'xchacha20' && b64
+      key = Base64.decode64(b64).b
+      raise Error, "#{path}: a sealing key is 32 bytes" unless key.bytesize == 32
+      key
+    end
+
+    def load(name, dir: 'keys/seal') add(name, Keyring.read_key(File.join(dir, "#{name}.key"))) end
+    def add(name, key) @keys[name] = key.b; self end
+    def include?(name) @keys.key?(name) end
+
+    def derive(name, purpose)
+      key = @keys[name] or raise Error, "no key '#{name}'"
+      OpenSSL::HMAC.digest('SHA256', key, "UMM-SEAL-#{purpose}")
+    end
+
+    def aad(mtype, subtype, name) "UMM-SEAL\0".b + [mtype, subtype].pack('l>l>') + name.b end
+
+    # A Sealed field holding fields, for a message (mtype, subtype).
+    def seal(name, mtype, subtype, fields, now: Time.now.to_f)
+      plain = UMM.encode_fields([Field.new(UTIME, [now.to_i, ((now % 1) * 1000).to_i, 0, 0].pack('Nnnnx2'), 0, 0)] + fields)
+      nonce = Random.urandom(24)
+      ct = XChaCha.encrypt(derive(name, 'ENC'), nonce, plain, aad(mtype, subtype, name))
+      Field.new(SEALED, UMM.encode_fields([UMM.string(name), Field.new(RAW, nonce, 0, 0),
+                                           Field.new(RAW, ct, 0, 0)]), 0, 0)
+    end
+
+    # The fields inside a Sealed field.  check_replay refuses one older than
+    # 5 minutes or opened before (for agents that act on seals).
+    def open(sealed, mtype, subtype, check_replay: false)
+      name_f, nonce_f, ct_f = UMM.decode_fields(sealed.value)
+      raise Error, 'not a well-formed Sealed field' unless ct_f && nonce_f.value.bytesize == 24
+      name = name_f.value.sub(/\0+\z/, '').force_encoding('UTF-8')
+      plain = XChaCha.decrypt(derive(name, 'ENC'), nonce_f.value, ct_f.value, aad(mtype, subtype, name))
+      fields = UMM.decode_fields(plain)
+      raise Error, 'no seal time inside' unless fields.first && fields.first.type == UTIME
+      if check_replay
+        secs, ms = fields.first.value.unpack('Nn')
+        age = Time.now.to_f - (secs + ms / 1000.0)
+        raise Error, "stale: sealed #{age.round} s ago" if age.abs > WINDOW
+        raise Error, 'replayed: this seal has been opened before' if @seen[nonce_f.value]
+        @seen[nonce_f.value] = Time.now.to_f
+      end
+      fields.drop(1)
+    end
+
+    # A message's fields with every Sealed field this keyring holds the key
+    # for opened in place.
+    def open_all(fields, mtype, subtype, check_replay: false)
+      fields.flat_map do |f|
+        if f.type == SEALED && include?(UMM.decode_fields(f.value).first.value.sub(/\0+\z/, ''))
+          open(f, mtype, subtype, check_replay: check_replay)
+        else
+          [f]
+        end
+      end
+    end
+
+    # The match token for a field's value (subscribe with it, or send it beside the seal).
+    def token(name, field, slot: 0)
+      tok = OpenSSL::HMAC.digest('SHA256', derive(name, 'TOKEN'),
+                                 [field.type, field.meta || 0].pack('NN') + field.value.b).byteslice(0, 16)
+      Field.new(RAW, tok, META_TOKEN + slot, 0)
+    end
+  end
+
   # A private key file written by `runumm identity new NAME` (keys/NAME.key).
   def self.read_key(path)
     kind, b64 = File.read(path).strip.split(':', 2)
@@ -217,14 +381,16 @@ module UMM
   end
 
   class Agent
-    attr_reader :name, :attach_id
+    attr_reader :name, :attach_id, :keyring
 
     # identity: prove this identity when attaching through an authenticating
     # link (umm_link --auth, port 5310), with key (32 bytes) or key_file
     # (default keys/NAME.key).
     def initialize(host: 'localhost', port: 5300, name: 'RubyAgent', mtype: 0,
-                   identity: nil, key: nil, key_file: nil)
+                   identity: nil, key: nil, key_file: nil, keys: [])
       @host, @port, @name, @mtype = host, port, name, mtype
+      @keyring = Keyring.new                     # sealing keys (--key NAME)
+      keys.each { |k| @keyring.load(k) }
       @identity = identity
       @key = key || (identity && UMM.read_key(key_file || "keys/#{identity}.key"))
       @subs = {}         # reg_id => block
@@ -399,7 +565,7 @@ module UMM
   def self.options(default_name, default_type = 0)
     require 'optparse'
     opts = { host: 'localhost', port: 5300, name: default_name, mtype: default_type, debug: false,
-             identity: nil, key_file: nil }
+             identity: nil, key_file: nil, keys: [] }
     OptionParser.new do |o|
       o.on('--router HOST')       { |v| opts[:host] = v }
       o.on('--port N', Integer)   { |v| opts[:port] = v }
@@ -408,6 +574,7 @@ module UMM
       o.on('--debug')             { opts[:debug] = true }
       o.on('--identity NAME')     { |v| opts[:identity] = v }   # prove it (port 5310)
       o.on('--key-file FILE')     { |v| opts[:key_file] = v }
+      o.on('--key NAME')          { |v| opts[:keys] << v }      # a sealing key, keys/seal/NAME.key
     end.parse!(ARGV)
     opts
   end

@@ -18,6 +18,7 @@ SRCS     = $(SRC_DIR)/umm_tlv.c    \
            $(SRC_DIR)/umm_msg.c    \
            $(SRC_DIR)/umm_agent.c  \
            $(SRC_DIR)/umm_ed25519.c \
+           $(SRC_DIR)/umm_seal.c   \
            $(SRC_DIR)/umm_router.c
 
 OBJS     = $(patsubst $(SRC_DIR)/%.c, $(OBJS_DIR)/%.o, $(SRCS))
@@ -38,7 +39,7 @@ $(LIB): $(OBJS)
 
 $(OBJS_DIR)/%.o: $(SRC_DIR)/%.c $(INC_DIR)/umm_types.h $(INC_DIR)/umm_tlv.h \
                                   $(INC_DIR)/umm_agent.h $(INC_DIR)/umm_router.h \
-                                  $(INC_DIR)/umm_ed25519.h
+                                  $(INC_DIR)/umm_ed25519.h $(INC_DIR)/umm_seal.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # ── router binary ─────────────────────────────────────────────────────────────
@@ -70,6 +71,12 @@ test-ed25519: $(OBJS_DIR)/test_ed25519
 $(OBJS_DIR)/test_ed25519: tests/test_ed25519.c $(LIB)
 	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
 
+test-seal: $(OBJS_DIR)/test_seal
+	$(OBJS_DIR)/test_seal
+
+$(OBJS_DIR)/test_seal: tests/test_seal.c $(LIB)
+	$(CC) $(CFLAGS) $< -o $@ -L$(OBJS_DIR) -lumm $(LDFLAGS)
+
 # ── clean ─────────────────────────────────────────────────────────────────────
 
 clean:
@@ -87,5 +94,6 @@ install: $(LIB) router
 	install -m 644 $(INC_DIR)/umm_tlv.h    $(PREFIX)/include/
 	install -m 644 $(INC_DIR)/umm_agent.h  $(PREFIX)/include/
 	install -m 644 $(INC_DIR)/umm_ed25519.h $(PREFIX)/include/
+	install -m 644 $(INC_DIR)/umm_seal.h $(PREFIX)/include/
 	install -m 644 $(INC_DIR)/umm_router.h $(PREFIX)/include/
 	install -m 755 $(OBJS_DIR)/umm_router_bin $(PREFIX)/bin/umm_router

@@ -24,6 +24,7 @@
 //! so a gateway can publish from a device thread while `run()` dispatches.
 
 pub mod ed25519;
+pub mod seal;
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -578,6 +579,9 @@ pub struct Options {
     pub identity: Option<String>,
     /// `--key-file FILE`: its private key (default keys/NAME.key)
     pub key_file: Option<String>,
+    /// `--key NAME` (repeatable): sealing keys, keys/seal/NAME.key —
+    /// load them with [`seal::Keyring::from_options`]
+    pub keys: Vec<String>,
     /// Arguments this parser did not recognise, for the agent's own use.
     pub rest: Vec<String>,
 }
@@ -590,7 +594,7 @@ impl Options {
     pub fn parse(args: impl IntoIterator<Item = String>, default_name: &str, default_type: i32) -> Options {
         let mut o = Options {
             host: "localhost".into(), port: 5300, name: default_name.into(),
-            mtype: default_type, debug: false, identity: None, key_file: None,
+            mtype: default_type, debug: false, identity: None, key_file: None, keys: Vec::new(),
             rest: Vec::new(),
         };
         if let Ok(r) = std::env::var("UMM_ROUTER") {
@@ -611,6 +615,7 @@ impl Options {
                 "--debug" => o.debug = true,
                 "--identity" => o.identity = Some(val(&mut it)),
                 "--key-file" => o.key_file = Some(val(&mut it)),
+                "--key" => o.keys.push(val(&mut it)),
                 _ => o.rest.push(a),
             }
         }
@@ -714,7 +719,7 @@ pub fn read_key(path: &str) -> io::Result<[u8; 32]> {
                                               format!("{path}: an ed25519 key is 32 bytes")))
 }
 
-fn base64_decode(s: &str) -> Vec<u8> {
+pub(crate) fn base64_decode(s: &str) -> Vec<u8> {
     const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let (mut out, mut acc, mut n) = (Vec::new(), 0u32, 0);
     for c in s.bytes() {
