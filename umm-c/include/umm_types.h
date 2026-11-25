@@ -278,7 +278,6 @@ typedef enum {
     MSG_SERIES       = 0x00010,
     MSG_SERIES_START = 0x00020,
     MSG_SERIES_END   = 0x00040,
-    MSG_RELAYED      = 0x00080,   /* republished by a relay: bridges never forward it */
     /* Relayed tier (security): bits 20-21, 0 = not relayed, 1 open,
      * 2 authenticated, 3 privileged — the original sender's tier as a
      * bridge declares it; the router uses the lower of this and the

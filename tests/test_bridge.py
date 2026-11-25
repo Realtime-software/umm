@@ -29,7 +29,8 @@ sys.path.insert(0, HERE)
 
 from umm.agent import UMMAgent                                    # noqa: E402
 from umm.core.messages import Channel                             # noqa: E402
-from umm.core.tlv import TLV_ROUTER_ID, decode_all                # noqa: E402
+from umm.core.tlv import (TLV_ROUTER_ID, decode_all, split_source_router,   # noqa: E402
+                          META_SOURCE_ROUTER)
 from umm.modules.bridge import (BridgeModule, ST_FORWARD_REQ,     # noqa: E402
                                 ST_FORWARD_ACK, ST_FORWARD_CANCEL, ST_STATUS,
                                 ST_STATUS_REPLY)
@@ -53,10 +54,7 @@ def _ints(msg) -> list:
 
 
 def _tag(msg):
-    tlvs = decode_all(msg.tdata.value)
-    if tlvs and tlvs[0].type_id == TLV_ROUTER_ID:
-        return RouterIdType().unpack(tlvs[0].value)
-    return None
+    return split_source_router(decode_all(msg.tdata.value))[1]
 
 
 def _i(v):
@@ -142,6 +140,34 @@ class BridgeTests(_BridgeFixture):
                          [(1, B_ID, [7], BRIDGE)])
         self.assertEqual(local, [])                                 # never on A's app bus
 
+    def test_source_router_comes_last_and_named(self) -> None:
+        """The copy is the message as sent, then RouterId[source-router]: a
+        subscriber's positional criteria line up with the original fields,
+        and a keyed criterion picks the source router out wherever it is."""
+        from umm.types._base import MatchOp
+        from umm.core.tlv import TLV
+        import struct
+        self.bridge(forwards_to_a=[(500, 1)])
+        over, from_b, from_c = [], [], []
+        w = self.agent(self.ra, 'Crit')
+        w.register(500, 1, over.append, channel=BRIDGE,
+                   match_tlvs=[IntType().make_subscription_tlv(5, MatchOp.GT)])
+        src = lambda sn: TLV(type_id=TLV_ROUTER_ID, value=struct.pack('!HH', *sn),
+                             meta=META_SOURCE_ROUTER)
+        w.register(500, 1, from_b.append, channel=BRIDGE, match_tlvs=[src(B_ID)])
+        w.register(500, 1, from_c.append, channel=BRIDGE, match_tlvs=[src((1, 3))])
+        pub = self.agent(self.rb, 'PubB')
+        time.sleep(0.5)
+        pub.send(500, 1, [_i(3), _i(9)])
+        pub.send(500, 1, [_i(7), _i(9)])
+        self.assertTrue(_wait_until(lambda: len(from_b) == 2, SETTLE))
+        time.sleep(0.5)
+        tlvs = decode_all(from_b[0].tdata.value)
+        self.assertEqual((tlvs[-1].type_id, tlvs[-1].meta), (TLV_ROUTER_ID, META_SOURCE_ROUTER))
+        self.assertEqual(_ints(from_b[0]), [3, 9])
+        self.assertEqual([_ints(m) for m in over], [[7, 9]])
+        self.assertEqual(from_c, [])
+
     def test_option_forward_to_b_any_subtype(self) -> None:
         self.bridge(forwards_to_b=[(500, 0)])
         got = self.watch(self.rb, 500)
@@ -204,9 +230,9 @@ class BridgeTests(_BridgeFixture):
         time.sleep(1.5)
         parser.terminate()
         out = parser.communicate(timeout=10)[0]
-        lines = [l for l in out.splitlines() if 'RouterId 1.2' in l]
+        lines = [l for l in out.splitlines() if 'RouterId[source-router] 1.2' in l]
         self.assertEqual(len(lines), 1, out)
-        self.assertIn('Int 3', lines[0])
+        self.assertIn('Int 3  RouterId[source-router] 1.2', lines[0])   # fields, then source
 
     def test_lifetime_renew_and_expiry(self) -> None:
         br = self.bridge()

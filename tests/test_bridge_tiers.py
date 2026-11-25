@@ -32,7 +32,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from umm.agent import UMMAgent                                   # noqa: E402
 from umm.core import ed25519, identity as I                      # noqa: E402
 from umm.core.messages import relay_tier, with_relay_tier       # noqa: E402
-from umm.core.tlv import decode_all                              # noqa: E402
+from umm.core.tlv import decode_all, split_source_router                              # noqa: E402
 
 from test_ruby_agent import free_port, wait_listening            # noqa: E402
 
@@ -118,8 +118,8 @@ class _BridgeTest:
 
     @staticmethod
     def who(m):
-        tl = decode_all(m.tdata.value)
-        return (m.subtype, tl[1].value.rstrip(b'\0').decode() if len(tl) > 1 else '')
+        tl = split_source_router(decode_all(m.tdata.value))[0]
+        return (m.subtype, tl[0].value.rstrip(b'\0').decode() if tl else '')
 
     def tearDown(self):
         for a in self.agents:

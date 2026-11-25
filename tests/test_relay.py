@@ -1,25 +1,26 @@
 """
-The relay (umm_relay): what a bridge brings to channel 7, put on the app bus
-without the RouterId, marked RELAYED so no bridge forwards it again.
+The relay (umm_relay): passes messages on under another mtype (and channel
+or subtype), fields, time and tier unchanged.
 
     python3 -m unittest tests.test_relay -v
 
-Two live routers, a bridge between them (in-process) and relay agents (as
-processes), on Python routers and on C routers (skipped unless built).
+On Python routers and C routers (skipped unless built); relay agents run as
+processes, the bridge in-process.
 
-- A relay from the options: a local agent on channel 1 gets the remote
-  message with its original fields; the channel-7 copy is still there.
-- Forwards both ways and relays on both routers: each message arrives once
-  on the other router and never comes back — no loop, no echo.
-- RelayRequest / RelayCancel / Status, and a relay from one router only.
-- The bridge's relayed tier is carried; a channel-7 message that is not a
-  bridge's copy (no RouterId) is not relayed.
+- Options: subtype kept unless a to-subtype is given; channel 7 → 1.
+- With a bridge: the copy's fields are as sent with RouterId[source-router]
+  last, so positional criteria on the relayed mtype line up; a relayed copy
+  is never forwarded back over the bridge.
+- Requests with named Ints: RelayAck, RelayRefused (no to-mtype, the same
+  mtype), Status, RelayCancel; the send tool can make one.
+- A relay never relays what it sent itself (5001→5002 and 5002→5001).
 """
 
 from __future__ import annotations
 
 import json
 import os
+import struct
 import subprocess
 import sys
 import time
@@ -31,132 +32,163 @@ sys.path.insert(0, ROOT)
 sys.path.insert(0, HERE)
 
 from umm.core.messages import MsgFlag                             # noqa: E402
+from umm.core.meta import (INT_META_MTYPE, INT_META_TO_MTYPE,     # noqa: E402
+                           INT_META_CHANNEL, INT_META_TO_CHANNEL, INT_META_TO_SUBTYPE)
+from umm.core.tlv import (TLV, TLV_INT, TLV_ROUTER_ID, decode_all,   # noqa: E402
+                          META_SOURCE_ROUTER)
 from umm.modules.relay import (ST_REQUEST, ST_ACK, ST_CANCEL,     # noqa: E402
-                               ST_STATUS, ST_STATUS_REPLY)
-from umm.types.builtin import RouterIdType                        # noqa: E402
+                               ST_STATUS, ST_STATUS_REPLY, ST_REFUSED)
+from umm.types._base import MatchOp                               # noqa: E402
+from umm.types.builtin import IntType                             # noqa: E402
 
-from test_bridge import (_BridgeFixture, _ints, _i, BRIDGE, A_ID, B_ID,   # noqa: E402
-                         SETTLE)
+from test_bridge import _BridgeFixture, _ints, _i, SETTLE         # noqa: E402
 from test_slow_subscriber import _wait_until                      # noqa: E402
 from test_size_limits import C_ROUTER                             # noqa: E402
 from test_basic_checks import _CRouterProc                        # noqa: E402
 
 RELAY = 21
-MT = 500
+
+
+def _n(v, meta):
+    return TLV(type_id=TLV_INT, value=struct.pack('!i', v), meta=meta)
+
+
+def _text(msg) -> str:
+    return decode_all(msg.tdata.value)[0].value.rstrip(b'\x00').decode()
 
 
 class RelayTests(_BridgeFixture):
 
-    def relay(self, router, *specs):
+    def relay(self, router, *pairs):
         args = [sys.executable, '-m', 'umm.modules.relay', '--router', '127.0.0.1',
                 '--port', str(router.port)]
-        for s in specs:
-            args += ['--relay', s]
+        for src, dst in pairs:
+            args += ['--relay', src, dst]
         p = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True)
         self.procs.append(p)
         self.assertIn('umm_relay', p.stdout.readline(), "relay did not start")
+        p.stdout.close()
         time.sleep(0.5)
         return p
 
-    def test_option_relay_puts_it_on_the_app_bus(self):
-        self.bridge(forwards_to_a=[(MT, 1)])
-        self.relay(self.ra, f'{MT},1')
-        local = self.watch(self.ra, MT, 1, channel=1, name='Local')
-        copies = self.watch(self.ra, MT, 1, name='Ch7')
+    def test_options_subtype_kept_or_changed(self):
+        self.relay(self.ra, ('5001', '5002'), ('5001,7', '5003,1'))
+        to2 = self.watch(self.ra, 5002, channel=1, name='W2')
+        to3 = self.watch(self.ra, 5003, channel=1, name='W3')
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        pub.send(5001, 7, [_i(4), _i(5)])
+        pub.send(5001, 8, [_i(6)])
+        self.assertTrue(_wait_until(lambda: len(to2) == 2 and to3, SETTLE))
+        time.sleep(0.5)
+        self.assertEqual(sorted((m.subtype, tuple(_ints(m))) for m in to2),
+                         [(7, (4, 5)), (8, (6,))])
+        self.assertEqual([(m.subtype, _ints(m), m.channel) for m in to3], [(1, [4, 5], 1)])
+
+    def test_bridged_copy_relayed_to_the_app_bus(self):
+        self.bridge(forwards_to_a=[(500, 1)])
+        self.relay(self.ra, ('7:500', '1:600'))
+        local = self.watch(self.ra, 600, channel=1, name='Local')
+        over5 = []
+        self.agent(self.ra, 'Crit').register(
+            600, 1, over5.append, match_tlvs=[IntType().make_subscription_tlv(5, MatchOp.GT)])
+        same_mtype = self.watch(self.ra, 500, channel=1, name='Same')
+        copies = self.watch(self.ra, 500, name='Ch7')
         pub = self.agent(self.rb, 'PubB')
         time.sleep(0.5)
-        pub.send(MT, 1, [_i(7), _i(8)])
-        self.assertTrue(_wait_until(lambda: local, SETTLE), "nothing relayed to the app bus")
+        pub.send(500, 1, [_i(3), _i(8)])
+        pub.send(500, 1, [_i(7), _i(8)])
+        self.assertTrue(_wait_until(lambda: len(local) == 2, SETTLE), "not relayed")
         time.sleep(0.5)
-        self.assertEqual(len(local), 1)
-        m = local[0]
-        self.assertEqual(_ints(m), [7, 8])                     # RouterId gone, fields as sent
-        self.assertTrue(m.flags & MsgFlag.RELAYED)
-        self.assertEqual(m.flags & MsgFlag.RELAY_TIER, copies[0].flags & MsgFlag.RELAY_TIER)
-        self.assertNotEqual(m.flags & MsgFlag.RELAY_TIER, 0)
-        self.assertEqual(len(copies), 1)                        # the copy is still on 7
+        self.assertEqual([_ints(m) for m in local], [[3, 8], [7, 8]])
+        self.assertEqual([_ints(m) for m in over5], [[7, 8]])    # positions line up
+        last = decode_all(local[0].tdata.value)[-1]
+        self.assertEqual((last.type_id, last.meta), (TLV_ROUTER_ID, META_SOURCE_ROUTER))
+        self.assertEqual(local[0].flags & MsgFlag.RELAY_TIER,
+                         copies[0].flags & MsgFlag.RELAY_TIER)
+        self.assertNotEqual(local[0].flags & MsgFlag.RELAY_TIER, 0)
+        self.assertEqual(same_mtype, [])
 
-    def test_both_ways_does_not_loop(self):
-        self.bridge(forwards_to_a=[(MT, 1)], forwards_to_b=[(MT, 1)])
-        self.relay(self.ra, f'{MT},1')
-        self.relay(self.rb, f'{MT},1')
-        a_local = self.watch(self.ra, MT, 1, channel=1, name='LocalA')
-        b_local = self.watch(self.rb, MT, 1, channel=1, name='LocalB')
-        b_ch7 = self.watch(self.rb, MT, 1, name='Ch7B')
-        pub = self.agent(self.rb, 'PubB')
+    def test_relayed_copy_not_forwarded_back(self):
+        self.bridge(forwards_to_a=[(500, 1)], forwards_to_b=[(600, 1)])
+        self.relay(self.ra, ('7:500', '1:600'))
+        relayed = self.watch(self.ra, 600, channel=1, name='Local')
+        back = self.watch(self.rb, 600, name='BackOnB')
+        pub_b, pub_a = self.agent(self.rb, 'PubB'), self.agent(self.ra, 'PubA')
         time.sleep(0.5)
-        pub.send(MT, 1, [_i(1)])
-        self.assertTrue(_wait_until(lambda: a_local, SETTLE))
-        time.sleep(2.0)
-        self.assertEqual(len(a_local), 1, "relayed more than once on A")
-        self.assertEqual(len(b_local), 1, "B's own message came back to B's app bus")
-        self.assertEqual(b_ch7, [], "the relayed message was forwarded back to B")
-
-    def test_request_cancel_status_and_source(self):
-        self.bridge(forwards_to_a=[(MT, 0)])
-        self.relay(self.ra)
-        local = self.watch(self.ra, MT, 0, channel=1, name='Local')
-        acks, status = [], []
-        asker = self.agent(self.ra, 'Asker')
-        asker.register(RELAY, ST_ACK, acks.append)
-        asker.register(RELAY, ST_STATUS_REPLY, status.append)
-        pub = self.agent(self.rb, 'PubB')
-        time.sleep(0.5)
-
-        # only from router 1.9: B (1.2) is not relayed
-        asker.send(RELAY, ST_REQUEST, [_i(MT), _i(2), RouterIdType.make_tlv(1, 9)])
-        self.assertTrue(_wait_until(lambda: acks, SETTLE), "no RelayAck")
-        self.assertEqual(_ints(acks[0]), [MT, 2])
-        time.sleep(0.3)
-        pub.send(MT, 2, [_i(1)])
+        pub_b.send(500, 1, [_i(1)])
+        self.assertTrue(_wait_until(lambda: relayed, SETTLE))
+        pub_a.send(600, 1, [_i(2)])                             # a local 600 still crosses
+        self.assertTrue(_wait_until(lambda: back, SETTLE))
         time.sleep(1.0)
-        self.assertEqual(local, [])
+        self.assertEqual([_ints(m)[0] for m in back], [2])
 
-        # from router 1.2, for any subtype
-        asker.send(RELAY, ST_REQUEST, [_i(MT), _i(0), RouterIdType.make_tlv(*B_ID)])
+    def test_requests(self):
+        self.relay(self.ra)
+        replies = {ST_ACK: [], ST_REFUSED: [], ST_STATUS_REPLY: []}
+        asker = self.agent(self.ra, 'Asker')
+        for st, lst in replies.items():
+            asker.register(RELAY, st, lst.append)
+        moved = self.watch(self.ra, 5002, channel=3, name='W')
+        pub = self.agent(self.ra, 'Pub')
         time.sleep(0.5)
-        pub.send(MT, 3, [_i(2)])
-        self.assertTrue(_wait_until(lambda: local, SETTLE))
-        self.assertEqual(_ints(local[0]), [2])
+
+        asker.send(RELAY, ST_REQUEST, [_n(5001, INT_META_MTYPE)])                # no to-mtype
+        asker.send(RELAY, ST_REQUEST, [_n(5001, INT_META_MTYPE), _n(5001, INT_META_TO_MTYPE)])
+        self.assertTrue(_wait_until(lambda: len(replies[ST_REFUSED]) == 2, SETTLE))
+        self.assertIn('to-mtype', _text(replies[ST_REFUSED][0]))
+        self.assertIn('differ', _text(replies[ST_REFUSED][1]))
+
+        req = [_n(5002, INT_META_TO_MTYPE), _n(3, INT_META_TO_CHANNEL),
+               _n(9, INT_META_TO_SUBTYPE), _n(5001, INT_META_MTYPE)]       # any order
+        asker.send(RELAY, ST_REQUEST, req)
+        self.assertTrue(_wait_until(lambda: replies[ST_ACK], SETTLE))
+        ack = {t.meta: IntType().unpack(t.value)
+               for t in decode_all(replies[ST_ACK][0].tdata.value)}
+        self.assertEqual(ack[INT_META_MTYPE], 5001)
+        self.assertEqual(ack[INT_META_CHANNEL], 1)
+        time.sleep(0.3)
+        pub.send(5001, 4, [_i(1)])
+        self.assertTrue(_wait_until(lambda: moved, SETTLE))
+        self.assertEqual((moved[0].subtype, moved[0].channel), (9, 3))
 
         asker.send(RELAY, ST_STATUS)
-        self.assertTrue(_wait_until(lambda: status, SETTLE))
-        doc = json.loads(_text(status[0]))
-        froms = sorted(r['from'] for r in doc['relays'])
-        self.assertEqual(froms, ['1.2', '1.9'])
+        self.assertTrue(_wait_until(lambda: replies[ST_STATUS_REPLY], SETTLE))
+        doc = json.loads(_text(replies[ST_STATUS_REPLY][0]))
+        self.assertEqual([(r['mtype'], r['to_mtype'], r['to_channel'], r['to_subtype'])
+                          for r in doc['relays']], [(5001, 5002, 3, 9)])
 
-        asker.send(RELAY, ST_CANCEL, [_i(MT), _i(0), RouterIdType.make_tlv(*B_ID)])
+        asker.send(RELAY, ST_CANCEL, req)
         time.sleep(0.5)
-        local.clear()
-        pub.send(MT, 3, [_i(3)])
+        moved.clear()
+        pub.send(5001, 4, [_i(2)])
         time.sleep(1.0)
-        self.assertEqual(local, [], "relayed after RelayCancel")
+        self.assertEqual(moved, [], "relayed after RelayCancel")
 
-    def test_only_a_bridges_copy_is_relayed(self):
-        self.relay(self.ra, f'{MT},1')
-        local = self.watch(self.ra, MT, 1, channel=1, name='Local')
+    def test_send_tool_request_with_names(self):
+        self.relay(self.ra)
+        got = self.watch(self.ra, 5102, channel=1, name='W')
+        r = subprocess.run([sys.executable, '-m', 'umm.tools.send', '--router', '127.0.0.1',
+                            '--port', str(self.ra.port), 'Relay,RelayRequest',
+                            'Int[mtype]', '5101', 'Int[to-mtype]', '5102'],
+                           cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         pub = self.agent(self.ra, 'Pub')
         time.sleep(0.5)
-        pub.send(MT, 1, [_i(5)], channel=BRIDGE)               # no RouterId in front
-        time.sleep(1.0)
-        self.assertEqual(local, [])
+        pub.send(5101, 1, [_i(5)])
+        self.assertTrue(_wait_until(lambda: got, SETTLE), r.stdout)
 
-    def test_bridge_skips_relayed_messages(self):
-        self.bridge(forwards_to_b=[(MT, 1)])
-        got = self.watch(self.rb, MT, 1)
+    def test_never_relays_its_own_output(self):
+        self.relay(self.ra, ('5001', '5002'), ('5002', '5001'))
+        a = self.watch(self.ra, 5001, channel=1, name='WA')
+        b = self.watch(self.ra, 5002, channel=1, name='WB')
         pub = self.agent(self.ra, 'Pub')
         time.sleep(0.5)
-        pub.send(MT, 1, [_i(1)], flags=int(MsgFlag.RELAYED))
-        pub.send(MT, 1, [_i(2)])
-        self.assertTrue(_wait_until(lambda: got, SETTLE))
-        time.sleep(0.5)
-        self.assertEqual([_ints(m)[0] for m in got], [2])
-
-
-def _text(msg) -> str:
-    from umm.core.tlv import decode_all
-    return decode_all(msg.tdata.value)[0].value.rstrip(b'\x00').decode()
+        pub.send(5001, 1, [_i(1)])
+        self.assertTrue(_wait_until(lambda: b, SETTLE))
+        time.sleep(1.0)
+        self.assertEqual((len(a), len(b)), (1, 1))
 
 
 class PythonRouterRelayTest(RelayTests, unittest.TestCase):

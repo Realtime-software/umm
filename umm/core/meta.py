@@ -84,6 +84,16 @@ INT_META_INDEX       = 4   # a 0-based index or position
 INT_META_PRIORITY    = 5   # a priority level
 INT_META_VERSION     = 6   # a version number
 INT_META_FLAGS       = 7   # a bitmask of flags
+# The relay's requests (umm_relay): where from and where to
+INT_META_CHANNEL     = 8   # a channel
+INT_META_MTYPE       = 9   # a message type
+INT_META_SUBTYPE     = 10  # a subtype
+INT_META_TO_CHANNEL  = 11  # the channel to send on
+INT_META_TO_MTYPE    = 12  # the message type to send as
+INT_META_TO_SUBTYPE  = 13  # the subtype to send as
+
+# Meta values for RouterId (type_id = 17)
+ROUTERID_META_SOURCE = 1   # the router a bridged copy came from (the bridge adds it last)
 
 # Meta values for Bool (type_id = 7)
 BOOL_META_ENABLED    = 1   # enabled/disabled flag
@@ -158,6 +168,16 @@ class MetaRegistry:
             self.register(tid, INT_META_PRIORITY,   "priority")
             self.register(tid, INT_META_VERSION,    "version")
             self.register(tid, INT_META_FLAGS,      "flags")
+            self.register(tid, INT_META_CHANNEL,    "channel")
+            self.register(tid, INT_META_MTYPE,      "mtype")
+            self.register(tid, INT_META_SUBTYPE,    "subtype")
+            self.register(tid, INT_META_TO_CHANNEL, "to-channel")
+            self.register(tid, INT_META_TO_MTYPE,   "to-mtype")
+            self.register(tid, INT_META_TO_SUBTYPE, "to-subtype")
+
+        # RouterId meta
+        from ..core.tlv import TLV_ROUTER_ID
+        self.register(TLV_ROUTER_ID, ROUTERID_META_SOURCE, "source-router")
 
         # Bool meta
         self.register(TLV_BOOL, BOOL_META_ENABLED,   "enabled")

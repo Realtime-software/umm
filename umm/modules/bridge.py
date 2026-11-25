@@ -23,13 +23,14 @@ from one of two places, and neither depends on who asked:
   mtype and subtype); repeating a request renews it.  The send tool works.
 
 Each forwarded copy is published on the destination router's channel 7
-(BRIDGE) with the source router's RouterId TLV in front of the original
-fields, so it never mixes with local traffic.  Anything subscribed there
-receives it — a parser with ``--channel 7``, an agent subscribing on channel
-7.  A copy whose first field is already a RouterId is never forwarded
-again: every forward is one hop, so rings of routers cannot loop.  Nor
-is a message marked RELAYED — one a relay (umm_relay) republished on the
-app bus from a copy — so forwards and relays both ways cannot loop.
+(BRIDGE), its fields as sent followed by the source router's RouterId, named
+"source-router" (meta 1).  Receivers that match or read fields by position
+see the message as it was sent; one that cares where it came from looks at
+the named field.  Anything subscribed there receives it — a parser with
+``--channel 7``, an agent subscribing on channel 7 — and the relay
+(umm_relay) can pass it on to the app bus.  A message that already carries
+a source-router is never forwarded again, wherever it is published: every
+forward is one hop, so rings of routers, and relays, cannot loop.
 
 Who may ask the bridge for what is a matter for [permissions] (e.g.
 ``11,101 = authenticated``), not for the bridge.  A project that wants its
@@ -65,9 +66,10 @@ from typing import Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, reply_channel
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec
-from ..core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_ROUTER_ID
+from ..core.tlv import (TLV, decode_all, TLV_INT, TLV_STRING, source_router_tlv,
+                        split_source_router)
 from ..core.messages import (MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel,
-                             MsgFlag, relay_tier, with_relay_tier)
+                             relay_tier, with_relay_tier)
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin
 
 logger = logging.getLogger(__name__)
@@ -95,7 +97,7 @@ BRIDGE_CAPABILITY = make_capability(
     mtype       = MType.BRIDGE,
     description = 'Joins two routers by forwarding chosen messages: from its options '
                   '(--forward-to-a / --forward-to-b) or ForwardRequests from any agent. '
-                  'Copies arrive on channel 7 with the source RouterId in front.',
+                  'Copies arrive on channel 7: the fields as sent, then RouterId[source-router].',
     subtypes    = [
         SubtypeSpec(subtype=ST_FORWARD_REQ, name='ForwardRequest', direction='in',
                     description='Forward the far router\'s app-bus messages Int(mtype) '
@@ -542,15 +544,13 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
 
     def _forward(self, f: Forward, msg: UMMMsg) -> None:
         src, dst = self._sides[self._other(f.to)], self._sides[f.to]
-        if msg.flags & MsgFlag.RELAYED:
-            return            # a relay put it here from another router: not again
         try:
             tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
         except Exception as exc:
             logger.warning("Bridge: undecodable message mtype=%d from %s: %s",
                            msg.mtype, src.label, exc)
             return
-        if tlvs and tlvs[0].type_id == TLV_ROUTER_ID:
+        if split_source_router(tlvs)[1] is not None:
             return            # already bridged once — one hop only, so no loops
         # two forwards that overlap (5001,0 and 5001,102) see one message twice
         ident = (msg.origin.router, msg.origin.id, msg.msg_id)
@@ -559,12 +559,12 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             return
         recent.append(ident)
         site, node = _router_tuple(src.router_id)
-        tag = TLV(type_id=TLV_ROUTER_ID, value=struct.pack('!HH', site, node))
+        tag = source_router_tlv(site, node)
         tier = (src.tier_of(msg.origin.id) if msg.origin.router == src.router_id else 'open')
         carried = relay_tier(msg.flags)
         if carried and _RANK[carried] < _RANK[tier]:
             tier = carried
-        dst.send_async(msg.mtype, msg.subtype, [tag] + tlvs, BRIDGE_CH,
+        dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], BRIDGE_CH,
                        with_relay_tier(0, tier))
         self._note_router((site, node), src.label)
 

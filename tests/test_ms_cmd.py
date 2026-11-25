@@ -359,8 +359,8 @@ class UmmCmdTest(_Base):
         self.run_cmd(w, 11, 'echo from-b | umm_ms')
         self.assertTrue(_wait_until(lambda: exits and lines, 10),
                         f"exits={len(exits)} lines={len(lines)}")
-        self.assertEqual(fields(lines[0])[1:], [11, 1, 'from-b'])   # after the RouterId tag
-        self.assertEqual(fields(exits[0])[1], 11)
+        self.assertEqual(fields(lines[0])[:3], [11, 1, 'from-b'])   # the RouterId comes last
+        self.assertEqual(fields(exits[0])[0], 11)
 
     def test_old_from_router_option_is_accepted(self):
         p = subprocess.run([os.path.join(BIN, 'umm_cmd'), '--allow-any', '--from-router', '1.1',

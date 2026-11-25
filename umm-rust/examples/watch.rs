@@ -3,7 +3,7 @@
 //!   watch MTYPE [SUBTYPE] [--channel N] [--count N] [--router HOST:PORT]
 //!
 //! SUBTYPE 0 (the default) means any. --channel 7 watches what a bridge
-//! forwards from another router (Volume 2, §8.10): each copy starts with
+//! forwards from another router (Volume 2, §8.10): each copy ends with
 //! that router's RouterId. Each line shows mtype, subtype, the router it
 //! came from, and the fields.
 //! With --key NAME, sealed fields made with that key are opened and shown as
@@ -62,7 +62,7 @@ fn main() -> std::io::Result<()> {
     let mut seen = 0usize;
     let print = move |msg: &umm::Message, _: &umm::Bus| {
         let src = msg.from_router().map_or("local".to_string(), |(s, n)| format!("{s}.{n}"));
-        let fields: Vec<String> = msg.fields.iter().skip(msg.from_router().is_some() as usize).map(|f| {
+        let fields: Vec<String> = msg.original_fields().iter().map(|f| {
             if f.type_id != SEALED {
                 return show(f);
             }
