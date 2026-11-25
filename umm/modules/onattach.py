@@ -1,0 +1,191 @@
+"""
+umm.modules.onattach — messages for an agent each time it attaches
+==================================================================
+An agent that is told what to do by messages — the bridge (ForwardRequest),
+the relay (RelayRequest), the feed agent (AddFeed) — keeps what it was told
+only while it runs.  So the supervisor sends an agent's startup messages
+every time that agent attaches: when it starts, after each restart, and for
+agents already attached when the supervisor itself starts.
+
+They come from ``startup_msg`` lines in the agent's section of umm.conf (or
+umm.local.conf), the same syntax as a group's startup messages and the send
+tool's::
+
+    [agent.bridge-pi]
+    startup_msg   = Bridge,ForwardRequest Int 5001 Int 0
+    startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
+
+runumm compiles them into one file for the supervisor (``--startup-messages``):
+one line per message, ``NAME<TAB>message``.  NAME is the agent's process
+name; an attaching agent whose name is NAME, or NAME followed by ``-`` (the
+bridge's NAME-A) or ``@`` (an identity), gets NAME's messages.
+
+Before sending, the supervisor waits (up to 10 s) until the agent has
+subscribed to the message's mtype and subtype, asking the router (ListSubs),
+so nothing is sent before the agent is listening.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import struct
+import threading
+import time
+from typing import Dict, List, Optional, Tuple
+
+from ..core.messages import Channel, MType, UMMSubType
+from ..core.tlv import TLV, TLV_INT, decode_all
+
+logger = logging.getLogger(__name__)
+
+READY_TIMEOUT = 10.0
+SVC = int(Channel.SERVICE)
+
+
+def load(path) -> Dict[str, List[str]]:
+    """The compiled file: agent name → its message lines."""
+    out: Dict[str, List[str]] = {}
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            line = line.rstrip('\n')
+            if not line.strip() or line.lstrip().startswith('#') or '\t' not in line:
+                continue
+            name, msg = line.split('\t', 1)
+            out.setdefault(name.strip(), []).append(msg.strip())
+    return out
+
+
+def compiled(by_agent: Dict[str, List[str]]) -> str:
+    lines = ["# UMM agent startup messages — compiled by runumm from startup_msg; do not edit"]
+    for name, msgs in sorted(by_agent.items()):
+        lines += [f"{name}\t{m}" for m in msgs]
+    return '\n'.join(lines) + '\n'
+
+
+def _lifecycle(msg) -> Tuple[int, str]:
+    """(attach id, process name) from AgentAttached / AgentReattached."""
+    aid, name = 0, ''
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        if t.type_id == 12 and len(t.value) >= 8:
+            aid = struct.unpack_from('!I', t.value, 4)[0]
+        elif t.type_id in (8, 15):                      # Char, LogId
+            name = t.value.split(b'\x00')[0].decode('utf-8', 'replace')
+    return aid, name
+
+
+class OnAttach:
+    """Sends each agent's startup messages whenever it attaches."""
+
+    def __init__(self, client, messages: Dict[str, List[str]]) -> None:
+        from ..tools.send import parse_message
+        self.client = client
+        self.parsed: Dict[str, List[Tuple[str, int, int, List[TLV]]]] = {}
+        for name, lines in messages.items():
+            for line in lines:
+                try:
+                    mt, st, tlvs = parse_message(line)
+                except Exception as exc:
+                    logger.error("startup_msg for %s not understood (%r): %s", name, line, exc)
+                    continue
+                self.parsed.setdefault(name, []).append((line, mt, st, tlvs))
+        self._subs: Dict[int, list] = {}
+        self._agents: Optional[list] = None
+        self._cv = threading.Condition()
+
+    def start(self) -> None:
+        if not self.parsed:
+            return
+        c = self.client
+        for st in (UMMSubType.AGENT_ATTACHED, UMMSubType.AGENT_REATTACHED):
+            c.register(int(MType.UMM), int(st), self._on_attached)
+        c.register(int(MType.UMM), int(UMMSubType.LIST_SUBS_RESPONSE), self._on_subs,
+                   channel=SVC)
+        c.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents,
+                   channel=SVC)
+        threading.Thread(target=self._already_attached, daemon=True,
+                         name='onattach-initial').start()
+        logger.info("Startup messages for %d agent(s): %s", len(self.parsed),
+                    ', '.join(sorted(self.parsed)))
+
+    def _owner(self, proc_name: str) -> Optional[str]:
+        for name in self.parsed:
+            if proc_name == name or proc_name.startswith((name + '-', name + '@')):
+                return name
+        return None
+
+    # ── router replies ───────────────────────────────────────────────────────
+
+    def _on_subs(self, msg) -> None:
+        if msg.origin.id != 0:
+            return
+        try:
+            doc = json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00'))
+        except Exception:
+            return
+        if 'attach_id' in doc:
+            with self._cv:
+                self._subs[doc['attach_id']] = doc.get('subscriptions', [])
+                self._cv.notify_all()
+
+    def _on_agents(self, msg) -> None:
+        if msg.origin.id != 0:
+            return
+        try:
+            doc = json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00'))
+        except Exception:
+            return
+        with self._cv:
+            self._agents = doc.get('agents', [])
+            self._cv.notify_all()
+
+    # ── attaching ────────────────────────────────────────────────────────────
+
+    def _on_attached(self, msg) -> None:
+        aid, proc = _lifecycle(msg)
+        name = self._owner(proc)
+        if name and aid:
+            threading.Thread(target=self._deliver, args=(name, aid, proc), daemon=True,
+                             name=f'onattach-{proc}').start()
+
+    def _already_attached(self) -> None:
+        """Agents attached before the supervisor started get theirs too."""
+        time.sleep(0.5)
+        with self._cv:
+            self._agents = None
+        # never send while holding the lock the reply handler needs
+        self.client.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS), channel=SVC)
+        with self._cv:
+            if not self._cv.wait_for(lambda: self._agents is not None, timeout=5):
+                return
+            agents = list(self._agents)
+        for a in agents:
+            name = self._owner(a.get('name', ''))
+            if name and a.get('online', True) and a.get('attach_id'):
+                threading.Thread(target=self._deliver, args=(name, a['attach_id'], a['name']),
+                                 daemon=True).start()
+
+    def _listening(self, aid: int, mt: int, st: int) -> bool:
+        with self._cv:
+            self._subs.pop(aid, None)
+        self.client.send(int(MType.UMM), int(UMMSubType.LIST_SUBS),
+                         [TLV(type_id=TLV_INT, value=struct.pack('!i', aid))], channel=SVC)
+        with self._cv:
+            if not self._cv.wait_for(lambda: aid in self._subs, timeout=2):
+                return False
+            subs = self._subs[aid]
+        return any(s.get('mtype') == mt and s.get('subtype') in (st, 0) for s in subs)
+
+    def _deliver(self, name: str, aid: int, proc: str) -> None:
+        for line, mt, st, tlvs in self.parsed.get(name, []):
+            deadline = time.monotonic() + READY_TIMEOUT
+            while not self._listening(aid, mt, st):
+                if time.monotonic() > deadline:
+                    logger.warning("%s is not subscribed to %d,%d — sending anyway", proc, mt, st)
+                    break
+                time.sleep(0.3)
+            try:
+                self.client.send(mt, st, tlvs or None)
+                logger.info("Startup message for %s: %s", proc, line)
+            except Exception as exc:
+                logger.warning("Startup message for %s failed (%s): %s", proc, line, exc)

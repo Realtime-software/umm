@@ -53,26 +53,53 @@ def _n(v, meta):
     return TLV(type_id=TLV_INT, value=struct.pack('!i', v), meta=meta)
 
 
+def _named(src, dst):
+    """'[CH:]MTYPE[,SUBTYPE]' pair → a RelayRequest's named Ints."""
+    from umm.core.meta import INT_META_SUBTYPE
+    def end(t):
+        ch, _, rest = t.rpartition(':')
+        mt, _, st = rest.partition(',')
+        return int(ch or 1), int(mt), (int(st) if st else None)
+    ch, mt, st = end(src)
+    tch, tmt, tst = end(dst)
+    out = [_n(ch, INT_META_CHANNEL), _n(mt, INT_META_MTYPE), _n(tch, INT_META_TO_CHANNEL),
+           _n(tmt, INT_META_TO_MTYPE)]
+    if st is not None:
+        out.append(_n(st, INT_META_SUBTYPE))
+    if tst is not None:
+        out.append(_n(tst, INT_META_TO_SUBTYPE))
+    return out
+
+
 def _text(msg) -> str:
     return decode_all(msg.tdata.value)[0].value.rstrip(b'\x00').decode()
 
 
 class RelayTests(_BridgeFixture):
 
-    def relay(self, router, *pairs):
+    def relay(self, router, *pairs, name='umm_relay'):
+        """A relay agent on router, given each (FROM, TO) — '[CH:]MTYPE[,SUBTYPE]' —
+        by a RelayRequest."""
         args = [sys.executable, '-m', 'umm.modules.relay', '--router', '127.0.0.1',
-                '--port', str(router.port)]
-        for src, dst in pairs:
-            args += ['--relay', src, dst]
+                '--port', str(router.port), '--name', name]
         p = subprocess.Popen(args, cwd=ROOT, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, text=True)
         self.procs.append(p)
         self.assertIn('umm_relay', p.stdout.readline(), "relay did not start")
         p.stdout.close()
         time.sleep(0.5)
+        if pairs:
+            acks = []
+            asker = self.agent(router, 'Setup')
+            asker.register(RELAY, ST_ACK, acks.append)
+            time.sleep(0.3)
+            for src, dst in pairs:
+                asker.send(RELAY, ST_REQUEST, _named(src, dst))
+            self.assertTrue(_wait_until(lambda: len(acks) == len(pairs), SETTLE))
+            time.sleep(0.3)
         return p
 
-    def test_options_subtype_kept_or_changed(self):
+    def test_subtype_kept_or_changed(self):
         self.relay(self.ra, ('5001', '5002'), ('5001,7', '5003,1'))
         to2 = self.watch(self.ra, 5002, channel=1, name='W2')
         to3 = self.watch(self.ra, 5003, channel=1, name='W3')
@@ -189,6 +216,41 @@ class RelayTests(_BridgeFixture):
         self.assertTrue(_wait_until(lambda: b, SETTLE))
         time.sleep(1.0)
         self.assertEqual((len(a), len(b)), (1, 1))
+
+
+    def test_relay_option_refused_with_the_replacement(self):
+        r = subprocess.run([sys.executable, '-m', 'umm.modules.relay', '--relay', '5001', '5002'],
+                           cwd=ROOT, capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('startup_msg = Relay,RelayRequest', r.stderr)
+
+    def test_startup_messages_resent_on_every_attach(self):
+        """The supervisor's OnAttach: sent when the agent attaches, again after
+        it restarts, and to one already attached when it starts."""
+        from umm.agent import UMMAgent
+        from umm.modules.onattach import OnAttach
+        line = 'Relay,RelayRequest Int[mtype] 5201 Int[to-mtype] 5202'
+        first = self.relay(self.ra, name='RelayX')                  # attached before
+        sup = UMMAgent(host='127.0.0.1', port=self.ra.port, process_name='Sup')
+        sup.connect()
+        self.agents.append(sup)
+        OnAttach(sup, {'RelayX': [line]}).start()
+        got = self.watch(self.ra, 5202, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+
+        def works(n):
+            deadline = time.time() + 12
+            while time.time() < deadline:
+                pub.send(5201, 1, [_i(n)])
+                if _wait_until(lambda: any(_ints(m) == [n] for m in got), 1.0):
+                    return True
+            return False
+
+        self.assertTrue(works(1), "not sent to an agent already attached")
+        first.kill(); first.wait()
+        time.sleep(1.0)
+        self.relay(self.ra, name='RelayX')                          # a restart
+        self.assertTrue(works(2), "not sent again after the restart")
 
 
 class PythonRouterRelayTest(RelayTests, unittest.TestCase):

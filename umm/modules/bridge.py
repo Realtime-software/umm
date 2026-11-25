@@ -6,21 +6,23 @@ one to the other.  It is an ordinary agent on each router (mtype 11 on A,
 111 on B by default); the routers know nothing about it.
 
 What it forwards is a list of *forwards*, each "bring (mtype, subtype) from
-the far router's app bus to this router" (subtype 0 = any).  A forward comes
-from one of two places, and neither depends on who asked:
-
-- **The bridge's options**, like a timer's configuration::
-
-      --forward-to-a 9300,0       # router B's 9300 messages, to A
-      --forward-to-b 9300,101     # router A's 9300,101, to B
-
-  These last as long as the bridge runs.
+one router's app bus to the other" (subtype 0 = any).  Forwards are made by
+messages — a timer's requests are the model — and never depend on who
+asked:
 
 - **A ForwardRequest** sent to the bridge on either router —
-  ``Int(mtype) Int(subtype) [Int(seconds)]`` — forwards those messages to
-  that router, for that many seconds (0 or none = until cancelled).  Any
-  agent may send one and any agent may cancel one (ForwardCancel, same
-  mtype and subtype); repeating a request renews it.  The send tool works.
+  ``Int(mtype) Int(subtype) [Int(seconds)] [Bool[outgoing] true]`` —
+  forwards the far router's messages to that router (with outgoing, that
+  router's messages to the far one), for that many seconds (0 or none =
+  until cancelled).  Any agent may send one and any agent may cancel one
+  (ForwardCancel, same fields); repeating a request renews it.
+
+- The forwards a system always wants are ``startup_msg`` lines in the
+  bridge's section of umm.conf: the supervisor sends them each time the
+  bridge attaches, so they come back after a restart::
+
+      startup_msg   = Bridge,ForwardRequest Int 9300 Int 0
+      startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
 
 Each forwarded copy is published on the destination router's channel 7
 (BRIDGE), its fields as sent followed by the source router's RouterId, named
@@ -49,7 +51,7 @@ the connection is then re-made and the forwards re-established.
 Running standalone::
 
     python -m umm.modules.bridge --router-a localhost:5300 \\
-        --router-b 192.168.1.2:5300 --forward-to-a 5001,0
+        --router-b 192.168.1.2:5300
 """
 
 from __future__ import annotations
@@ -95,22 +97,23 @@ APP_CH    = int(Channel.APP)
 BRIDGE_CAPABILITY = make_capability(
     what        = 'Bridge',
     mtype       = MType.BRIDGE,
-    description = 'Joins two routers by forwarding chosen messages: from its options '
-                  '(--forward-to-a / --forward-to-b) or ForwardRequests from any agent. '
-                  'Copies arrive on channel 7: the fields as sent, then RouterId[source-router].',
+    description = 'Joins two routers by forwarding the messages ForwardRequests from any '
+                  'agent ask for. Copies arrive on channel 7: the fields as sent, then '
+                  'RouterId[source-router].',
     subtypes    = [
         SubtypeSpec(subtype=ST_FORWARD_REQ, name='ForwardRequest', direction='in',
                     description='Forward the far router\'s app-bus messages Int(mtype) '
                                 'Int(subtype) (0 = any) to this router, on channel 7, for '
-                                'Int(seconds) (optional; 0 = until cancelled). Repeating '
-                                'renews it.',
+                                'Int(seconds) (optional; 0 = until cancelled); with '
+                                'Bool[outgoing] true, this router\'s to the far one. '
+                                'Repeating renews it.',
                     response_subtype=ST_FORWARD_ACK),
         SubtypeSpec(subtype=ST_FORWARD_ACK, name='ForwardAck', direction='out',
                     description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
                                 '0 if not connected).', responds_to=ST_FORWARD_REQ),
         SubtypeSpec(subtype=ST_FORWARD_CANCEL, name='ForwardCancel', direction='in',
                     description='Stop forwarding Int(mtype) Int(subtype) to this router '
-                                '(a forward made by request; the bridge\'s own options stay).'),
+                                '(Bool[outgoing] true: from it).'),
         SubtypeSpec(subtype=ST_STATUS, name='Status', direction='in',
                     description='Ask for the bridge\'s status.',
                     response_subtype=ST_STATUS_REPLY),
@@ -137,6 +140,15 @@ def _int_tlv(v: int) -> TLV:
     return TLV(type_id=TLV_INT, value=struct.pack('!i', v))
 
 
+def _outgoing(msg: UMMMsg) -> bool:
+    """Bool[outgoing] true: forward this router's messages to the far router."""
+    from ..core.meta import BOOL_META_OUTGOING
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        if t.type_id == 7 and t.meta == BOOL_META_OUTGOING:
+            return bool(t.value) and t.value[0] != 0
+    return False
+
+
 def _ints(msg: UMMMsg) -> List[int]:
     out: List[int] = []
     if msg.tdata.value:
@@ -145,14 +157,6 @@ def _ints(msg: UMMMsg) -> List[int]:
                 out.append(struct.unpack_from('!i', t.value)[0])
     return out
 
-
-def parse_spec(text: str) -> Tuple[int, int]:
-    """'9300,101' → (9300, 101); '9300' or '9300,0' → any subtype."""
-    mt, _, st = text.partition(',')
-    try:
-        return int(mt, 0), int(st, 0) if st else 0
-    except ValueError:
-        raise ValueError(f"{text!r}: give MTYPE,SUBTYPE (SUBTYPE 0 = any)")
 
 
 def set_keepalive(agent: UMMAgent, seconds: float) -> None:
@@ -334,7 +338,7 @@ class Forward:
     to:      str                    # 'A' or 'B': where the copies are published
     mtype:   int
     subtype: int                    # 0 = any
-    source:  str                    # 'options' or 'request'
+    source:  str                    # 'program' (made by an embedding program) or 'request'
     expires: Optional[float] = None  # monotonic time; None = until cancelled
     reg_id:  Optional[int] = None    # the bridge's subscription on the other side
 
@@ -361,6 +365,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                  debug: bool = False, name: str = 'UMMBridge',
                  reconnect_delay: float = RECONNECT_DELAY,
                  keepalive: float = KEEPALIVE,
+                 # forwards a program embedding the bridge makes at start (and
+                 # tests); a running system makes them with ForwardRequests
                  forwards_to_a: Optional[List[Tuple[int, int]]] = None,
                  forwards_to_b: Optional[List[Tuple[int, int]]] = None,
                  identity_a: Optional[str] = None, key_file_a: Optional[str] = None,
@@ -378,7 +384,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         self._forwards: Dict[Tuple[str, int, int], Forward] = {}
         for to, specs in (('A', forwards_to_a or []), ('B', forwards_to_b or [])):
             for mt, st in specs:
-                f = Forward(to, mt, st, 'options')
+                f = Forward(to, mt, st, 'program')
                 self._forwards[f.key] = f
         self._seen: Dict[Tuple[int, int], Tuple[float, str]] = {}
         self._recent: Dict[str, collections.deque] = {'A': collections.deque(maxlen=256),
@@ -527,7 +533,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         mtype, subtype, seconds = ints[0], ints[1], max(0, ints[2])
         if mtype == 0:
             return                                       # "everything" is not a forward
-        self.add_forward(label, mtype, subtype, seconds)
+        to = self._other(label) if _outgoing(msg) else label
+        self.add_forward(to, mtype, subtype, seconds)
         far = self._sides[self._other(label)]
         side = self._sides[label]
         side.send_async(side.mtype, ST_FORWARD_ACK,
@@ -536,7 +543,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
 
     def _on_forward_cancel(self, label: str, msg: UMMMsg) -> None:
         ints = _ints(msg) + [0, 0]
-        if not self.cancel_forward(label, ints[0], ints[1]):
+        to = self._other(label) if _outgoing(msg) else label
+        if not self.cancel_forward(to, ints[0], ints[1]):
             logger.info("Bridge: ForwardCancel %d,%d to %s — no such request (forwards from "
                         "the bridge's options stay)", ints[0], ints[1], label)
 
@@ -643,11 +651,9 @@ def _main() -> None:
                     help=f'mtype on Router A (default: {MType.BRIDGE})')
     ap.add_argument('--mtype-b', type=int, default=111, metavar='N',
                     help='mtype on Router B (default: 111)')
-    ap.add_argument('--forward-to-a', action='append', default=[], metavar='MTYPE,SUBTYPE',
-                    help="Forward router B's MTYPE,SUBTYPE (0 = any) to router A, for as long "
-                         "as the bridge runs; repeatable")
-    ap.add_argument('--forward-to-b', action='append', default=[], metavar='MTYPE,SUBTYPE',
-                    help="Forward router A's MTYPE,SUBTYPE to router B; repeatable")
+    # Retired: forwards are ForwardRequests (startup_msg lines in umm.conf)
+    for old in ('--forward-to-a', '--forward-to-b'):
+        ap.add_argument(old, action='append', default=[], help=argparse.SUPPRESS)
     ap.add_argument('--name', default='UMMBridge', metavar='NAME',
                     help='Process name prefix (default: UMMBridge)')
     ap.add_argument('--keepalive', type=float, default=KEEPALIVE, metavar='SECS',
@@ -675,23 +681,22 @@ def _main() -> None:
     if any(v is not None for v in (args.hb_interval, args.hb_timeout, args.reconcile_interval)):
         logger.warning("--hb-interval, --hb-timeout and --reconcile-interval are no longer "
                        "used: the bridge uses TCP keepalive (--keepalive) and forwards only "
-                       "what --forward-to-a/-b and ForwardRequests ask for")
+                       "what ForwardRequests ask for")
 
     def parse_addr(s: str) -> Tuple[str, int]:
         parts = s.rsplit(':', 1)
         return parts[0], int(parts[1]) if len(parts) > 1 else 5300
 
-    try:
-        to_a = [parse_spec(s) for s in args.forward_to_a]
-        to_b = [parse_spec(s) for s in args.forward_to_b]
-    except ValueError as exc:
-        ap.error(str(exc))
+    if args.forward_to_a or args.forward_to_b:
+        ap.error("--forward-to-a and --forward-to-b are no longer options: forwards are "
+                 "ForwardRequests.  Give them as startup_msg lines in the bridge's umm.conf "
+                 "section, e.g.\n  startup_msg = Bridge,ForwardRequest Int 5001 Int 0\n"
+                 "  startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true")
     host_a, port_a = parse_addr(args.router_a)
     host_b, port_b = parse_addr(args.router_b)
     bridge = BridgeModule(host_a=host_a, port_a=port_a, host_b=host_b, port_b=port_b,
                           mtype_a=args.mtype_a, mtype_b=args.mtype_b, debug=args.debug,
                           name=args.name, keepalive=args.keepalive,
-                          forwards_to_a=to_a, forwards_to_b=to_b,
                           identity_a=args.identity_a, key_file_a=args.key_file_a,
                           identity_b=args.identity_b, key_file_b=args.key_file_b)
     try:

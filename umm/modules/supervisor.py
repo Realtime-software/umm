@@ -482,6 +482,14 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                               self._on_agent_detached,
                               dont_send_self=True)
 
+        # Each agent's startup messages, every time it attaches
+        if getattr(self, '_startup_messages', None):
+            from .onattach import OnAttach, load
+            try:
+                OnAttach(self._client, load(self._startup_messages)).start()
+            except OSError as exc:
+                logger.error("Startup messages not read: %s", exc)
+
         logger.info("Supervisor connected — starting %d agents from %s",
                     len(self._agents), self.config_path)
         print(f"[Supervisor] Starting {len(self._agents)} agents from "
@@ -1061,6 +1069,9 @@ def _main() -> None:
                    help='Value for {gui_port} in supervisor.conf (default: 8765)')
     p.add_argument('--gui-host', default='localhost', dest='gui_host',
                    help='Value for {gui_host} in supervisor.conf (default: localhost)')
+    p.add_argument('--startup-messages', metavar='FILE', dest='startup_messages',
+                   help='Messages to send each agent every time it attaches (runumm '
+                        'compiles them from startup_msg lines in agent sections)')
     p.add_argument('--allow-start', metavar='FILE', dest='allow_start',
                    help='Enable StartAgent (12,101) for command lines matching the '
                         'patterns in FILE (as in cmd.allow). Without it StartAgent '
@@ -1087,6 +1098,7 @@ def _main() -> None:
     )
     apply_permanent(sup._client, args)
     sup._debug_flag = args.debug
+    sup._startup_messages = args.startup_messages
 
     # runumm stops agents with SIGTERM.  By default that ends the process on
     # the spot, skipping run()'s clean-up and leaving the managed agents

@@ -15,7 +15,14 @@ A relay is given by named Ints (meta words), in any order:
     Int[to-mtype]    the mtype to send as   required, not the same as mtype
     Int[to-subtype]  the subtype to send as optional, default: as it arrived
 
-Relays come from the options, or from a request by any agent:
+Relays are made by requests from any agent (a timer's requests are the
+model).  The ones a system always wants are ``startup_msg`` lines in the
+relay's section of umm.conf, which the supervisor sends each time the relay
+attaches, so they come back after a restart::
+
+    startup_msg = Relay,RelayRequest Int[channel] 7 Int[mtype] 5001 Int[to-mtype] 5002
+
+The messages:
 
     101 RelayRequest  in   the named Ints · [Int seconds] (0 / none = until cancelled)
     102 RelayAck      out  the relay, as named Ints
@@ -23,9 +30,6 @@ Relays come from the options, or from a request by any agent:
     104 Status        in   —
     105 StatusReply   out  Char JSON: the relays
     106 RelayRefused  out  Char why (no mtype, the same mtype, a bad channel)
-
-    --relay 7:5001 1:5002        # channel 7's 5001 → 5002 on the app bus
-    --relay 5001,102 5002,1      # 5001,102 → 5002,1, both on channel 1
 
 The to-mtype must differ from the mtype, and the relay never receives what
 it sent itself, so a relay cannot feed itself.  A bridge never forwards a
@@ -39,7 +43,8 @@ message relayed under another mtype cannot be opened.
 
 Running standalone::
 
-    python -m umm.modules.relay --relay 7:5001 1:5002
+    python -m umm.modules.relay
+    python -m umm.tools.send Relay,RelayRequest Int[mtype] 5001 Int[to-mtype] 5002
 """
 
 from __future__ import annotations
@@ -109,24 +114,6 @@ class Spec:
                 f"{self.to_channel}:{self.to_mtype}{st}")
 
 
-def parse_end(text: str) -> Tuple[int, int, Optional[int]]:
-    """'[CHANNEL:]MTYPE[,SUBTYPE]' → (channel, mtype, subtype or None)."""
-    ch, _, rest = text.rpartition(':')
-    mt, _, st = rest.partition(',')
-    try:
-        return (int(ch, 0) if ch else 1), int(mt, 0), (int(st, 0) if st else None)
-    except ValueError:
-        raise ValueError(f"{text!r}: give [CHANNEL:]MTYPE[,SUBTYPE], e.g. 7:5001 or 5001,102")
-
-
-def parse_option(src: str, dst: str) -> Spec:
-    ch, mt, st = parse_end(src)
-    tch, tmt, tst = parse_end(dst)
-    spec = Spec(mt, tmt, ch, st or 0, tch, tst)
-    why = spec.check()
-    if why:
-        raise ValueError(f"--relay {src} {dst}: {why}")
-    return spec
 
 
 def parse_request(msg: UMMMsg) -> Tuple[Spec, int]:
@@ -186,7 +173,7 @@ def capability(mtype: int, name: str):
 @dataclass
 class Relay:
     spec:    Spec
-    origin:  str                      # 'options' or 'request'
+    origin:  str = 'request'
     expires: Optional[float] = None
     reg_id:  Optional[int] = None
 
@@ -209,9 +196,6 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self._lock = threading.RLock()
         self._relays: Dict[Spec, Relay] = {}
         self._recent = collections.deque(maxlen=512)
-        for src, dst in args.relay:
-            spec = parse_option(src, dst)
-            self._relays[spec] = Relay(spec, 'options')
 
     def start(self) -> None:
         a = self.agent
@@ -259,14 +243,14 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                 r = Relay(spec, 'request', expires)
                 self._relays[spec] = r
                 self._activate(r)
-            elif r.origin == 'request':
+            else:
                 r.expires = expires                       # a repeat renews it
             return r
 
     def cancel(self, spec: Spec) -> bool:
         with self._lock:
             r = self._relays.get(spec)
-            if r is None or r.origin != 'request':
+            if r is None:
                 return False
             self._deactivate(r)
             del self._relays[spec]
@@ -317,8 +301,7 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
     async def _on_cancel(self, msg: UMMMsg) -> None:
         spec, _ = parse_request(msg)
         if not self.cancel(spec):
-            logger.info("RelayCancel %s — no such request (relays from the options stay)",
-                        spec.text())
+            logger.info("RelayCancel %s — no such relay", spec.text())
 
     async def _on_status(self, msg: UMMMsg) -> None:
         with self._lock:
@@ -338,18 +321,14 @@ def _int(n: int, meta: int = 0) -> TLV:
 def main(argv=None) -> int:
     p = standard_parser("Pass messages on under another mtype, channel or subtype "
                         "(umm_relay).", default_type=int(MType.RELAY), default_name='umm_relay')
-    p.add_argument('--relay', nargs=2, action='append', default=[],
-                   metavar=('FROM', 'TO'),
-                   help='Relay FROM to TO while running, each [CHANNEL:]MTYPE[,SUBTYPE] '
-                        '(channel default 1; FROM subtype default any, TO subtype default '
-                        'as it arrived), e.g. --relay 7:5001 1:5002; repeatable')
+    import argparse
+    p.add_argument('--relay', nargs='*', action='append', help=argparse.SUPPRESS)
     args = parse_standard(p, argv)
     logger.setLevel(logging.INFO)
-    try:
-        for src, dst in args.relay:
-            parse_option(src, dst)
-    except ValueError as exc:
-        p.error(str(exc))
+    if args.relay:
+        p.error("--relay is no longer an option: relays are RelayRequests.  Give them as "
+                "startup_msg lines in the relay's umm.conf section, e.g.\n  startup_msg = "
+                "Relay,RelayRequest Int[channel] 7 Int[mtype] 5001 Int[to-mtype] 5002")
     svc = RelayAgent(args)
     try:
         svc.start()

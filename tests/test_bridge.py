@@ -256,7 +256,7 @@ class BridgeTests(_BridgeFixture):
         self.assertTrue(_wait_until(lambda: len(br.status()['forwards']) == 1, SETTLE))
         time.sleep(0.5)
         self.assertEqual([(f['mtype'], f['from']) for f in br.status()['forwards']],
-                         [(700, 'options')])
+                         [(700, 'program')])
 
     def test_request_on_side_b_forwards_to_b(self) -> None:
         self.bridge(mtype_b=111)
@@ -327,7 +327,31 @@ class BridgeTests(_BridgeFixture):
                             '127.0.0.1:1', '--hb-interval', '10', '--help'], cwd=ROOT,
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0)
-        self.assertIn('--forward-to-a', r.stdout)
+        self.assertNotIn('--forward-to-a', r.stdout)
+
+    def test_forward_options_refused_with_the_replacement(self) -> None:
+        r = subprocess.run([sys.executable, '-m', 'umm.modules.bridge', '--router-b',
+                            '127.0.0.1:1', '--forward-to-a', '5001,0'], cwd=ROOT,
+                           capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn('startup_msg = Bridge,ForwardRequest', r.stderr)
+
+    def test_outgoing_request_forwards_this_routers_messages(self) -> None:
+        from umm.core.tlv import TLV
+        from umm.core.meta import BOOL_META_OUTGOING
+        br = self.bridge()
+        out = TLV(type_id=7, value=b'\x01', meta=BOOL_META_OUTGOING)
+        got_b = self.watch(self.rb, 900)
+        got_a = self.watch(self.ra, 900, name='OnA')
+        asker = self.agent(self.ra, 'Asker')
+        asker.send(11, ST_FORWARD_REQ, [_i(900), _i(0), out])       # asked on A, A → B
+        self.assertTrue(_wait_until(lambda: self.active(br), SETTLE))
+        self.assertEqual([f['to'] for f in br.status()['forwards']], ['B'])
+        self.agent(self.ra, 'PubA').send(900, 1, [_i(1)])
+        self.assertTrue(_wait_until(lambda: got_b, SETTLE))
+        self.assertEqual(got_a, [])
+        asker.send(11, ST_FORWARD_CANCEL, [_i(900), _i(0), out])
+        self.assertTrue(_wait_until(lambda: not br.status()['forwards'], SETTLE))
 
 
 class PythonRouterBridgeTest(BridgeTests, unittest.TestCase):

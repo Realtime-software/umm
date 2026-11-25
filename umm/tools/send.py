@@ -497,6 +497,21 @@ def _parse_mtype_subtype(token: str, next_token: str = None):
         raise ValueError(f"Expected mtype,subtype but got '{token}' with no following token")
 
 
+def parse_message(line: str) -> Tuple[int, int, List[TLV]]:
+    """One message line — 'mtype,subtype [TypeName value ...]', names
+    allowed — as (mtype, subtype, fields), without sending it.  ValueError
+    if it is not one."""
+    if _NAMES is None:
+        _setup_names()
+    tokens = _split_line(line)
+    if not tokens:
+        raise ValueError("empty line")
+    mtype, subtype, consumed = _parse_mtype_subtype(
+        tokens[0], tokens[1] if len(tokens) > 1 else None)
+    rest = tokens[2:] if consumed else tokens[1:]
+    return mtype, subtype, parse_tlv_args(rest) if rest else []
+
+
 def run_script(agent: UMMAgent, script_file: str) -> None:
     """
     Execute a .umm script file.
