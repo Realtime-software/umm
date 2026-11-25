@@ -47,6 +47,8 @@ pub const MSG: u32 = 11;
 pub const ATTID: u32 = 12;
 pub const LOGID: u32 = 15;
 pub const ROUTERID: u32 = 17;
+/// Meta of the RouterId a bridge adds to a copy: the router it came from.
+pub const META_SOURCE_ROUTER: u32 = 1;
 pub const JSON: u32 = 18;
 pub const SUBSPEC: u32 = 19;
 /// 32 flags, unsigned; matched with [`Op::And`], [`Op::Or`], [`Op::Nand`], [`Op::Nor`].
@@ -252,9 +254,27 @@ impl Message {
     pub fn float(&self, n: usize) -> Option<f64> { self.field(FLOAT, n)?.as_float() }
     pub fn bool(&self, n: usize) -> Option<bool> { self.field(BOOL, n).map(Field::as_bool) }
     pub fn string(&self, n: usize) -> Option<&str> { self.field(CHAR, n)?.as_str() }
-    /// The far router a bridged message came from (its leading RouterId).
+    /// The far router a bridged message came from: its RouterId[source-router]
+    /// (meta 1), which a bridge adds after the fields (or, from bridges before
+    /// 2026-11-25, a RouterId first).
     pub fn from_router(&self) -> Option<(u16, u16)> {
-        self.fields.first().filter(|f| f.type_id == ROUTERID)?.as_router_id()
+        self.source_field().map(|i| self.fields[i].as_router_id()).flatten()
+    }
+    /// The fields as their sender wrote them: without a bridge's source router.
+    pub fn original_fields(&self) -> &[Field] {
+        match self.source_field() {
+            Some(0) => &self.fields[1..],
+            Some(i) => &self.fields[..i],
+            None => &self.fields,
+        }
+    }
+    fn source_field(&self) -> Option<usize> {
+        let last = self.fields.len().checked_sub(1)?;
+        let f = &self.fields[last];
+        if f.type_id == ROUTERID && f.meta == META_SOURCE_ROUTER {
+            return Some(last);
+        }
+        (self.fields[0].type_id == ROUTERID).then_some(0)
     }
 }
 

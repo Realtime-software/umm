@@ -481,6 +481,8 @@ class AgentDef:
     is_router:     bool          = False  # True → this agent IS the router (gets --port/--id/--host instead of --router/--port)
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
+    # startup_msg lines: sent by the supervisor each time this agent attaches
+    startup_messages: List[str] = field(default_factory=list)
     # Runtime state
     pid:           Optional[int] = None
     pid_file:      Optional[Path] = None
@@ -704,11 +706,45 @@ class Config:
                            f"set its after = supervisor")
         return out
 
+    def _startup_msg_issues(self) -> List[str]:
+        """Agents' startup_msg lines that are not messages, and the request
+        options they replace."""
+        out: List[str] = []
+        retired = {'umm.modules.bridge': ('--forward-to-a', '--forward-to-b'),
+                   'umm.modules.relay': ('--relay',)}
+        for a in self.agents.values():
+            for opt in retired.get(a.module, ()):
+                if opt in a.options:
+                    out.append(f"ERROR  [agent.{a.name}] {opt} is no longer an option: give "
+                               f"its requests as startup_msg lines (Volume 2, §8.10/§8.14), "
+                               f"e.g. startup_msg = " +
+                               ("Bridge,ForwardRequest Int 5001 Int 0" if 'forward' in opt else
+                                "Relay,RelayRequest Int[channel] 7 Int[mtype] 5001 "
+                                "Int[to-mtype] 5002"))
+            if not a.startup_messages:
+                continue
+            try:
+                from umm.tools.send import parse_message
+                import contextlib, io
+                for line in a.startup_messages:
+                    try:
+                        with contextlib.redirect_stdout(io.StringIO()):
+                            parse_message(line)
+                    except Exception as exc:
+                        out.append(f"ERROR  [agent.{a.name}] startup_msg {line!r}: {exc}")
+            except ImportError:
+                pass
+            if not any(x.module == 'umm.modules.supervisor' for x in self.agents.values()):
+                out.append(f"WARN   [agent.{a.name}] startup_msg needs the supervisor, which "
+                           f"sends them; none is configured")
+        return out
+
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
+        issues += self._startup_msg_issues()
         issues += self._identity_issues()
         issues += self._file_issues()
         issues += self._key_grant_issues()
@@ -920,6 +956,11 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             is_router     = is_router,
             pid_file      = pid_file,
             identity      = identity,
+            # startup_msg, startup_msg_2, ... — sent by the supervisor every
+            # time this agent attaches (start, restart), as group ones are once
+            startup_messages = [v.strip() for k, v in s.items()
+                                if (k == 'startup_msg' or k.startswith('startup_msg_'))
+                                and v.strip()],
         )
         cfg.agents[aname] = agent
 
@@ -1326,6 +1367,16 @@ class ProcessManager:
                 cmd += agent.options
             if '--name' not in cmd:
                 cmd += ['--name', agent.display_name]
+            # Agents' startup_msg lines, compiled for the supervisor to send
+            # each time one of them attaches
+            msgs = {a.display_name: a.startup_messages for a in cfg.agents.values()
+                    if a.startup_messages}
+            if msgs and '--startup-messages' not in cmd:
+                from umm.modules.onattach import compiled as _compiled
+                cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+                path = cfg.pid_dir / 'startup-messages'
+                path.write_text(_compiled(msgs), encoding='utf-8')
+                cmd += ['--startup-messages', str(path)]
             cmd += self._identity_args(agent, cmd)
             if extra_args:
                 cmd += extra_args

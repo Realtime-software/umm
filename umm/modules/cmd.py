@@ -56,11 +56,10 @@ command with its sender.
 Across a bridge
 ---------------
 umm_cmd also takes Run and Kill on channel 7, where a bridge publishes the
-messages it forwards from another router (with that router's RouterId in
-front).  So to run commands here from another router, have the bridge
-forward them: ``--forward-to-b 9300,101 --forward-to-b 9300,105`` (or to-a,
-whichever side this router is).  Replies and umm_ms output are published on
-this router; forward them back the same way.
+messages it forwards from another router (with that router's RouterId
+after the fields).  So to run commands here from another router, have the bridge
+forward them (ForwardRequests for 9300,101 and 9300,105).  Replies and umm_ms
+output are published on this router; forward them back the same way.
 """
 
 from __future__ import annotations
@@ -85,9 +84,8 @@ from ..capability import (make_capability, register_capability_handler,
                           SubtypeSpec, TLVSpec)
 from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import Channel, MType, UMMMsg, UMMSubType
-from ..core.tlv import TLV, TLV_INT, TLV_STRING, TLV_ROUTER_ID, TLV_ATTID, decode_all
+from ..core.tlv import TLV, TLV_INT, TLV_STRING, TLV_ATTID, decode_all, split_source_router
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
-from ..types.builtin import RouterIdType
 
 logger = logging.getLogger(__name__)
 
@@ -216,7 +214,7 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         if self.args.from_router:
             logger.warning("--from-router is no longer needed and is ignored: umm_cmd takes "
                            "Run and Kill on channel 7 from any bridge that forwards them "
-                           "(the bridge's --forward-to-a / --forward-to-b)")
+                           "(ForwardRequests to the bridge)")
         # sender names for the log
         a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents)
         a.register(int(MType.UMM), int(UMMSubType.AGENT_ATTACHED), self._on_attached)
@@ -252,12 +250,10 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
 
     @staticmethod
     def _payload(msg: UMMMsg):
-        """(fields, source router) — a bridged copy starts with a RouterId tag."""
+        """(fields, source router) — a bridged copy carries a source-router."""
         tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
-        via = None
-        if tlvs and tlvs[0].type_id == TLV_ROUTER_ID:
-            via = '%d.%d' % RouterIdType().unpack(tlvs[0].value)
-            tlvs = tlvs[1:]
+        tlvs, src = split_source_router(tlvs)
+        via = '%d.%d' % src if src else None
         out = []
         for t in tlvs:
             if t.type_id == TLV_INT and len(t.value) >= 4:

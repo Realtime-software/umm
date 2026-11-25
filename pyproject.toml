@@ -58,6 +58,7 @@ dev = [
 umm-router     = "umm.router:_main"
 umm-parser     = "umm.modules.parser:_main"
 umm-bridge     = "umm.modules.bridge:_main"
+umm-relay      = "umm.modules.relay:_main"
 umm-timer      = "umm.modules.timer:_main"
 umm-fsm        = "umm.modules.fsm:_main"
 umm-typedir    = "umm.modules.typedir:_main"

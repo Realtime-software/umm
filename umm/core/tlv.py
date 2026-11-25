@@ -325,3 +325,29 @@ def find_in_bytes(buf: bytes, type_id: int,
 def encoded_size(value_len: int) -> int:
     """Total bytes occupied by a TLV with *value_len* value bytes."""
     return HEADER_SIZE + _padded_len(value_len)
+
+# ── bridged copies: the source router ─────────────────────────────────────────
+# A bridge adds the router a copy came from as a RouterId with meta
+# "source-router" (1), after the original fields: receivers that match or
+# read fields by position see the message as it was sent.  Bridges before
+# 2026-11-25 put an untagged RouterId first; both are understood here.
+
+META_SOURCE_ROUTER = 1
+
+
+def source_router_tlv(site: int, node: int) -> TLV:
+    """The RouterId a bridge adds to a copy: [source-router] site.node."""
+    import struct as _s
+    return TLV(type_id=TLV_ROUTER_ID, value=_s.pack('!HH', site, node), meta=META_SOURCE_ROUTER)
+
+
+def split_source_router(tlvs: List[TLV]):
+    """(the original fields, (site, node) or None): takes off a bridge's
+    source-router field — last and named, or first (older bridges)."""
+    import struct as _s
+    if tlvs and tlvs[-1].type_id == TLV_ROUTER_ID and tlvs[-1].meta == META_SOURCE_ROUTER \
+            and len(tlvs[-1].value) >= 4:
+        return tlvs[:-1], _s.unpack('!HH', tlvs[-1].value[:4])
+    if tlvs and tlvs[0].type_id == TLV_ROUTER_ID and len(tlvs[0].value) >= 4:
+        return tlvs[1:], _s.unpack('!HH', tlvs[0].value[:4])
+    return tlvs, None

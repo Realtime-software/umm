@@ -379,19 +379,21 @@ know nothing about it — and it forwards only what it is asked to, never caring
 who asked:
 
 ```bash
-python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5300 \
-    --forward-to-a 5001,0          # router B's 5001 messages, to router A
+python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5300
+python3 -m umm.tools.send Bridge,ForwardRequest Int 5001 Int 0   # router B's 5001s, here
 ```
 
-**Forwards** come from the bridge's options (`--forward-to-a MTYPE,SUBTYPE`,
-`--forward-to-b MTYPE,SUBTYPE`; subtype 0 = any), which last as long as it runs,
-or from a **ForwardRequest** — `(bridge mtype, 101) Int(mtype) Int(subtype)
-[Int(seconds)]` — which any agent, the send tool included, may send to the bridge
-on either router; it lasts that many seconds (0 = until cancelled), and
-`(bridge mtype, 108)` with the same mtype and subtype, from anyone, cancels it.
+**Forwards** are made by a **ForwardRequest** — `(bridge mtype, 101) Int(mtype)
+Int(subtype) [Int(seconds)] [Bool[outgoing] true]` — which any agent, the send
+tool included, may send to the bridge on either router: it brings the far
+router's messages to that router (with `outgoing`, sends that router's to the far
+one), for that many seconds (0 = until cancelled); `(bridge mtype, 108)` with the
+same fields, from anyone, cancels it. The forwards a system always wants are
+`startup_msg` lines in the bridge's `umm.conf` section, which the supervisor
+sends each time the bridge attaches.
 
-**Copies** arrive on channel 7 (BRIDGE) of the receiving router with the source
-router's RouterId TLV in front of the original fields. Watch them with
+**Copies** arrive on channel 7 (BRIDGE) of the receiving router: the original
+fields, then the source router's `RouterId[source-router]`. Watch them with
 `./runumm start parser -- --channel 7`, or subscribe on channel 7.
 
 **The SERVICE channel.** Channel 8 has the same meanings as channel 1: a

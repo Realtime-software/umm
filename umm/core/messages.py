@@ -218,6 +218,7 @@ class MType(IntEnum):
     LINK        = 18   # umm_link — agents over Bluetooth and other links
     KEYS        = 19   # umm_keys — hands proven identities their sealing keys
     UTILITY     = 20   # Miscellaneous utility / information messages
+    RELAY       = 21   # umm_relay — passes messages on under another mtype/channel
 
     # Manufacturing block
     SENSOR      = 100
