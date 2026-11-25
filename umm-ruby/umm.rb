@@ -1,7 +1,7 @@
 # umm.rb — a UMM agent in plain Ruby.
 #
 # No C library, no gems: just a TCP socket and Array#pack. Everything here
-# follows the wire format in Volume 2 (Chapter 2, Appendix C, Appendix F), so
+# follows the wire format in Volume 2 (Chapter 2, Appendix B, Appendix E), so
 # it doubles as a worked example of writing a UMM agent in any language.
 #
 #   require_relative 'umm'

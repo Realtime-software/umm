@@ -1,8 +1,8 @@
 //! A UMM agent in plain Rust.
 //!
 //! No dependencies: just `std::net::TcpStream` and big-endian byte packing.
-//! Everything here follows the wire format in Volume 2 (Chapter 2, Appendix C,
-//! Appendix F) and the steps in Volume 3, Chapter 11, so it doubles as a worked
+//! Everything here follows the wire format in Volume 2 (Chapter 2, Appendix B,
+//! Appendix E) and the steps in Volume 3, Chapter 11, so it doubles as a worked
 //! example of writing a UMM agent in any language.
 //!
 //! ```no_run
@@ -63,7 +63,7 @@ pub const CH_BRIDGE: u8 = 7;
 /// asked on SERVICE is answered on SERVICE, keeping housekeeping off the app bus.
 pub const CH_SERVICE: u8 = 8;
 
-// ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix F.2) ─────────────
+// ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix E.2) ─────────────
 pub const MT_UMM: i32 = 1;
 pub const ST_INIT: i32 = 0;
 pub const ST_ATTACH: i32 = 1;
