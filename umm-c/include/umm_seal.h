@@ -1,5 +1,5 @@
 /*
- * umm_seal.h — sealed fields and match tokens (security stage 4, Volume 2 §5.9)
+ * umm_seal.h — sealed fields and match tokens (security stage 4, Security Guide, Chapter 17)
  *
  * Fields encrypted with a named key: the message stays visible on the bus,
  * but only holders of the key can read the sealed fields, and nobody can

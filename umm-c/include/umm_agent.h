@@ -177,7 +177,7 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags);
 
 /**
  * Prove an identity when attaching through an authenticating link
- * (umm_link --auth, port 5310; Volume 2 §5.8): the challenge in INIT is
+ * (umm_link --auth, port 5310; Security Guide, Chapter 12): the challenge in INIT is
  * signed with the identity's Ed25519 key and the proof sent in ATTACH.
  * use_identity reads the key file `runumm identity new NAME` wrote
  * (key_file NULL = keys/NAME.key).  Call before connecting.

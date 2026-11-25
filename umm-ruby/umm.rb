@@ -1,7 +1,7 @@
 # umm.rb — a UMM agent in plain Ruby.
 #
 # No C library, no gems: just a TCP socket and Array#pack. Everything here
-# follows the wire format in Volume 2 (Chapter 2, Appendix C, Appendix F), so
+# follows the wire format in Volume 2 (Chapter 2, Appendix B, Appendix E), so
 # it doubles as a worked example of writing a UMM agent in any language.
 #
 #   require_relative 'umm'
@@ -60,7 +60,7 @@ module UMM
   ST_SYS_ERROR      = 100
   ST_SYS_DENIED     = 103
 
-  # Identities (security, Volume 2 §5.8): meta words on Raw fields
+  # Identities (security, Security Guide, Chapter 12): meta words on Raw fields
   META_CHALLENGE = 0x55430001   # in INIT, from an authenticating link
   META_PROOF     = 0x55430002   # in ATTACH: the signed proof
 
@@ -203,7 +203,7 @@ module UMM
     end
   end
 
-  # ── Sealed fields (security stage 4, Volume 2 §5.9) ────────────────────────
+  # ── Sealed fields (security stage 4, Security Guide, Chapter 17) ────────────────────────
   # XChaCha20-Poly1305 in plain Ruby (RFC 8439, draft-irtf-cfrg-xchacha), as
   # umm/core/xchacha.py: fields only holders of a named key can read.
   SEALED = 21

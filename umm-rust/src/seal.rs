@@ -1,4 +1,4 @@
-//! Sealed fields and match tokens (security stage 4, Volume 2 §5.9).
+//! Sealed fields and match tokens (security stage 4, Security Guide, Chapter 17).
 //!
 //! Fields encrypted with a named key, so only holders of the key can read
 //! them while the message stays visible on the bus: XChaCha20-Poly1305

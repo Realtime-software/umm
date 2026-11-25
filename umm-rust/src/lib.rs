@@ -1,8 +1,8 @@
 //! A UMM agent in plain Rust.
 //!
 //! No dependencies: just `std::net::TcpStream` and big-endian byte packing.
-//! Everything here follows the wire format in Volume 2 (Chapter 2, Appendix C,
-//! Appendix F) and the steps in Volume 3, Chapter 11, so it doubles as a worked
+//! Everything here follows the wire format in Volume 2 (Chapter 2, Appendix B,
+//! Appendix E) and the steps in Volume 3, Chapter 11, so it doubles as a worked
 //! example of writing a UMM agent in any language.
 //!
 //! ```no_run
@@ -63,7 +63,7 @@ pub const CH_BRIDGE: u8 = 7;
 /// asked on SERVICE is answered on SERVICE, keeping housekeeping off the app bus.
 pub const CH_SERVICE: u8 = 8;
 
-// ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix F.2) ─────────────
+// ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix E.2) ─────────────
 pub const MT_UMM: i32 = 1;
 pub const ST_INIT: i32 = 0;
 pub const ST_ATTACH: i32 = 1;
@@ -73,7 +73,7 @@ pub const ST_REGISTER: i32 = 4;
 pub const ST_SYS_ERROR: i32 = 100;
 pub const ST_SYS_DENIED: i32 = 103;
 
-// Identities (security, Volume 2 §5.8): meta words on Raw fields
+// Identities (security, Security Guide, Chapter 12): meta words on Raw fields
 pub const META_CHALLENGE: u32 = 0x5543_0001; // in INIT, from an authenticating link
 pub const META_PROOF: u32 = 0x5543_0002;     // in ATTACH: the signed proof
 
@@ -704,7 +704,7 @@ mod tests {
 }
 
 
-// ── identities (security, Volume 2 §5.8) ──────────────────────────────────────
+// ── identities (security, Security Guide, Chapter 12) ──────────────────────────────────────
 
 /// What an agent signs to prove its identity (as umm.core.identity.proof_message).
 pub fn proof_message(challenge: &[u8], router_id: u32, attach_id: u32, name: &str) -> Vec<u8> {
