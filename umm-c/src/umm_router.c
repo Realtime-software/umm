@@ -1430,18 +1430,33 @@ static void handle_register(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
         }
     }
 
-    /* An identical subscription from the same agent is ignored, as in the
-     * Python router — a re-attaching permanent agent re-sends its
-     * registrations, and its old ones are still held. */
-    for (RegEntry *q = r->subs.head[CHAN_BUCKET(hdr->channel)][MTYPE_BUCKET(sub_mtype)]
-                                   [SUB_BUCKET(sub_subtype)]; q; q = q->next) {
-        size_t ml = match_len < sizeof q->match_tlvs ? match_len : sizeof q->match_tlvs;
-        if (q->attach_idx == attach_idx && q->channel == hdr->channel &&
-            q->mtype == sub_mtype && q->subtype == sub_subtype &&
-            q->match_len == ml && (ml == 0 || memcmp(q->match_tlvs, match_bytes, ml) == 0)) {
+    /* A REGISTER repeating a registration number this agent already holds is
+     * a re-send (a permanent agent re-attaching sends its registrations
+     * again): ignored if unchanged, replacing the old one if its criteria
+     * differ.  A new number is always a subscription of its own, even with
+     * the same criteria as another of the agent's: each gets its own copy.
+     * As the Python router. */
+    bool known = false;
+    for (int i = 0; i < a->reg_count; i++)
+        if (a->reg_ids[i] == reg_id) { known = true; break; }
+    if (known) {
+        bool same = false;
+        for (RegEntry *q = r->subs.head[CHAN_BUCKET(hdr->channel)][MTYPE_BUCKET(sub_mtype)]
+                                       [SUB_BUCKET(sub_subtype)]; q; q = q->next) {
+            size_t ml = match_len < sizeof q->match_tlvs ? match_len : sizeof q->match_tlvs;
+            if (q->attach_idx == attach_idx && q->reg_id == reg_id &&
+                q->channel == hdr->channel && q->mtype == sub_mtype &&
+                q->subtype == sub_subtype && q->match_len == ml &&
+                (ml == 0 || memcmp(q->match_tlvs, match_bytes, ml) == 0)) {
+                same = true;
+                break;
+            }
+        }
+        if (same) {
             if (hdr->flags & REQ_LAST_REQUEST) attach_flush_queue(a);
             return;
         }
+        sub_table_remove(&r->subs, attach_idx, reg_id);     /* same number, new criteria */
     }
 
     /* build and store the reg entry */
@@ -1461,7 +1476,7 @@ static void handle_register(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
 
     sub_table_add(&r->subs, e);
 
-    if (a->reg_count < UMM_MAX_REGISTRATIONS)
+    if (!known && a->reg_count < UMM_MAX_REGISTRATIONS)
         a->reg_ids[a->reg_count++] = reg_id;
 
     if (hdr->flags & REQ_LAST_REQUEST)

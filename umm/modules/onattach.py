@@ -96,8 +96,7 @@ class OnAttach:
     def start(self, listen: bool = True) -> None:
         """Begin.  listen=False when the owner already subscribes to
         AgentAttached and AgentReattached on this connection and passes them
-        to attached(): the router keeps only one of two identical
-        subscriptions from one connection, so a second would never fire."""
+        to attached(), rather than receiving every attach twice."""
         if not self.parsed:
             return
         c = self.client

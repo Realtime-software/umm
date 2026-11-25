@@ -1998,23 +1998,29 @@ class UMMRouter:
                         if match_bytes else TLV(type_id=TLV_TERM),
         )
 
-        # Deduplicate: if this attach already has an identical subscription
-        # (same channel, mtype, subtype, match bytes) return the existing reg_id.
-        # Duplicate registrations cause double delivery and serve no purpose.
-        for existing in info.reg_list.values():
+        # A REGISTER repeating a registration number this agent already holds
+        # is a re-send — a permanent agent re-attaching sends its
+        # registrations again — and is ignored if unchanged, or replaces the
+        # old one if its criteria differ.  A *new* number is always a
+        # subscription of its own, even if another of the agent's has the
+        # same criteria: each gets its own copy of every matching message,
+        # so two parts of one agent can subscribe alike without one silently
+        # losing out.
+        existing = info.reg_list.get(msg.reg_id)
+        if existing is not None:
             ex_msg = existing.msg
             ex_match = ex_msg.tdata.value if ex_msg.tdata.type_id == TLV_MSG else b''
             if (existing.channel == sub_channel and
                     ex_msg.mtype == sub_mtype and
                     ex_msg.subtype == sub_subtype and
                     ex_match == match_bytes):
-                logger.info("_svc_register: duplicate ignored attach=%d "
-                             "ch=%d mtype=%d subtype=%d → existing reg=%d",
-                             from_attach, sub_channel, sub_mtype, sub_subtype,
-                             existing.reg_id)
+                logger.info("_svc_register: re-sent registration ignored attach=%d reg=%d",
+                            from_attach, msg.reg_id)
                 if msg.flags & RequestFlag.LAST_REQUEST:
                     await self._flush_queue(from_attach)
                 return
+            self._lookup.remove(from_attach, msg.reg_id)       # same number, new criteria
+            del info.reg_list[msg.reg_id]
 
         entry = RegEntry(
             reg_id    = msg.reg_id,

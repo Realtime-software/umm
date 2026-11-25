@@ -483,9 +483,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                               dont_send_self=True)
 
         # Each agent's startup messages, every time it attaches.  The
-        # supervisor's own AgentAttached handler passes attaches on (a second
-        # identical subscription on this connection would never fire), and
-        # it subscribes to AgentReattached for them.
+        # supervisor's own AgentAttached handler passes attaches on (one
+        # subscription rather than two copies of each), and it subscribes to
+        # AgentReattached for them.
         self._onattach = None
         if getattr(self, '_startup_messages', None):
             from .onattach import OnAttach, load
