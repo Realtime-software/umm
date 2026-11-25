@@ -482,11 +482,18 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                               self._on_agent_detached,
                               dont_send_self=True)
 
-        # Each agent's startup messages, every time it attaches
+        # Each agent's startup messages, every time it attaches.  The
+        # supervisor's own AgentAttached handler passes attaches on (a second
+        # identical subscription on this connection would never fire), and
+        # it subscribes to AgentReattached for them.
+        self._onattach = None
         if getattr(self, '_startup_messages', None):
             from .onattach import OnAttach, load
             try:
-                OnAttach(self._client, load(self._startup_messages)).start()
+                self._onattach = OnAttach(self._client, load(self._startup_messages))
+                self._onattach.start(listen=False)
+                self._client.register(int(MType.UMM), int(UMMSubType.AGENT_REATTACHED),
+                                      self._onattach.attached, dont_send_self=True)
             except OSError as exc:
                 logger.error("Startup messages not read: %s", exc)
 
@@ -799,6 +806,8 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
     def _on_agent_attached(self, msg) -> None:
         """Router notified us an agent joined the bus."""
+        if getattr(self, '_onattach', None):
+            self._onattach.attached(msg)          # its startup messages
         mtype, attach_id, proc_name = _parse_lifecycle(msg)
         if mtype <= 0:
             return

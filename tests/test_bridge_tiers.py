@@ -110,7 +110,7 @@ class _BridgeTest:
         for st in (1, 2):
             asker.send(11, 101, [TLV(type_id=TLV_INT, value=struct.pack('!i', MT)),
                                  TLV(type_id=TLV_INT, value=struct.pack('!i', st)),
-                                 TLV(type_id=7, value=b'\x01', meta=BOOL_META_OUTGOING)])
+                                 TLV(type_id=7, value=b'\x00\x00\x00\x01', meta=BOOL_META_OUTGOING)])
         time.sleep(1.5)                       # the bridge subscribes
 
     def spawn(self, cmd):
