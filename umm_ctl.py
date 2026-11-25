@@ -1344,6 +1344,10 @@ class ProcessManager:
             if b_mtype_b is not None:
                 cmd += ['--mtype-b', str(b_mtype_b)]
             cmd += remaining_opts
+            # its configured name, so it attaches as NAME-A / NAME-B (startup_msg
+            # lines are matched to an agent by this name)
+            if '--name' not in cmd:
+                cmd += ['--name', agent.display_name]
             if agent.identity and '--identity-a' not in cmd:
                 cmd += ['--identity-a', agent.identity]
             if self.debug and '--debug' not in cmd:

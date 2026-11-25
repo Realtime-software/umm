@@ -145,7 +145,7 @@ def _outgoing(msg: UMMMsg) -> bool:
     from ..core.meta import BOOL_META_OUTGOING
     for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
         if t.type_id == 7 and t.meta == BOOL_META_OUTGOING:
-            return bool(t.value) and t.value[0] != 0
+            return any(t.value)                      # Bool is 4 bytes; any non-zero is true
     return False
 
 

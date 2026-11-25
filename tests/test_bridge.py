@@ -340,7 +340,7 @@ class BridgeTests(_BridgeFixture):
         from umm.core.tlv import TLV
         from umm.core.meta import BOOL_META_OUTGOING
         br = self.bridge()
-        out = TLV(type_id=7, value=b'\x01', meta=BOOL_META_OUTGOING)
+        out = TLV(type_id=7, value=b'\x00\x00\x00\x01', meta=BOOL_META_OUTGOING)  # as Bool writes it
         got_b = self.watch(self.rb, 900)
         got_a = self.watch(self.ra, 900, name='OnA')
         asker = self.agent(self.ra, 'Asker')

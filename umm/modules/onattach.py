@@ -93,12 +93,17 @@ class OnAttach:
         self._agents: Optional[list] = None
         self._cv = threading.Condition()
 
-    def start(self) -> None:
+    def start(self, listen: bool = True) -> None:
+        """Begin.  listen=False when the owner already subscribes to
+        AgentAttached and AgentReattached on this connection and passes them
+        to attached(): the router keeps only one of two identical
+        subscriptions from one connection, so a second would never fire."""
         if not self.parsed:
             return
         c = self.client
-        for st in (UMMSubType.AGENT_ATTACHED, UMMSubType.AGENT_REATTACHED):
-            c.register(int(MType.UMM), int(st), self._on_attached)
+        if listen:
+            for st in (UMMSubType.AGENT_ATTACHED, UMMSubType.AGENT_REATTACHED):
+                c.register(int(MType.UMM), int(st), self.attached)
         c.register(int(MType.UMM), int(UMMSubType.LIST_SUBS_RESPONSE), self._on_subs,
                    channel=SVC)
         c.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents,
@@ -141,7 +146,10 @@ class OnAttach:
 
     # ── attaching ────────────────────────────────────────────────────────────
 
-    def _on_attached(self, msg) -> None:
+    def attached(self, msg) -> None:
+        """An AgentAttached or AgentReattached: send that agent its messages."""
+        if not self.parsed:
+            return
         aid, proc = _lifecycle(msg)
         name = self._owner(proc)
         if name and aid:

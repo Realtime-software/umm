@@ -252,6 +252,56 @@ class RelayTests(_BridgeFixture):
         self.relay(self.ra, name='RelayX')                          # a restart
         self.assertTrue(works(2), "not sent again after the restart")
 
+    def test_real_supervisor_sends_startup_messages(self):
+        """The supervisor process itself, as runumm starts it — it holds its own
+        AgentAttached subscription, which the startup messages must share."""
+        import tempfile
+        d = tempfile.mkdtemp()
+        conf = os.path.join(d, 'supervisor.conf')
+        open(conf, 'w').write('# nothing to start\n')
+        msgs = os.path.join(d, 'startup-messages')
+        open(msgs, 'w').write('RelayY\tRelay,RelayRequest Int[mtype] 5301 Int[to-mtype] 5302\n')
+        sup = subprocess.Popen([sys.executable, '-m', 'umm.modules.supervisor', '--router',
+                                '127.0.0.1', '--port', str(self.ra.port), '--config', conf,
+                                '--startup-messages', msgs], cwd=ROOT,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.procs.append(sup)
+        time.sleep(2.0)
+        got = self.watch(self.ra, 5302, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+
+        def works(n):
+            deadline = time.time() + 15
+            while time.time() < deadline:
+                pub.send(5301, 1, [_i(n)])
+                if _wait_until(lambda: any(_ints(m) == [n] for m in got), 1.0):
+                    return True
+            return False
+
+        first = self.relay(self.ra, name='RelayY')                  # attaches after
+        self.assertTrue(works(1), "the supervisor sent nothing when the agent attached")
+        first.kill(); first.wait()
+        time.sleep(1.0)
+        self.relay(self.ra, name='RelayY')
+        self.assertTrue(works(2), "the supervisor sent nothing after the restart")
+
+
+class RunummBridgeNameTest(unittest.TestCase):
+
+    def test_bridge_started_with_its_configured_name(self):
+        """startup_msg lines are matched by name, so the bridge must attach as
+        NAME-A, not the default UMMBridge-A."""
+        import tempfile
+        from pathlib import Path
+        import umm_ctl
+        d = Path(tempfile.mkdtemp())
+        (d / 'umm.conf').write_text('[agent.bridge-x]\nmodule = umm.modules.bridge\n'
+                                    'name = BridgeX\noptions = --router-b 10.0.0.1:5300\n')
+        cfg = umm_ctl.parse_config(d / 'umm.conf')
+        cfg.pid_dir = d / '.pids'
+        cmd = umm_ctl.ProcessManager(cfg).build_command(cfg.agents['bridge-x'])
+        self.assertEqual(cmd[cmd.index('--name') + 1], 'BridgeX')
+
 
 class PythonRouterRelayTest(RelayTests, unittest.TestCase):
     pass
