@@ -73,7 +73,7 @@ pub const ST_REGISTER: i32 = 4;
 pub const ST_SYS_ERROR: i32 = 100;
 pub const ST_SYS_DENIED: i32 = 103;
 
-// Identities (security, Volume 2 §5.8): meta words on Raw fields
+// Identities (security, Security Guide, Chapter 12): meta words on Raw fields
 pub const META_CHALLENGE: u32 = 0x5543_0001; // in INIT, from an authenticating link
 pub const META_PROOF: u32 = 0x5543_0002;     // in ATTACH: the signed proof
 
@@ -704,7 +704,7 @@ mod tests {
 }
 
 
-// ── identities (security, Volume 2 §5.8) ──────────────────────────────────────
+// ── identities (security, Security Guide, Chapter 12) ──────────────────────────────────────
 
 /// What an agent signs to prove its identity (as umm.core.identity.proof_message).
 pub fn proof_message(challenge: &[u8], router_id: u32, attach_id: u32, name: &str) -> Vec<u8> {
