@@ -502,7 +502,7 @@ class AgentDef:
         """Return 'running', 'stopped', or 'unknown'."""
         if self.pid_file and self.pid_file.exists():
             try:
-                pid = int(self.pid_file.read_text().strip())
+                pid = int(self.pid_file.read_text(encoding='utf-8').strip())
                 if _proc_is_running(pid):
                     self.pid = pid
                     return 'running'
@@ -868,7 +868,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         inline_comment_prefixes=('#',),
     )
     files = [path] + ([local] if local else [])
-    cfg_parser.read([str(f) for f in files])
+    cfg_parser.read([str(f) for f in files], encoding='utf-8')
 
     cfg = Config()
     cfg.config_files = files
@@ -1147,7 +1147,7 @@ class ProcessManager:
         link = self.cfg.log_dir / 'current'
         if link.exists():
             try:
-                existing = Path(link.read_text().strip())
+                existing = Path(link.read_text(encoding='utf-8').strip())
                 # Only reuse if the file exists AND lives inside our log_dir.
                 # A stale pointer from a different installation (different
                 # base directory) is discarded so we don't inherit another
@@ -1162,7 +1162,7 @@ class ProcessManager:
         ts  = time.strftime('%Y%m%d_%H%M%S')
         log = (self.cfg.log_dir / f"umm_{ts}.log").resolve()
         log.touch()
-        link.write_text(str(log))
+        link.write_text(str(log), encoding='utf-8')
         return log
 
     def reset_log(self) -> Path:
@@ -1177,7 +1177,7 @@ class ProcessManager:
 
     def _log(self, agent_name: str, message: str) -> None:
         ts = time.strftime('%Y-%m-%d %H:%M:%S')
-        with open(self._log_file, 'a') as f:
+        with open(self._log_file, 'a', encoding='utf-8') as f:
             f.write(f"{ts}  [{agent_name:<14}]  {message}\n")
 
     # Modules that are file paths (scripts), not python -m modules
@@ -1488,7 +1488,7 @@ pid_file = sys.argv[1]
 args     = sys.argv[2:]
 proc     = subprocess.Popen(args, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
-with open(pid_file, "w") as f:
+with open(pid_file, "w", encoding='utf-8') as f:
     f.write(str(proc.pid))
 import time
 for line in proc.stdout:
@@ -2293,7 +2293,7 @@ def cmd_version(cfg: Config) -> None:
     # Show version in log
     log_link = cfg.log_dir / 'current'
     if log_link.exists():
-        info(f"Current log: {log_link.read_text().strip()}")
+        info(f"Current log: {log_link.read_text(encoding='utf-8').strip()}")
     print()
 
 
@@ -2309,7 +2309,7 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
 
     if target == 'list':
         head("Log files")
-        current = link.read_text().strip() if link.exists() else ''
+        current = link.read_text(encoding='utf-8').strip() if link.exists() else ''
         logs = sorted(log_dir.glob('umm_*.log'))
         if not logs:
             info("No log files found")
@@ -2317,7 +2317,7 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
         for lf in logs:
             marker = '  ← current' if str(lf.resolve()) == current else ''
             size   = lf.stat().st_size
-            lines  = sum(1 for _ in lf.open())
+            lines  = sum(1 for _ in lf.open(encoding='utf-8', errors='replace'))
             print(f"  {lf.name}  ({lines} lines, {size} bytes){marker}")
         print()
         return
@@ -2327,7 +2327,7 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
         ts  = time.strftime('%Y%m%d_%H%M%S')
         log = (log_dir / f"umm_{ts}.log").resolve()
         log.touch()
-        link.write_text(str(log))
+        link.write_text(str(log), encoding='utf-8')
         ok(f"New log file: {log}")
         info("Agents already running will continue writing to their previous log path.")
         info("Restart agents to redirect their output to the new file.")
@@ -2337,7 +2337,7 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
     if not link.exists():
         err("No log file found — run 'start' first")
         return
-    log = link.read_text().strip()
+    log = link.read_text(encoding='utf-8').strip()
     if not Path(log).exists():
         err(f"Log file listed in 'current' does not exist: {log}")
         err("Run 'logs reset' to create a fresh log file")

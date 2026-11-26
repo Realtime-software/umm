@@ -118,7 +118,7 @@ def _resolve_default_port() -> int:
                     allow_no_value=True,
                     inline_comment_prefixes=('#',),
                 )
-                parser.read(str(conf_path))
+                parser.read(str(conf_path), encoding='utf-8')
                 if parser.has_option('settings', 'port'):
                     return int(parser.get('settings', 'port'))
             except Exception:

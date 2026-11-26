@@ -285,7 +285,7 @@ class MetaRegistry:
 
         count = 0
         section = None                               # require an explicit [meta]
-        for lineno, raw in enumerate(p.read_text().splitlines(), 1):
+        for lineno, raw in enumerate(p.read_text(encoding='utf-8').splitlines(), 1):
             line = raw.split('#')[0].strip()
             if not line:
                 continue

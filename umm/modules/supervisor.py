@@ -234,7 +234,7 @@ def parse_supervisor_conf(path: str) -> List[ManagedAgent]:
     lineno = 0
 
     try:
-        with open(path) as fh:
+        with open(path, encoding='utf-8') as fh:
             lines = fh.readlines()
     except FileNotFoundError:
         raise FileNotFoundError(f"supervisor.conf not found: {path}")

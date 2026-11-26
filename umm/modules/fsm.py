@@ -340,7 +340,7 @@ def parse_config(config_file: str | Path):
     initial_state_name: Optional[tuple] = None
     sub_mode: Optional[str] = None   # 'all' | 'per-state' | None (unspecified)
 
-    with open(config_file, 'r') as f:
+    with open(config_file, 'r', encoding='utf-8') as f:
         lines = f.readlines()
 
     # Join continuation lines (state names may span parens)

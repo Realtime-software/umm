@@ -173,7 +173,7 @@ def load_parser_config(path, rules: Optional[dict] = None):
     warnings: List[str] = []
     section: Optional[str] = None
 
-    for lineno, raw in enumerate(Path(path).read_text().splitlines(), 1):
+    for lineno, raw in enumerate(Path(path).read_text(encoding='utf-8').splitlines(), 1):
         line = raw.split('#')[0].strip()
         if not line:
             continue

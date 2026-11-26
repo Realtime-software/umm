@@ -528,7 +528,7 @@ def run_script(agent: UMMAgent, script_file: str) -> None:
         sys.exit(1)
 
     print(f"Running script: {script_file}")
-    lines = path.read_text().splitlines()
+    lines = path.read_text(encoding='utf-8').splitlines()
 
     for lineno, raw in enumerate(lines, 1):
         line = raw.split('#')[0].strip()

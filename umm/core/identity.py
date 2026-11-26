@@ -117,7 +117,7 @@ def load_identities(path) -> Dict[str, Identity]:
     """Read identities.conf: name → Identity.  A missing file is empty."""
     p = configparser.ConfigParser(inline_comment_prefixes=('#',))
     if path and os.path.exists(path):
-        p.read(path)
+        p.read(path, encoding='utf-8')
     out: Dict[str, Identity] = {}
     for section in p.sections():
         if not section.startswith('identity.'):
@@ -137,7 +137,7 @@ def add_identity(path, ident: Identity) -> None:
     """Add (or replace) one identity in identities.conf, keeping the rest."""
     p = configparser.ConfigParser(inline_comment_prefixes=('#',))
     if os.path.exists(path):
-        p.read(path)
+        p.read(path, encoding='utf-8')
     section = f'identity.{ident.name}'
     if not p.has_section(section):
         p.add_section(section)
@@ -154,7 +154,7 @@ def remove_identity(path, name: str) -> bool:
     p = configparser.ConfigParser(inline_comment_prefixes=('#',))
     if not os.path.exists(path):
         return False
-    p.read(path)
+    p.read(path, encoding='utf-8')
     found = p.remove_section(f'identity.{name}')
     if found:
         _write(path, p)
@@ -343,7 +343,7 @@ def install_salt(path, create: bool = False) -> Optional[bytes]:
     made (and saved) if create and there is none.  None if there is none."""
     p = configparser.ConfigParser(inline_comment_prefixes=('#',))
     if path and os.path.exists(path):
-        p.read(path)
+        p.read(path, encoding='utf-8')
     text = p.get('umm', 'salt', fallback='').strip()
     if text:
         try:

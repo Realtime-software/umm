@@ -262,7 +262,7 @@ class FeedConfig:
 
 def load_config(path: str) -> FeedConfig:
     cp = configparser.ConfigParser()
-    cp.read(path)
+    cp.read(path, encoding='utf-8')
 
     cfg = FeedConfig()
 
