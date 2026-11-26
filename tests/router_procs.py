@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import random
 import socket
 import subprocess
 import tempfile
@@ -21,10 +22,31 @@ C_ROUTER = os.environ.get('UMM_C_ROUTER',
                           os.path.join(ROOT, 'umm-c', 'build', 'umm_router_bin'))
 
 
+_given: set = set()
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    """A port that is free, with the one after it (the Python router's plugin
+    port), on every interface, as a router binds them.
+
+    Picked from 20000-32765, below every system's range for outgoing
+    connections (Linux from 32768, macOS and Windows from 49152).  Windows hands
+    those out in order, so with a port from there a test polling its router on
+    P would itself take P+1 before the router could bind its plugin port.
+    Never the same port twice in one test run.
+    """
+    while True:
+        p = random.randrange(20000, 32766, 2)
+        if p in _given:
+            continue
+        try:
+            for q in (p, p + 1):
+                with socket.socket() as s:
+                    s.bind(('', q))
+        except OSError:
+            continue
+        _given.add(p)
+        return p
 
 
 def wait_until(pred, timeout: float) -> bool:

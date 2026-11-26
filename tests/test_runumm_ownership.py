@@ -34,6 +34,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
 
 import umm_ctl  # noqa: E402
 
@@ -44,9 +45,8 @@ IGNORE = shutil.ignore_patterns('.git', 'logs', 'pids', '__pycache__', 'build',
 
 
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    from router_procs import free_port as pick
+    return pick()
 
 
 _taken: set = set()

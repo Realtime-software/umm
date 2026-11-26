@@ -21,6 +21,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
 
 from umm.agent import UMMAgent                       # noqa: E402
 from umm.core.tlv import decode_all                  # noqa: E402
@@ -31,19 +32,7 @@ C_ROUTER = ROOT / 'umm-c' / 'build' / 'umm_router_bin'
 PUMP = ROOT / 'examples' / 'tankLevel' / 'pump.rb'
 
 
-def free_port() -> int:
-    while True:
-        with socket.socket() as s:
-            s.bind(('127.0.0.1', 0))
-            p = s.getsockname()[1]
-        if p >= 65535:
-            continue
-        with socket.socket() as s:          # the Python router also takes port + 1
-            try:
-                s.bind(('127.0.0.1', p + 1))
-                return p
-            except OSError:
-                continue
+from router_procs import free_port            # noqa: E402,F401  (re-exported)
 
 
 def wait_listening(port: int, timeout: float = 10) -> bool:

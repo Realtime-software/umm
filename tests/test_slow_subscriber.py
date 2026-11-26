@@ -38,9 +38,8 @@ N_MSGS   = 1500                                                  # ~6 MB total
 
 
 def _free_port() -> int:
-    with socket.socket() as s:
-        s.bind(('127.0.0.1', 0))
-        return s.getsockname()[1]
+    from router_procs import free_port
+    return free_port()
 
 
 def _wait_until(pred, timeout: float) -> bool:
