@@ -540,7 +540,7 @@ class Config:
     gui_port:      int           = 8765
     gui_host:      str           = 'localhost'  # console interface; 'all' = every one
     auth_port:     int           = 5310   # the authenticated link (umm_link --auth)
-    python:        str           = 'python3'
+    python:        str           = sys.executable   # the Python running runumm
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
     port_b:        int           = 5300
     agents:        Dict[str, AgentDef] = field(default_factory=dict)
@@ -886,7 +886,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.gui_port  = int(s.get('gui_port', '8765'))
         cfg.gui_host  = s.get('gui_host', 'localhost').strip() or 'localhost'
         cfg.auth_port = int(s.get('auth_port', '5310').strip() or 5310)
-        cfg.python    = s.get('python',   'python3')
+        cfg.python    = s.get('python', '').strip() or sys.executable
         cfg.router_b  = s.get('router_b', '').strip()
         cfg.port_b    = int(s.get('port_b', '5300'))
         log = s.get('log_dir', 'logs')
@@ -1801,7 +1801,9 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
 
 
 def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
-    agents = resolve_target(cfg, target)
+    # With no target, everything this copy started — the manual agents too
+    # (a bridge started by name, say), not just the ones `start` starts.
+    agents = resolve_target(cfg, 'all' if target is None else target)
     if not agents:
         return
 
@@ -2274,10 +2276,10 @@ def cmd_version(cfg: Config) -> None:
     for agent in cfg.agents.values():
         if agent.status() != 'running':
             continue
-        cmd = cfg.python + ' -m ' + agent.module + ' --version'
+        cmd = [cfg.python, '-m', agent.module, '--version']
         try:
             result = __import__('subprocess').run(
-                cmd.split(), capture_output=True, text=True, timeout=5)
+                cmd, capture_output=True, text=True, timeout=5)
             ver = result.stdout.strip() or result.stderr.strip()
             if ver:
                 print(f"  {agent.display_name:<22} {ver}")

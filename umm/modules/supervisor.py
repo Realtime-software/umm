@@ -356,6 +356,17 @@ def _derive_name(command: str) -> str:
     return command[:30]
 
 
+def _argv(command: str) -> List[str]:
+    """The words of a command, as Popen takes them.  A first word of `python`
+    or `python3` means this supervisor's own Python (the one runumm chose), so
+    the same supervisor.conf works everywhere: Windows has no python3 command,
+    and its python may be only the Microsoft Store's install stub."""
+    argv = shlex.split(command)
+    if argv and argv[0] in ('python', 'python3'):
+        argv[0] = sys.executable
+    return argv
+
+
 # ── supervisor module ─────────────────────────────────────────────────────────
 
 class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
@@ -574,7 +585,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
         try:
             proc = subprocess.Popen(
-                shlex.split(command),
+                _argv(command),
                 stdout=log_fh,
                 stderr=log_fh,
                 cwd=work_dir,
