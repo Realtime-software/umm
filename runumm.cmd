@@ -27,7 +27,11 @@ if not exist "%UMM_DIR%umm_ctl.py" (
 
 rem -- Choose a Python 3 interpreter -----------------------------------------
 rem  Prefer the official Windows launcher "py -3": it always picks a real
-rem  Python 3 and avoids the Microsoft Store "python" alias stub.
+rem  Python 3.  Then "python" and "python3", then the versioned names
+rem  python3.20 down to python3.7.  The Microsoft Store Python always
+rem  provides its versioned name (python3.13), even where "python" and
+rem  "python3" are still the Store's "install Python" stub; the stub fails
+rem  the --version check, so it is skipped.
 set "PYEXE="
 py -3 --version >nul 2>&1 && set "PYEXE=py -3"
 if not defined PYEXE (
@@ -37,8 +41,15 @@ if not defined PYEXE (
     python3 --version >nul 2>&1 && set "PYEXE=python3"
 )
 if not defined PYEXE (
+    for /L %%N in (20,-1,7) do (
+        if not defined PYEXE (
+            python3.%%N --version >nul 2>&1 && set "PYEXE=python3.%%N"
+        )
+    )
+)
+if not defined PYEXE (
     echo runumm: error: Python 3 was not found on your PATH.
-    echo   Install Python 3.11 or later from https://www.python.org/downloads/
+    echo   Install Python 3.7 or later from https://www.python.org/downloads/
     echo   and tick "Add python.exe to PATH" in the installer.
     exit /b 9009
 )
