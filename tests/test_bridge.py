@@ -189,6 +189,23 @@ class BridgeTests(_BridgeFixture):
         time.sleep(0.5)
         self.assertEqual(len(got), 1)
 
+    def test_next_sender_is_not_taken_for_a_repeat(self) -> None:
+        """A router reuses attach ids and each connection numbers its messages
+        from 1, so one sender after another can send a message with the same
+        origin and number: it is still a new message, and must cross."""
+        self.bridge(forwards_to_a=[(500, 0)])
+        got = self.watch(self.ra, 500)
+        time.sleep(0.3)
+        for n in (1, 2, 3):
+            pub = self.agent(self.rb, f'Pub{n}')
+            time.sleep(0.3)
+            pub.send(500, 1, [_i(n)])
+            time.sleep(0.3)
+            pub.disconnect()
+            time.sleep(0.3)
+        self.assertTrue(_wait_until(lambda: len(got) == 3, SETTLE), f"got {len(got)} of 3")
+        self.assertEqual(sorted(_ints(m)[0] for m in got), [1, 2, 3])
+
     # ── ForwardRequests: from anyone, not tied to who sent them ───────────────
 
     def test_request_outlives_its_sender(self) -> None:

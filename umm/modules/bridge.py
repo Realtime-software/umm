@@ -560,8 +560,12 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             return
         if split_source_router(tlvs)[1] is not None:
             return            # already bridged once — one hop only, so no loops
-        # two forwards that overlap (5001,0 and 5001,102) see one message twice
-        ident = (msg.origin.router, msg.origin.id, msg.msg_id)
+        # two forwards that overlap (5001,0 and 5001,102) see one message twice.
+        # The sender's timestamp is part of what makes it the same message: a
+        # router reuses attach ids, and message ids start again with each
+        # connection, so without it a new sender's first messages would match
+        # an old sender's and be dropped.
+        ident = (msg.origin.router, msg.origin.id, msg.msg_id, msg.tm.pack())
         recent = self._recent[f.to]
         if ident in recent:
             return
