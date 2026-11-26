@@ -1530,6 +1530,15 @@ static void send_denied(UMMRouter *r, int attach_idx, const char *text) {
     router_send_to(r, attach_idx, MTYPE_UMM, ST_SYS_DENIED, CHAN_APP, 0, 0, pay, plen);
 }
 
+/* Copy src into dst[size], cutting it short if it is too long. (snprintf
+ * with "%s" does the same, but gcc warns that it may truncate.) */
+static void copy_cut(char *dst, size_t size, const char *src) {
+    size_t n = 0;
+    while (n + 1 < size && src[n]) n++;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
 static void set_fact(AttachInfo *a, const char *key, const char *val) {
     int i;
     for (i = 0; i < a->fact_count; i++)
@@ -1542,7 +1551,7 @@ static void set_fact(AttachInfo *a, const char *key, const char *val) {
             }
             a->fact_count--;
         } else {
-            snprintf(a->fact_val[i], FACT_VAL_LEN, "%s", val);
+            copy_cut(a->fact_val[i], FACT_VAL_LEN, val);
         }
         return;
     }
@@ -1554,8 +1563,8 @@ static void set_fact(AttachInfo *a, const char *key, const char *val) {
         memcpy(a->fact_val[at], a->fact_val[at - 1], FACT_VAL_LEN);
         at--;
     }
-    snprintf(a->fact_key[at], FACT_KEY_LEN, "%s", key);
-    snprintf(a->fact_val[at], FACT_VAL_LEN, "%s", val);
+    copy_cut(a->fact_key[at], FACT_KEY_LEN, key);
+    copy_cut(a->fact_val[at], FACT_VAL_LEN, val);
     a->fact_count++;
 }
 
