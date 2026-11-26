@@ -1,8 +1,8 @@
-# COBOL on UMM — the DecimalService demo
+# COBOL on UMM - the DecimalService demo
 
 A UMM agent written in **COBOL**, doing the one thing COBOL is genuinely
 better at than almost anything else: **correct fixed-point decimal
-arithmetic** and **native packed decimal (COMP-3 / BCD)** — as a
+arithmetic** and **native packed decimal (COMP-3 / BCD)** - as a
 first-class participant on the message bus, alongside the Python, C and
 Swift agents.
 
@@ -31,37 +31,37 @@ that problem. Run it and the contrast is the whole pitch:
 
 The `packed(BCD)` column is the actual COMP-3 field the COBOL program
 produced, shipped verbatim over the bus and decoded in Python. Note the
-sign nibble: `…030c` is positive, `…5025d` is negative.
+sign nibble: `...030c` is positive, `...5025d` is negative.
 
 ## The wire-format insight
 
 UMM's wire format is already "COBOL-shaped". The 56-byte fixed header and
 16-byte TLV headers are all network byte order, and COBOL `USAGE COMP`
-is defined big-endian by the standard — so a network-order `uint32`
+is defined big-endian by the standard - so a network-order `uint32`
 drops straight into `PIC 9(9) COMP` with **no byte swap**. Verified on
 GnuCOBOL 3.1 (`-fbinary-byteorder` defaults to big-endian): the value
 `0x12345678` lands in memory as `12 34 56 78`.
 
 `copybooks/UMM.cpy` maps the header and TLV records one-to-one, so the
 wire format is documented in COBOL terms and a pure-COBOL parse is
-possible. The demo itself doesn't need it — the C shim hands the service
-already-decoded native values — but it's there for the "teaching edition"
+possible. The demo itself doesn't need it - the C shim hands the service
+already-decoded native values - but it's there for the "teaching edition"
 path.
 
 ## Files
 
-- `copybooks/UMM.cpy` — the UMM wire format as COBOL records, plus
+- `copybooks/UMM.cpy` - the UMM wire format as COBOL records, plus
   protocol constants (TLV type ids, channels, mtypes, match ops).
-- `src/umm_cbl.h` / `src/umm_cbl.c` — a small C shim over `umm-c`,
-  exposing COBOL-callable `CALL "umm_cbl_…"` entry points. It owns one
+- `src/umm_cbl.h` / `src/umm_cbl.c` - a small C shim over `umm-c`,
+  exposing COBOL-callable `CALL "umm_cbl_..."` entry points. It owns one
   global agent and hides all wire encoding and byte order. The service
   receives native `double`/`int` and returns a string plus packed bytes.
-- `src/decimal-service.cob` — the agent. Subscribes to (1000, 1),
+- `src/decimal-service.cob` - the agent. Subscribes to (1000, 1),
   computes in `COMP-3`, rounds with `ROUNDED`, formats via PICTURE
   editing, replies on (1000, 2) with text + scale + status + packed BCD.
-- `examples/decimal/decimal_client.py` — a Python agent that drives the service
+- `examples/decimal/decimal_client.py` - a Python agent that drives the service
   and unpacks the returned packed decimal into a `Decimal`.
-- `build.sh` — one `cobc` invocation that compiles the COBOL, the shim,
+- `build.sh` - one `cobc` invocation that compiles the COBOL, the shim,
   and the three `umm-c` sources into one executable.
 
 ## Build
@@ -94,7 +94,7 @@ python3 examples/decimal/decimal_client.py 127.0.0.1 5300
 
 ## Protocol
 
-Request — `mtype 1000, subtype 1`, channel APP (1):
+Request - `mtype 1000, subtype 1`, channel APP (1):
 
 | TLV        | meaning                              |
 |------------|--------------------------------------|
@@ -103,7 +103,7 @@ Request — `mtype 1000, subtype 1`, channel APP (1):
 | `Int` op   | 0=ADD 1=SUB 2=MUL 3=DIV              |
 | `Int` scale| decimal places (0, 2 or 4 supported) |
 
-Reply — `mtype 1000, subtype 2`:
+Reply - `mtype 1000, subtype 2`:
 
 | TLV            | meta | meaning                                  |
 |----------------|------|------------------------------------------|
@@ -118,13 +118,13 @@ accompanying scale. `examples/decimal/decimal_client.py` has a reference decoder
 
 ## Design notes / extension points
 
-- **Float → decimal happens on arrival.** The `COMPUTE` moves the C
+- **Float -> decimal happens on arrival.** The `COMPUTE` moves the C
   `double` into `PIC S9(15)V9(6) COMP-3` immediately; everything after
   that is exact base-10. A float like `100.10` can't be represented
   exactly, so it enters as `100.099999`, but truncation to 6 places and
   rounding to the requested scale recover the intended `100.10`. For a
   production service you'd carry the decimal from the source rather than
-  round-tripping through a float at all — but the point here is precisely
+  round-tripping through a float at all - but the point here is precisely
   to show COBOL cleaning up after floating point.
 - **Rounding** uses the default COBOL `ROUNDED` (nearest, ties away from
   zero). GnuCOBOL also supports `ROUNDED MODE IS NEAREST-EVEN` for

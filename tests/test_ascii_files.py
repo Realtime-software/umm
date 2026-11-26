@@ -1,7 +1,9 @@
-"""The configuration, FSM and other data files shipped with UMM are plain ASCII.
+"""The configuration, FSM and other data files shipped with UMM are plain ASCII,
+and so are the READMEs.
 
 Python on Windows reads text files in the Windows code page (cp1252), not
-UTF-8, so a dash or arrow in a supplied file would show up garbled there.
+UTF-8, so a dash or arrow in a supplied file would show up garbled there; and
+a README shown with type or cat in Windows Terminal garbles the same way.
 Source code is exempt: Python, C, Rust and the rest read their sources as UTF-8.
 """
 import subprocess
@@ -12,7 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 
 # Files that a compiler, interpreter or browser reads as UTF-8 regardless
 SOURCE_SUFFIXES = {'.py', '.c', '.h', '.rs', '.rb', '.js', '.cob', '.cpy',
-                   '.md', '.toml', '.html', '.sh', '.cobol-snippet'}
+                   '.toml', '.html', '.sh', '.cobol-snippet'}
 SOURCE_NAMES = {'Makefile', 'runumm', 'umm_cmd', 'umm_ms'}
 BINARY_SUFFIXES = {'.db', '.png', '.jpg', '.ico', '.zip', '.mp4', '.pdf'}
 

@@ -3,18 +3,18 @@
 UMM is a typed publish/subscribe middleware. Agents attach to a central **router**
 and register subscriptions; the router dispatches messages to matching subscribers
 based on channel, message type (`mtype`), subtype, and optional **content matching**
-on the TLV‑encoded payload. It ships with a service stack (timer, type directory,
-supervisor, parser, database, feed, inter‑router bridge), a web console, two worked
-demos (a parcel‑sorting machine and a tank‑level controller), and a wire‑compatible
+on the TLV-encoded payload. It ships with a service stack (timer, type directory,
+supervisor, parser, database, feed, inter-router bridge), a web console, two worked
+demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
 C implementation of the router and client library.
 
 The manuals are a separate download, **Manuals.zip**, alongside this project:
 
-- **Startup Guide** (`UMM_Startup_Guide.md`) — installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
-- **Volume 1 — Introduction & Concepts** (`UMM_Vol1_Introduction.md`) — start here to learn what UMM is.
-- **Volume 2 — The UMM System (Reference)** (`UMM_Vol2_Reference.md`) — architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
-- **Volume 3 — Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) — writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
-- **UMM in the Classroom — Six Graded Projects** (`UMM_Teaching_Projects.md`) — a project ladder for teaching programming and system design with UMM.
+- **Startup Guide** (`UMM_Startup_Guide.md`) - installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
+- **Volume 1 - Introduction & Concepts** (`UMM_Vol1_Introduction.md`) - start here to learn what UMM is.
+- **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.md`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
+- **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
+- **UMM in the Classroom - Six Graded Projects** (`UMM_Teaching_Projects.md`) - a project ladder for teaching programming and system design with UMM.
 
 ---
 
@@ -23,8 +23,8 @@ The manuals are a separate download, **Manuals.zip**, alongside this project:
 - **Python 3.7 or later.** Developed and tested on 3.11/3.12, and verified to run
   on Python 3.7 (e.g. Raspberry Pi OS). The code avoids syntax and standard-library
   features newer than 3.7, so an older deployment target works without changes.
-- The core router, agents, and command‑line tools use **only the Python standard
-  library** — no third‑party packages are needed to run the router and send/receive
+- The core router, agents, and command-line tools use **only the Python standard
+  library** - no third-party packages are needed to run the router and send/receive
   messages.
 
 A few optional features need extra packages; see [Optional dependencies](#optional-dependencies)
@@ -43,13 +43,13 @@ If you received the project as a zip, unpack it first. On macOS/Linux:
 unzip UMMProject.zip
 ```
 
-On Windows, right‑click the zip and choose **Extract All**. Everything lives under a
+On Windows, right-click the zip and choose **Extract All**. Everything lives under a
 single `UMMProject/` directory.
 
 **Upgrading?** Don't unzip over an existing `UMMProject`: the release carries an
 empty `umm_data.db`, which would replace your database. Stop UMM, rename the old
 folder, unzip the new one beside it, and copy across `umm.local.conf`, your own
-files and, if you want its records, `umm_data.db`. The Startup Guide §1.6 has the
+files and, if you want its records, `umm_data.db`. The Startup Guide section 1.6 has the
 steps.
 
 ### 2. Open a terminal in the project directory
@@ -60,13 +60,35 @@ cd UMMProject
 
 All commands below are run from this directory unless stated otherwise.
 
-### 3. Start the system
+### 3. Set it up
 
-If the first time you may need:
+The first time, run setup. It checks Python, makes the scripts executable,
+installs the package the web console needs (`websockets`) and builds the C,
+Rust and COBOL parts wherever their compilers are installed. It asks before it
+installs or builds anything.
+
 ```bash
-chmod +x ./runumm
+./runumm setup          # Windows: runumm setup
 ```
-Add the UMMProject path to $PATH (eg: "export PATH="/path/to/UMMProject:$PATH") or prefix runumm with ./ to execute it locally. 
+
+- `Permission denied`? Some unzip tools drop the execute permission: run
+  `bash runumm setup` once and it puts it back.
+- `./runumm setup check` only reports what is there and what is missing.
+- `./runumm setup all` also offers the optional packages (feed, chess and
+  database backends; see *Optional dependencies* below).
+- `./runumm setup --yes` answers yes to every question.
+- If Python 3.7 or later isn't installed, `runumm` offers to install it.
+- If pip refuses with "externally-managed-environment" (Homebrew, recent
+  Debian and Raspberry Pi OS), setup makes a `.venv` in the project and tells
+  `runumm` to use it, by writing `python =` into `umm.local.conf`.
+
+Setup never touches `umm_data.db`.
+
+### 4. Start the system
+
+Add the UMMProject directory to your `PATH` (e.g.
+`export PATH="/path/to/UMMProject:$PATH"`), or prefix `runumm` with `./` to run
+it from the project directory.
 
 ```bash
 runumm start
@@ -75,7 +97,7 @@ runumm start
 `runumm` is a thin wrapper around `umm_ctl.py` (the service manager). `runumm start`
 brings up the **core stack**: the router (port **5300**) and the supervisor, which in
 turn launches the timer, the type directory, the web console server (port **8765**), and
-the two built‑in match plugins (string and coordinate matching).
+the two built-in match plugins (string and coordinate matching).
 
 Then open the web console in a browser:
 
@@ -120,14 +142,14 @@ runumm stop
 ```
 
 (`cmd`/PowerShell will find `runumm.cmd` in the current directory.) To run it from
-anywhere, add the project directory to your **System Properties → Environment Variables →
+anywhere, add the project directory to your **System Properties -> Environment Variables ->
 Path**, or copy/symlink `runumm.cmd` into a directory already on your `Path`.
 
 **Stopping a terminal agent with Ctrl-C.** When you stop a foreground agent (e.g. the
 parser) that was started via `runumm.cmd`, Windows shows `Terminate batch job (Y/N)?`.
 This is normal: the prompt comes from `cmd.exe` (a batch file can't hand the console
 straight to Python the way the Unix script does), and by the time you see it the agent
-has *already* shut down cleanly — answer either Y or N. To skip the prompt entirely for
+has *already* shut down cleanly - answer either Y or N. To skip the prompt entirely for
 agents you interrupt often, install the package once (`pip install -e .` from the project
 directory) and run that agent through its console script, which is a real executable
 rather than a batch file:
@@ -136,32 +158,32 @@ rather than a batch file:
 umm-parser --heading --channel 1 --channel 128
 ```
 
-Ctrl-C then returns you straight to the prompt. Keep using `runumm` for starting and stopping the system; the direct console scripts (`umm-parser`, `umm-send`, …) are just more convenient for a long-running monitor.
+Ctrl-C then returns you straight to the prompt. Keep using `runumm` for starting and stopping the system; the direct console scripts (`umm-parser`, `umm-send`, ...) are just more convenient for a long-running monitor.
 
 ---
 
 ## Optional dependencies
 
-The core system needs nothing beyond the standard library. Install these only if you use the corresponding feature. The relevant tools also print the exact install command if a package is missing.
+The core system needs nothing beyond the standard library. Install these only if you use the corresponding feature. `runumm setup` installs `websockets`, and `runumm setup all` offers the rest; the commands below do it by hand. The relevant tools also print the exact install command if a package is missing.
 
 | Package | Needed for | Install |
 |---|---|---|
 | `websockets` | The web console and all browser GUIs (console, conveyor, tank, feed browser). Without it the router and CLI tools still work, but no web UI. | `python3 -m pip install websockets` |
 | `feedparser` | The RSS/Atom **feed agent** (`umm.modules.feed`) only. | `python3 -m pip install feedparser` |
-| `psycopg2-binary` | The **database agent** with the PostgreSQL backend. SQLite (the default) needs nothing — it is built into Python. | `python3 -m pip install psycopg2-binary` |
+| `psycopg2-binary` | The **database agent** with the PostgreSQL backend. SQLite (the default) needs nothing - it is built into Python. | `python3 -m pip install psycopg2-binary` |
 | `mysql-connector-python` | The database agent with the MySQL backend. | `python3 -m pip install mysql-connector-python` |
 
-**macOS / Homebrew note:** on a Homebrew‑managed Python you may hit an "externally‑managed‑environment" error. Two options:
+**macOS / Homebrew note:** on a Homebrew-managed Python you may hit an "externally-managed-environment" error. Two options:
 
 ```bash
-# Option A: per‑user install
+# Option A: per-user install
 python3 -m pip install --user websockets feedparser
 
 # Option B: override the protection (simplest for a dev machine)
 python3 -m pip install websockets feedparser --break-system-packages
 ```
 
-Also note `feedparser` is **not** a Homebrew formula — `brew install feedparser` will not work. Always install it with `pip`.
+Also note `feedparser` is **not** a Homebrew formula - `brew install feedparser` will not work. Always install it with `pip`.
 
 If you use a **virtual environment**, activate it first, then `pip install` normally:
 
@@ -177,12 +199,12 @@ Verify an install with, e.g.:
 python3 -c "import websockets; print(websockets.__version__)"
 ```
 
-**`websockets` versions — any recent one works.** The browser GUIs serve their
+**`websockets` versions - any recent one works.** The browser GUIs serve their
 HTML page and the live WebSocket on a single port, and the server adapts at
 runtime to whichever `websockets` API is installed: the *legacy* server (used by
-`websockets` 8–13, which is what Python 3.7 installs — e.g. on a Raspberry Pi)
+`websockets` 8-13, which is what Python 3.7 installs - e.g. on a Raspberry Pi)
 and the *new asyncio* server (`websockets` 14+ on Python 3.8+). It detects the
-calling convention per request, so no specific version is required — whatever
+calling convention per request, so no specific version is required - whatever
 `pip install websockets` selects for your Python will work. The GUI prints the
 version it loaded in its startup banner if you ever need to check.
 
@@ -194,6 +216,7 @@ version it loaded in its startup banner if you ever need to check.
 
 | Command | What it does |
 |---|---|
+| `runumm setup [all\|check]` | Check Python, install packages and build the compiled parts (see *Set it up* above). |
 | `runumm start` | Start the core stack (router + supervisor + managed agents). |
 | `runumm start <group>` | Start a named group as well (e.g. `tank`, `sorting`). |
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
@@ -203,19 +226,19 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm logs` | Show recent log output. |
 | `runumm show` | Show the parsed configuration (agents, groups, bridges). |
 | `runumm validate` | Check `umm.conf` for problems without starting anything. |
-| `runumm killall` | Force‑kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
-| `runumm cleanstart` | `killall` then `start` — a clean restart. |
+| `runumm killall` | Force-kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
+| `runumm cleanstart` | `killall` then `start` - a clean restart. |
 | `runumm help [agent]` | Show help; `runumm help parser` shows the parser's own options. |
 
 To pass arguments straight through to an agent, use `--`:
 
 ```bash
-runumm start parser -- --channel 1        # parser, app‑bus channel only
+runumm start parser -- --channel 1        # parser, app-bus channel only
 ```
 
 ### Monitoring traffic
 
-The **parser** prints messages on the bus — invaluable while developing:
+The **parser** prints messages on the bus - invaluable while developing:
 
 ```bash
 runumm start parser            # see all traffic
@@ -224,7 +247,7 @@ runumm start parser -- --channel 1   # application bus only (hide infrastructure
 
 ### Sending messages by hand
 
-The **send** tool publishes one‑off messages or replays a script:
+The **send** tool publishes one-off messages or replays a script:
 
 ```bash
 runumm start send -- 100,1 Float 25.3            # publish one message, then exit
@@ -244,7 +267,7 @@ The supplied database (`umm_data.db`) already has the tables for the tank and pa
 runumm start sorting-database-setup  # only if you want to recreate the database tables 
 runumm start                         # core stack first
 runumm start sorting                 # the sorting demo group (agents, scanner, FSMs)
-# open http://localhost:8765/conveyor.html  → click CONN, then START
+# open http://localhost:8765/conveyor.html  -> click CONN, then START
 ```
 
 **Tank level** (simulated tank with a pump controller driven by an FSM):
@@ -273,7 +296,7 @@ runumm start pump-rust               # umm-rust/examples/pump.rs
 
 Volume 3, Chapter 11 explains how to write an agent in another language.
 
-The Startup Guide §4 covers all the demos (including chess and the
+The Startup Guide section 4 covers all the demos (including chess and the
 COBOL currency service); Volume 3's appendices explain how each one works.
 
 ---
@@ -288,7 +311,7 @@ environment variable (no code or config change needed):
 export UMM_ROUTER=192.168.1.31:5300        # host:port of the router
 ```
 
-This is read by all UMM tools and agents. See the Startup Guide §6.
+This is read by all UMM tools and agents. See the Startup Guide section 6.
 
 ---
 
@@ -296,7 +319,7 @@ This is read by all UMM tools and agents. See the Startup Guide §6.
 
 Every client has its own outbound queue in the router, written by its own task,
 so an agent that stops reading (a blocking callback, a paused debugger, a
-terminal that has stopped scrolling) delays only its own messages — never the
+terminal that has stopped scrolling) delays only its own messages - never the
 publisher or any other subscriber. Two router options bound how far behind a
 client may fall:
 
@@ -306,13 +329,13 @@ client may fall:
 | `--write-timeout S` | 30 | Disconnects a client that reads nothing for S seconds, even when traffic is too light to fill its queue. `0` turns it off. |
 
 Set them on the router's `options =` line in `umm.conf`. A disconnect is logged
-as `Disconnecting client N (name): …`.
+as `Disconnecting client N (name): ...`.
 
 ## Size limits
 
 | Limit | Default | Effect |
 |---|---|---|
-| Message payload (`--max-msg-size`, `MAX_MSG_SIZE` / `UMM_MAX_MSG_SIZE`) | 1 MiB | A peer that *declares* a bigger payload is disconnected — the length can't be trusted, so the stream can't be resynchronised. The Python agent refuses to send one (`ValueError`). |
+| Message payload (`--max-msg-size`, `MAX_MSG_SIZE` / `UMM_MAX_MSG_SIZE`) | 1 MiB | A peer that *declares* a bigger payload is disconnected - the length can't be trusted, so the stream can't be resynchronised. The Python agent refuses to send one (`ValueError`). |
 | C buffers (`UMM_MAX_BUFF_SIZE`) | 32 KiB | A C router or C/COBOL agent reads and discards a message between 32 KiB and the 1 MiB limit, logs it, and stays connected. |
 | Offline queue (`--max-offline-queue`) | 10000 | Messages kept for an offline permanent agent; beyond this the oldest are discarded, and the count is logged when it re-attaches. |
 
@@ -321,8 +344,8 @@ If you change the 1 MiB limit, change it in both `umm/core/messages.py` and
 
 ## Message checks
 
-UMM is built for a closed network and has no authentication: any agent — a GUI,
-a parser, a test tool — may attach and leave freely. Both routers (Python and
+UMM is built for a closed network and has no authentication: any agent - a GUI,
+a parser, a test tool - may attach and leave freely. Both routers (Python and
 C) run the same few basic checks, which only a confused tool or a spoofing
 client would fail:
 
@@ -333,16 +356,16 @@ client would fail:
   it has attached, and a second ATTACH on the same connection is ignored.
 - **Router-only messages.** On the app bus (channel 1), clients may not send the
   `(UMM, subtype)` messages only the router sends: lifecycle events
-  (AGENT_ATTACHED/DETACHED/REATTACHED — the supervisor and watchdog act on
+  (AGENT_ATTACHED/DETACHED/REATTACHED - the supervisor and watchdog act on
   these), ATTACH_CONFIRM, INIT, router responses and SYS_ERROR/INFO/WARN/DENIED.
   Other channels reuse these subtype numbers for other protocols and are not
   restricted.
 - **Not a UMM peer.** A message whose version bytes aren't `'U','C'` (e.g. a web
   browser pointed at port 5300) closes the connection.
 
-A refused message is dropped, logged as `… dropped: <reason>`, and the sender gets
+A refused message is dropped, logged as `... dropped: <reason>`, and the sender gets
 a `SYS_ERROR` saying why. Run the router with `--checks warn` to log violations
-without dropping anything — useful when bringing an older agent onto the bus.
+without dropping anything - useful when bringing an older agent onto the bus.
 The C router takes the same `--checks enforce|warn` option. The tests in
 `tests/test_basic_checks.py` run against both routers.
 
@@ -374,8 +397,8 @@ make -C umm-c
 ## Bridging two routers
 
 The bridge (`umm.modules.bridge`) joins two routers by forwarding chosen
-messages from one to the other. It is an ordinary agent on each — the routers
-know nothing about it — and it forwards only what it is asked to, never caring
+messages from one to the other. It is an ordinary agent on each - the routers
+know nothing about it - and it forwards only what it is asked to, never caring
 who asked:
 
 ```bash
@@ -383,8 +406,8 @@ python3 -m umm.modules.bridge --router-a localhost:5300 --router-b 192.168.1.2:5
 python3 -m umm.tools.send Bridge,ForwardRequest Int 5001 Int 0   # router B's 5001s, here
 ```
 
-**Forwards** are made by a **ForwardRequest** — `(bridge mtype, 101) Int(mtype)
-Int(subtype) [Int(seconds)] [Bool[outgoing] true]` — which any agent, the send
+**Forwards** are made by a **ForwardRequest** - `(bridge mtype, 101) Int(mtype)
+Int(subtype) [Int(seconds)] [Bool[outgoing] true]` - which any agent, the send
 tool included, may send to the bridge on either router: it brings the far
 router's messages to that router (with `outgoing`, sends that router's to the far
 one), for that many seconds (0 = until cancelled); `(bridge mtype, 108)` with the
@@ -398,7 +421,7 @@ fields, then the source router's `RouterId[source-router]`. Watch them with
 
 **The SERVICE channel.** Channel 8 has the same meanings as channel 1: a
 request asked on 8 is answered on 8. The router's questions (ListAgents,
-ListSubs, …) and the supplied services' requests work there, so tools can keep
+ListSubs, ...) and the supplied services' requests work there, so tools can keep
 their housekeeping off the app bus. Every other channel keeps its own meanings.
 
 **Loops.** A message that already starts with a RouterId has been bridged once and
@@ -414,37 +437,37 @@ forwards resume.
 
 ```
 UMMProject/
-├── runumm, runumm.cmd        Service‑manager wrapper (Unix / Windows)
-├── umm_ctl.py                The service manager itself (start/stop/status/…)
-├── umm.conf                  Service configuration (port 5300, GUI 8765, agents, groups)
-├── supervisor.conf           What the supervisor launches and how it monitors them
-├── init.conf                 Startup message script (run once by the supervisor)
-├── umm/
-│   ├── router.py             The message router (asyncio TCP)
-│   ├── agent.py              UMMAgent — the synchronous client API
-│   ├── mixins.py             Debug / Version / Heartbeat / Shutdown / Resequence mixins
-│   ├── capability.py         Capability descriptors and query handlers
-│   ├── core/                 Wire format: messages, tlv, registry, meta
-│   ├── types/                Built‑in and manufacturing TLV types
-│   ├── modules/              Services: timer, fsm, typedir, watchdog, parser,
-│   │                         supervisor, database, feed, bridge
-│   ├── plugins/              External match plugins: string_match, coord_match
-│   └── tools/                send (publish/REPL/replay)
-├── umm_gui/                  Web console + demo GUIs (server.py + *.html)
-├── examples/
-│   ├── sorting/              Parcel‑sorting demo
-│   └── tankLevel/            Tank‑level demo
-└── umm-c/                    C router + client library (wire‑compatible with Python)
+|-- runumm, runumm.cmd        Service-manager wrapper (Unix / Windows)
+|-- umm_ctl.py                The service manager itself (start/stop/status/...)
+|-- umm.conf                  Service configuration (port 5300, GUI 8765, agents, groups)
+|-- supervisor.conf           What the supervisor launches and how it monitors them
+|-- init.conf                 Startup message script (run once by the supervisor)
+|-- umm/
+|   |-- router.py             The message router (asyncio TCP)
+|   |-- agent.py              UMMAgent - the synchronous client API
+|   |-- mixins.py             Debug / Version / Heartbeat / Shutdown / Resequence mixins
+|   |-- capability.py         Capability descriptors and query handlers
+|   |-- core/                 Wire format: messages, tlv, registry, meta
+|   |-- types/                Built-in and manufacturing TLV types
+|   |-- modules/              Services: timer, fsm, typedir, watchdog, parser,
+|   |                         supervisor, database, feed, bridge
+|   |-- plugins/              External match plugins: string_match, coord_match
+|   `-- tools/                send (publish/REPL/replay)
+|-- umm_gui/                  Web console + demo GUIs (server.py + *.html)
+|-- examples/
+|   |-- sorting/              Parcel-sorting demo
+|   `-- tankLevel/            Tank-level demo
+`-- umm-c/                    C router + client library (wire-compatible with Python)
 ```
 
 ---
 
 ## Licence
 
-UMM is © Philip Braham and published under the **Business Source Licence 1.1**
+UMM is (c) Philip Braham and published under the **Business Source Licence 1.1**
 (see `LICENSE`). It is free for development, testing, evaluation, education,
 personal and hobby use, and open source projects. Production use that
-generates commercial revenue needs a commercial licence — contact
+generates commercial revenue needs a commercial licence - contact
 realtime@gmail.com. On 1 July 2030 the licence changes to the Apache Licence 2.0.
 
 ---

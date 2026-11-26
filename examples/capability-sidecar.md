@@ -1,4 +1,4 @@
-# Capability side-cars — making non-Python services discoverable
+# Capability side-cars - making non-Python services discoverable
 
 ## The problem
 
@@ -7,7 +7,7 @@ server broadcasts a capability query `(UMM, 51)` on the META channel, and every
 **capability-aware** agent answers `(UMM, 52)` on META with a JSON descriptor of
 itself. The panel lists whoever replies.
 
-A minimal agent — the COBOL `DecimalService`, a C tool, a shell script — only
+A minimal agent - the COBOL `DecimalService`, a C tool, a shell script - only
 implements the request/reply it needs (subscribe to its request subtype, publish
 its response). It never listens on the META channel and has no descriptor, so it
 stays silent during discovery and never appears, even while it is happily serving
@@ -23,13 +23,13 @@ describes it to the bus. Because the side-car is a normal Python agent, it gets
 the capability protocol for free from `umm.capability`.
 
 ```
-  client ──(1000,1)──▶  COBOL DecimalService  ──(1000,2)──▶ client     (the work)
-                                  ▲
-  GUI ──(UMM,51 query)──▶  Python side-car  ──(UMM,52 descriptor)──▶ GUI (discovery)
+  client --(1000,1)-->  COBOL DecimalService  --(1000,2)--> client     (the work)
+                                  ^
+  GUI --(UMM,51 query)-->  Python side-car  --(UMM,52 descriptor)--> GUI (discovery)
 ```
 
 The side-car does not handle mtype 1000 traffic and adds no load to the request
-path — it wakes only when someone asks "who serves mtype 1000?".
+path - it wakes only when someone asks "who serves mtype 1000?".
 
 ## Writing one
 
@@ -41,7 +41,7 @@ example you can copy.
    per subtype, each listing its TLV fields with `TLVSpec`. Read the TLV type ids
    from the live types (`FloatType().TYPE_ID`, etc.) so the descriptor can't drift
    from the wire format. Do **not** list `GetCapability` / `GetVersion` /
-   `SetDebug` / `Shutdown` — those reserved subtypes are injected into every
+   `SetDebug` / `Shutdown` - those reserved subtypes are injected into every
    response automatically.
 
 2. **Connect a plain `UMMAgent`** and, *after* `connect()` succeeds, call
@@ -74,7 +74,7 @@ python3 -m umm.capability --discover --router localhost --port <PORT>    # list 
 ```
 
 The first prints your descriptor as JSON; the second lists your service among the
-discovered agents — the same query the GUI issues.
+discovered agents - the same query the GUI issues.
 
 ## Operational notes
 
@@ -82,9 +82,9 @@ discovered agents — the same query the GUI issues.
   the service. `umm_ctl` can manage it exactly like any other agent, so add it to
   the project config next to the service it describes.
 - **It only advertises; it does not verify.** The side-car will happily describe a
-  service that has crashed. If you want "listed ⇒ actually alive", have the side-car
+  service that has crashed. If you want "listed => actually alive", have the side-car
   and the service share a lifecycle (managed as a pair by the supervisor), or move
-  the capability handling into the service itself — for the COBOL binding that
+  the capability handling into the service itself - for the COBOL binding that
   means teaching the C shim to answer `(UMM, 51)` on META, which is the heavier
   "first-class agent" route.
 - **One side-car per service instance.** The descriptor carries an `instance`
