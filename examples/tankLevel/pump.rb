@@ -7,6 +7,8 @@
 #
 #   mtype 5001 (Pump)
 #   receives 101 PumpCommand  Int(tank, meta=index), Bool(on)
+#   receives 103 PumpStatus   [Int(tank)]: answered with a PumpEcho for that
+#                             tank, or for every tank when none is given
 #   sends    102 PumpEcho     Int(tank, meta=index), Bool(running, meta=running)
 #
 # Run it instead of the Python pump with:   runumm start pump-ruby
@@ -19,6 +21,7 @@ $stdout.sync = true
 MT_PUMP  = 5001
 REC_CMD  = 101
 SND_ECHO = 102
+REC_STATUS = 103
 
 INT_META_INDEX    = 4   # umm/core/meta.py
 BOOL_META_RUNNING = 4
@@ -28,6 +31,11 @@ agent = UMM::Agent.new(host: opts[:host], port: opts[:port],
                        name: opts[:name], mtype: opts[:mtype],
                        identity: opts[:identity], key_file: opts[:key_file])
 pumps = {}   # tank number => running?
+
+echo = lambda do |tank, on|
+  agent.publish(MT_PUMP, SND_ECHO, [UMM.int(tank, meta: INT_META_INDEX),
+                                    UMM.bool(on, meta: BOOL_META_RUNNING)])
+end
 
 agent.connect
 puts "[PUMP] #{opts[:name]} (Ruby #{RUBY_VERSION}) attached to #{opts[:host]}:#{opts[:port]}"
@@ -47,8 +55,16 @@ agent.subscribe(MT_PUMP, REC_CMD) do |msg|
   end
   pumps[tank] = on
   puts "[PUMP #{tank}] #{on ? 'START' : 'STOP'}: echoing state"
-  agent.publish(MT_PUMP, SND_ECHO, [UMM.int(tank, meta: INT_META_INDEX),
-                                    UMM.bool(on, meta: BOOL_META_RUNNING)])
+  echo.call(tank, on)
+end
+
+# A pump that has never had a command is off: it gets an echo only if it
+# was asked about by number.
+agent.subscribe(MT_PUMP, REC_STATUS) do |msg|
+  tank  = msg.fields.find { |f| f.type == UMM::INT }
+  tanks = tank ? [[tank.to_ruby, pumps.fetch(tank.to_ruby, false)]] : pumps.sort
+  puts "[PUMP] Status request: reporting #{tanks.size} pump(s)"
+  tanks.each { |t, on| echo.call(t, on) }
 end
 
 %w[INT TERM].each { |sig| trap(sig) { exit } }   # runs the ensure: detach, close

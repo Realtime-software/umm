@@ -83,15 +83,21 @@ class RustPumpTest(unittest.TestCase):
                     agent.send(mtype=5001, subtype=101,
                                tlvs=[i.make_tlv(tank, meta=4), b.make_tlv(on)])
                     time.sleep(0.2)
+                # status requests: every tank, then one it has never seen
+                agent.send(mtype=5001, subtype=103)
+                time.sleep(0.2)
+                agent.send(mtype=5001, subtype=103, tlvs=[i.make_tlv(7, meta=4)])
                 deadline = time.time() + 5
-                while len(echoes) < 3 and time.time() < deadline:
+                while len(echoes) < 6 and time.time() < deadline:
                     time.sleep(0.1)
             finally:
                 agent.disconnect()
 
-            # the duplicate (0, True) is ignored, so three echoes
+            # the duplicate (0, True) is ignored, so three echoes; then the
+            # status replies: tanks 0 and 3 in order, and tank 7, never started, off
             got = [(i.unpack(f[0][2]), b.unpack(f[1][2]), f[0][1], f[1][1]) for f in echoes]
-            self.assertEqual(got, [(0, True, 4, 4), (3, True, 4, 4), (0, False, 4, 4)])
+            self.assertEqual(got, [(0, True, 4, 4), (3, True, 4, 4), (0, False, 4, 4),
+                                   (0, False, 4, 4), (3, True, 4, 4), (7, False, 4, 4)])
 
             pump.terminate()
             out, _ = pump.communicate(timeout=5)

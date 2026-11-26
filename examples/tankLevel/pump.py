@@ -11,6 +11,9 @@ mtype = 5001  (Pump)
 
 Receives (mtype 5001):
     101  PumpCommand    Int(tank), Bool  — command from FSM: True=on, False=off
+    103  PumpStatus     [Int(tank)]      — asks for the current state; the reply
+                                           is a PumpEcho for that tank, or for
+                                           every tank when no tank is given
 
 Sends (mtype 5001):
     102  PumpEcho       Int(tank), Bool  — current pump state (to tank agent)
@@ -37,6 +40,7 @@ import argparse
 MT_PUMP        = 5001
 REC_CMD        = 101   # command from FSM
 SND_ECHO       = 102   # echo to tank agent
+REC_STATUS     = 103   # status request (e.g. from a GUI that has just started)
 
 # ── TLV helpers ───────────────────────────────────────────────────────────────
 _int_type  = IntType()
@@ -84,10 +88,23 @@ PUMP_CAPABILITY = make_capability(
             ],
         ),
         SubtypeSpec(
+            subtype     = REC_STATUS,
+            name        = 'PumpStatus',
+            direction   = 'in',
+            description = 'Asks for the current pump state. The reply is a PumpEcho '
+                          'for the given tank, or for every tank when none is given. '
+                          'A pump that has never had a command is off and has no echo.',
+            input_tlvs  = [
+                TLVSpec(type_id=2, name='Int',  required=False,
+                        description='Tank number (optional).'),
+            ],
+        ),
+        SubtypeSpec(
             subtype     = SND_ECHO,
             name        = 'PumpEcho',
             direction   = 'out',
-            description = 'Current pump state echo, published after each command.',
+            description = 'Current pump state, published after each command '
+                          'and in answer to PumpStatus.',
             output_tlvs = [
                 TLVSpec(type_id=2, name='Int',  required=True,
                         description='Tank number.'),
@@ -99,7 +116,29 @@ PUMP_CAPABILITY = make_capability(
     author = 'Phil Braham',
 )
 
-# ── callback ──────────────────────────────────────────────────────────────────
+# ── callbacks ─────────────────────────────────────────────────────────────────
+async def send_echo(tank_num: int, state: bool):
+    await agent.asend(
+        mtype   = MT_PUMP,
+        subtype = SND_ECHO,
+        tlvs    = [
+            _int_type.make_tlv(tank_num, meta=INT_META_INDEX),
+            _bool_type.make_tlv(state, meta=BOOL_META_RUNNING),
+        ],
+    )
+
+async def on_status(msg):
+    # A pump that has never had a command is off: it gets an echo only if
+    # it was asked about by number.
+    tank_num = _parse_tank_num(msg)
+    if tank_num is None:
+        tanks = sorted(pump_states.items())
+    else:
+        tanks = [(tank_num, pump_states.get(tank_num, False))]
+    print(f'[PUMP] Status request: reporting {len(tanks)} pump(s)')
+    for t, state in tanks:
+        await send_echo(t, state)
+
 async def on_command(msg):
     tank_num = _parse_tank_num(msg)
     state    = _parse_bool(msg)
@@ -114,15 +153,7 @@ async def on_command(msg):
 
     pump_states[tank_num] = state
     print(f'[PUMP {tank_num}] {"START" if state else "STOP"} — echoing state')
-
-    await agent.asend(
-        mtype   = MT_PUMP,
-        subtype = SND_ECHO,
-        tlvs    = [
-            _int_type.make_tlv(tank_num, meta=INT_META_INDEX),
-            _bool_type.make_tlv(state, meta=BOOL_META_RUNNING),
-        ],
-    )
+    await send_echo(tank_num, state)
 
 # ── main ──────────────────────────────────────────────────────────────────────
 from umm.cli import standard_parser, parse_standard, apply_permanent
@@ -134,4 +165,5 @@ agent = UMMAgent(host=args.host, port=args.port,
 agent.connect()
 register_capability_handler(agent, PUMP_CAPABILITY)
 agent.register(mtype=MT_PUMP, subtype=REC_CMD, callback=on_command)
+agent.register(mtype=MT_PUMP, subtype=REC_STATUS, callback=on_status)
 agent.run()

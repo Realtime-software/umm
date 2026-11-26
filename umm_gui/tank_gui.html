@@ -579,6 +579,7 @@ const ST = {
   PUMP_STOPPED: 106,
   PUMP_CMD:     101,  // to pump agent
   PUMP_ECHO:    102,  // from pump agent
+  PUMP_STATUS:  103,  // to pump agent: reply is a PUMP_ECHO per tank
   FORCE_FILL:   201,
   FORCE_EMPTY:  202,
 };
@@ -850,6 +851,7 @@ function onMsg(d) {
       const wasOn = pumpOn;
       pumpOn = v;
       if (v !== wasOn) updatePump(v);
+      updateStats();
     }
   }
 }
@@ -894,6 +896,9 @@ function connect() {
     const m = JSON.parse(e.data);
     if (m.type === 'registered') {
       log('Subscription registered', 'sys', '○');
+      // The pump only reports when it changes, so ask for its state now.
+      // A pump that has never been started doesn't answer, and stays OFF.
+      snd(MT.PUMP, ST.PUMP_STATUS);
       return;
     }
     if (m.type !== 'message') return;
