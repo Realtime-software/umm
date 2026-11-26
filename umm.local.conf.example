@@ -1,4 +1,4 @@
-# umm.local.conf.example — this machine's own settings
+# umm.local.conf.example - this machine's own settings
 #
 # Copy this file to umm.local.conf (beside umm.conf) and edit it.  runumm
 # reads umm.conf, then umm.local.conf if it exists, for every command:
@@ -7,8 +7,8 @@
 #   - a section that umm.conf does not have is added;
 #   - everything else is left as umm.conf has it.
 #
-# umm.local.conf is for what differs from one machine to the next — this
-# router's id, the address of a router to bridge to — so umm.conf can stay the
+# umm.local.conf is for what differs from one machine to the next - this
+# router's id, the address of a router to bridge to - so umm.conf can stay the
 # same everywhere.  It is ignored by git and left out of releases.
 #
 #   runumm show                    # "Config: umm.conf + umm.local.conf"

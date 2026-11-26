@@ -5,7 +5,7 @@
 # The FSM converts incoming print jobs (mtype 13,1) to the next printer.
 #
 # A print job starts with postscript header "%!PS-Adobe".
-# Only the FIRST message of each job changes the destination printer —
+# Only the FIRST message of each job changes the destination printer -
 # subsequent messages in the series go to the same printer.
 # The FSM changes state on the first message, so subsequent messages
 # don't match the state-change transition.

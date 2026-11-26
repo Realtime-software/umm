@@ -6,7 +6,7 @@
 # Restart requires operator confirmation that belts are clear.
 
 STATE Running
-    # E-Stop pressed — stop everything immediately
+    # E-Stop pressed - stop everything immediately
     NEXT_STATE EStopped
         RCV_MSG  1001,102
         SND_MSG  1002,101 Bool false
@@ -18,7 +18,7 @@ STATE EStopped
         RCV_MSG  1001,103
 
 STATE RestartPending
-    # Operator confirms belts are clear — return to running
+    # Operator confirms belts are clear - return to running
     # (In a real system this would check photocells are clear)
     NEXT_STATE Running
         RCV_MSG  1001,104

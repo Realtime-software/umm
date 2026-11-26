@@ -1,4 +1,4 @@
-# cmd.allow — command lines umm_cmd may run (used by [agent.umm-cmd] in umm.conf)
+# cmd.allow - command lines umm_cmd may run (used by [agent.umm-cmd] in umm.conf)
 #
 # One pattern per line.  A pattern matches a whole command line.  '*' matches
 # any text except shell syntax ( ; & | $ ` < > ( ) { } \ ' " and newlines ),

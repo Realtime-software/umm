@@ -6,7 +6,7 @@
 #
 # When any bin becomes full, both belts stop.
 # When the full bin is cleared, belts restart.
-# Multiple bins can be full simultaneously — belts stay stopped until ALL clear.
+# Multiple bins can be full simultaneously - belts stay stopped until ALL clear.
 #
 # Note: In production this would track per-bin state. This single FSM
 # handles the first bin-full event and restarts when that bin is cleared.
@@ -14,14 +14,14 @@
 # or use a dedicated BinManager agent.
 
 STATE BinsOK
-    # Any bin full — stop both belts
+    # Any bin full - stop both belts
     NEXT_STATE BinFull
         RCV_MSG  1006,101
         SND_MSG  1002,101 Bool false
         SND_MSG  1002,102 Bool false
 
 STATE BinFull
-    # Bin cleared by operator (via ControlAgent) — restart belts
+    # Bin cleared by operator (via ControlAgent) - restart belts
     NEXT_STATE BinsOK
         RCV_MSG  1006,102
         SND_MSG  1002,101 Bool true

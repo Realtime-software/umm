@@ -9,9 +9,9 @@
 # Error thresholds (10% / 90%) are handled by the tank agent itself.
 #
 # States:
-#   Start     — initial state, pump state unknown; treat as emptying
-#   Filling   — pump is ON, tank is rising
-#   Emptying  — pump is OFF, tank is draining
+#   Start     - initial state, pump state unknown; treat as emptying
+#   Filling   - pump is ON, tank is rising
+#   Emptying  - pump is OFF, tank is draining
 
 STATE Start
     NEXT_STATE Filling

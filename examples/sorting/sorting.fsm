@@ -1,65 +1,65 @@
-# sorting.fsm — multi-parcel capable
+# sorting.fsm - multi-parcel capable
 # ====================================
 #
 # Dimensions:
-#   1 — Sequence:  Idle | Running
-#   2 — Safety:    Running | EStopped | BinStopped
-#   3 — Bins:      BinsOK | BinFull
+#   1 - Sequence:  Idle | Running
+#   2 - Safety:    Running | EStopped | BinStopped
+#   3 - Bins:      BinsOK | BinFull
 #
 # Design:
 #   - FSM fires DiverterCmd ONLY on barcode scan result
 #   - Bin photocells (PC_BIN1-REJ) are NOT handled by the FSM
 #     They are sent by DiverterSim to count parcels into bins (BinMonitor)
-#   - Multiple parcels in flight simultaneously — FSM stays SAME for all
+#   - Multiple parcels in flight simultaneously - FSM stays SAME for all
 #     normal running events
 
 INITIAL_STATE (Idle, Running, BinsOK)
 
-# ── Safety — applies in any sequence/bin state ────────────────────────────────
+# -- Safety - applies in any sequence/bin state --------------------------------
 
 STATE (*, Running, *)
     NEXT_STATE (Idle, EStopped, SAME)
         RCV_MSG  1001,102
         SND_MSG  1002,101 Bool false
         SND_MSG  1002,102 Bool false
-        SND_MSG  1001,199 Char "EMERGENCY STOP — remove all parcels before restarting"
+        SND_MSG  1001,199 Char "EMERGENCY STOP - remove all parcels before restarting"
 
 STATE (*, Running, *)
     NEXT_STATE (Idle, EStopped, SAME)
         RCV_MSG  1002,107
         SND_MSG  1002,101 Bool false
         SND_MSG  1002,102 Bool false
-        SND_MSG  1001,199 Char "C1 BELT STALL — check for jam"
+        SND_MSG  1001,199 Char "C1 BELT STALL - check for jam"
 
 STATE (*, Running, *)
     NEXT_STATE (Idle, EStopped, SAME)
         RCV_MSG  1002,108
         SND_MSG  1002,101 Bool false
         SND_MSG  1002,102 Bool false
-        SND_MSG  1001,199 Char "C2 BELT STALL — check for jam"
+        SND_MSG  1001,199 Char "C2 BELT STALL - check for jam"
 
 STATE (*, EStopped, *)
     NEXT_STATE (Idle, Running, SAME)
         RCV_MSG  1001,103
-        SND_MSG  1001,199 Char "Belts cleared — press Start when ready"
+        SND_MSG  1001,199 Char "Belts cleared - press Start when ready"
 
-# ── Bins — only in Safety=Running ─────────────────────────────────────────────
+# -- Bins - only in Safety=Running ---------------------------------------------
 
 STATE (*, Running, BinsOK)
     NEXT_STATE (SAME, BinStopped, BinFull)
         RCV_MSG  1006,101
         SND_MSG  1002,101 Bool false
         SND_MSG  1002,102 Bool false
-        SND_MSG  1001,199 Char "Bin full — empty bin and remove all parcels from belts"
+        SND_MSG  1001,199 Char "Bin full - empty bin and remove all parcels from belts"
 
 STATE (*, BinStopped, *)
     NEXT_STATE (SAME, Running, BinsOK)
         RCV_MSG  1006,102
         SND_MSG  1002,101 Bool true
         SND_MSG  1002,102 Bool true
-        SND_MSG  1001,199 Char "Bin cleared — running"
+        SND_MSG  1001,199 Char "Bin cleared - running"
 
-# ── Sequence — only fires in Safety=Running ───────────────────────────────────
+# -- Sequence - only fires in Safety=Running -----------------------------------
 
 STATE (Idle, Running, BinsOK)
     NEXT_STATE (Running, Running, BinsOK)
@@ -67,13 +67,13 @@ STATE (Idle, Running, BinsOK)
         SND_MSG  1002,101 Bool true
         SND_MSG  1002,102 Bool true
 
-# ── Running — scan results route to diverter (one DiverterCmd per parcel) ─────
+# -- Running - scan results route to diverter (one DiverterCmd per parcel) -----
 # ST_BC_SUCCESS (102) carries a single Int: the sort code (0000-9999).
-# 0000-1999 → bin 1,  2000-3999 → bin 2,  4000-5999 → bin 3,
-# 6000-7999 → bin 4,  8000-9999 → reject (bin 0).
-# ST_BC_FAILED (103) → reject.
+# 0000-1999 -> bin 1,  2000-3999 -> bin 2,  4000-5999 -> bin 3,
+# 6000-7999 -> bin 4,  8000-9999 -> reject (bin 0).
+# ST_BC_FAILED (103) -> reject.
 
-# Parcel at scanner — request scan.  The belt runs continuously (read on the
+# Parcel at scanner - request scan.  The belt runs continuously (read on the
 # fly); it is NOT stopped to scan.  If a read is missed the scan-failed rule
 # below routes the parcel to reject rather than holding up the line.
 STATE (Running, Running, BinsOK)
@@ -83,32 +83,32 @@ STATE (Running, Running, BinsOK)
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,102 Int meta=100 >= 0 Int meta=100 <= 1999     # 0000-1999 → bin 1
+        RCV_MSG  1004,102 Int meta=100 >= 0 Int meta=100 <= 1999     # 0000-1999 -> bin 1
         SND_MSG  1005,101 Int 1
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,102 Int meta=100 >= 2000 Int meta=100 <= 3999  # 2000-3999 → bin 2
+        RCV_MSG  1004,102 Int meta=100 >= 2000 Int meta=100 <= 3999  # 2000-3999 -> bin 2
         SND_MSG  1005,101 Int 2
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,102 Int meta=100 >= 4000 Int meta=100 <= 5999  # 4000-5999 → bin 3
+        RCV_MSG  1004,102 Int meta=100 >= 4000 Int meta=100 <= 5999  # 4000-5999 -> bin 3
         SND_MSG  1005,101 Int 3
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,102 Int meta=100 >= 6000 Int meta=100 <= 7999  # 6000-7999 → bin 4
+        RCV_MSG  1004,102 Int meta=100 >= 6000 Int meta=100 <= 7999  # 6000-7999 -> bin 4
         SND_MSG  1005,101 Int 4
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,102 Int meta=100 >= 8000              # 8000-9999 → reject
+        RCV_MSG  1004,102 Int meta=100 >= 8000              # 8000-9999 -> reject
         SND_MSG  1005,101 Int 0
 
 STATE (Running, Running, BinsOK)
     NEXT_STATE (SAME, SAME, SAME)
-        RCV_MSG  1004,103                          # scan failed → reject
+        RCV_MSG  1004,103                          # scan failed -> reject
         SND_MSG  1005,101 Int 0
 
 # Note: PC_BIN1-REJ (1003,103-107) are NOT handled here.

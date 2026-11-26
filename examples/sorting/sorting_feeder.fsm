@@ -10,8 +10,8 @@
 #
 # The main belt runs continuously; the feeder runs only long enough to deliver
 # one parcel, then waits until that parcel has moved on before delivering the
-# next. Because feeding is gated on the detector — which only advances while the
-# GUI is animating — the whole line freezes coherently when the browser tab is
+# next. Because feeding is gated on the detector - which only advances while the
+# GUI is animating - the whole line freezes coherently when the browser tab is
 # backgrounded and never piles parcels up. This mirrors the real machine: belt
 # always moving, feeder metering one parcel at a time.
 #
@@ -24,20 +24,20 @@
 #   1007 Feeder    : 101=FeederCmd  (Bool: true=run, false=stop)
 #
 # States:
-#   Idle      — system not started; feeder stopped.
-#   Feeding   — feeder belt running, advancing a parcel toward the drop point.
-#   Holding   — a parcel has arrived at the infeed; feeder stopped, waiting for
+#   Idle      - system not started; feeder stopped.
+#   Feeding   - feeder belt running, advancing a parcel toward the drop point.
+#   Holding   - a parcel has arrived at the infeed; feeder stopped, waiting for
 #               the main belt to carry it on (detector clears).
-#   EStopped  — emergency stop; feeder stopped until Restart.
+#   EStopped  - emergency stop; feeder stopped until Restart.
 
 STATE Idle
-    # System start — begin feeding.
+    # System start - begin feeding.
     NEXT_STATE Feeding
         RCV_MSG  1001,101
         SND_MSG  1007,101 Bool true
 
 STATE Feeding
-    # A parcel has reached the infeed drop point — stop and hold it there.
+    # A parcel has reached the infeed drop point - stop and hold it there.
     NEXT_STATE Holding
         RCV_MSG  1003,108
         SND_MSG  1007,101 Bool false
@@ -53,7 +53,7 @@ STATE Feeding
         SND_MSG  1007,101 Bool false
 
 STATE Holding
-    # The parcel has been carried onto the main belt (drop point clear) —
+    # The parcel has been carried onto the main belt (drop point clear) -
     # release the next one.
     NEXT_STATE Feeding
         RCV_MSG  1003,118
@@ -64,7 +64,7 @@ STATE Holding
         SND_MSG  1007,101 Bool false
 
 STATE EStopped
-    # Operator restart — resume feeding. If a parcel is still sitting on the
+    # Operator restart - resume feeding. If a parcel is still sitting on the
     # infeed, the next InfeedDetected immediately moves us back to Holding.
     NEXT_STATE Feeding
         RCV_MSG  1001,103
