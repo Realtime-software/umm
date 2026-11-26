@@ -25,37 +25,58 @@ if not exist "%UMM_DIR%umm_ctl.py" (
     exit /b 1
 )
 
-rem -- Choose a Python 3 interpreter -----------------------------------------
+rem -- Choose a Python 3 interpreter (3.7 or later) ------------------------
 rem  Prefer the official Windows launcher "py -3": it always picks a real
 rem  Python 3.  Then "python" and "python3", then the versioned names
 rem  python3.20 down to python3.7.  The Microsoft Store Python always
 rem  provides its versioned name (python3.13), even where "python" and
 rem  "python3" are still the Store's "install Python" stub; the stub fails
-rem  the --version check, so it is skipped.
+rem  the check, so it is skipped.  Last, a python.org install that is not
+rem  on PATH.  If there is none, offer to install one with winget.
 set "PYEXE="
-py -3 --version >nul 2>&1 && set "PYEXE=py -3"
+rem  (no quotes around the whole of this one: they would let cmd see the <)
+set PYCHECK=-c "import sys; sys.exit(sys.version_info[:2] < (3, 7))"
+py -3 %PYCHECK% >nul 2>&1 && set "PYEXE=py -3"
 if not defined PYEXE (
-    python --version >nul 2>&1 && set "PYEXE=python"
+    python %PYCHECK% >nul 2>&1 && set "PYEXE=python"
 )
 if not defined PYEXE (
-    python3 --version >nul 2>&1 && set "PYEXE=python3"
+    python3 %PYCHECK% >nul 2>&1 && set "PYEXE=python3"
 )
 if not defined PYEXE (
     for /L %%N in (20,-1,7) do (
         if not defined PYEXE (
-            python3.%%N --version >nul 2>&1 && set "PYEXE=python3.%%N"
+            python3.%%N %PYCHECK% >nul 2>&1 && set "PYEXE=python3.%%N"
         )
     )
 )
-if not defined PYEXE (
-    echo runumm: error: Python 3 was not found on your PATH.
-    echo   Install Python 3.7 or later from https://www.python.org/downloads/
-    echo   and tick "Add python.exe to PATH" in the installer.
-    exit /b 9009
-)
+if not defined PYEXE call :find_installed
+if defined PYEXE goto :run
+
+echo runumm: Python 3.7 or later was not found.
+where winget >nul 2>&1 || goto :no_python
+choice /c YN /m "Install Python 3.13 from python.org now, with winget"
+if errorlevel 2 goto :no_python
+winget install -e --id Python.Python.3.13 --scope user
+call :find_installed
+if defined PYEXE goto :run
+echo   When the installation has finished, open a new window and run runumm again.
+exit /b 9009
+
+:no_python
+echo   Install Python 3.7 or later from https://www.python.org/downloads/
+echo   and tick "Add python.exe to PATH" in the installer.
+exit /b 9009
 
 rem -- Hand off to umm_ctl.py, forwarding every argument ----------------------
+:run
 %PYEXE% "%UMM_DIR%umm_ctl.py" %*
 set "RC=%ERRORLEVEL%"
-
 endlocal & exit /b %RC%
+
+rem -- A python.org install in the usual per-user place -----------------------
+:find_installed
+for /d %%D in ("%LOCALAPPDATA%\Programs\Python\Python3*") do (
+    if exist "%%D\python.exe" set "PYEXE="%%D\python.exe""
+)
+exit /b 0

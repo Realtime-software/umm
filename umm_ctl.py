@@ -2084,6 +2084,275 @@ def cmd_validate(cfg: Config) -> None:
     print()
 
 
+# ── setup ─────────────────────────────────────────────────────────────────────
+#
+# Get a fresh copy ready: check Python, make the launchers executable, install
+# the Python packages UMM uses and build the compiled parts whose tools are
+# installed.  Nothing is installed or built without asking (or --yes).
+
+UMM_ROOT = Path(__file__).resolve().parent
+
+# import name, pip name, what it is for, installed by default
+SETUP_PACKAGES = [
+    ('websockets',      'websockets',             'the web console and browser pages', True),
+    ('feedparser',      'feedparser',             'the RSS/Atom feed agent',           False),
+    ('chess',           'python-chess',           'the chess demo',                    False),
+    ('psycopg2',        'psycopg2-binary',        'the database agent with PostgreSQL', False),
+    ('mysql.connector', 'mysql-connector-python', 'the database agent with MySQL',     False),
+]
+
+
+def _which(*names: str) -> Optional[str]:
+    import shutil
+    for n in names:
+        found = shutil.which(n)
+        if found:
+            return found
+    return None
+
+
+def _ask(question: str, default: bool, yes: bool) -> bool:
+    """Ask a yes/no question; --yes answers yes, and with no terminal the
+    answer is no (nothing is installed by a script that cannot ask)."""
+    if yes:
+        print(f"  {question} yes (--yes)")
+        return True
+    if not sys.stdin.isatty():
+        print(f"  {question} no (not asked: no terminal; use --yes)")
+        return False
+    hint = '[Y/n]' if default else '[y/N]'
+    try:
+        answer = input(f"  {question} {hint} ").strip().lower()
+    except EOFError:
+        return False
+    return default if not answer else answer.startswith('y')
+
+
+def _python_version(python: str) -> Optional[tuple]:
+    try:
+        out = subprocess.run([python, '-c', 'import sys; print(*sys.version_info[:3])'],
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30)
+        return tuple(int(x) for x in out.stdout.decode().split()) or None
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return None
+
+
+def _has_module(python: str, module: str) -> bool:
+    try:
+        return subprocess.run([python, '-c', f'import {module}'],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _set_local_python(cfg: Config, python: str) -> Path:
+    """Set python = ... under [settings] in the local overlay, keeping the
+    rest of the file (comments included) as it is."""
+    local = cfg.config_files[1] if len(cfg.config_files) > 1 \
+        else default_local_conf(cfg.config_files[0])
+    lines = local.read_text(encoding='utf-8').splitlines() if local.exists() else []
+    out, in_settings, done = [], False, False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith('['):
+            if in_settings and not done:
+                out.append(f"python = {python}")
+                done = True
+            in_settings = stripped.lower() == '[settings]'
+        elif in_settings and re.match(r'python\s*[=:]', stripped):
+            if not done:
+                out.append(f"python = {python}")
+                done = True
+            continue
+        out.append(line)
+    if in_settings and not done:
+        out.append(f"python = {python}")
+        done = True
+    if not done:
+        out += ['', '[settings]', f"python = {python}"]
+    local.write_text('\n'.join(out) + '\n', encoding='utf-8')
+    return local
+
+
+def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
+                 have: List[str]) -> str:
+    """Install pkgs into python; returns the Python they ended up in ('' if
+    they could not be installed).  have: packages python already has, which a
+    new virtual environment needs too."""
+    cmd = [python, '-m', 'pip', 'install', *pkgs]
+    info(' '.join(cmd))
+    r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    text = r.stdout.decode('utf-8', errors='replace')
+    if r.returncode == 0:
+        return python
+    if 'No module named pip' in text:
+        err(f"{python} has no pip")
+        if sys.platform.startswith('linux'):
+            info("Install it with:  sudo apt-get install python3-pip python3-venv"
+                 "   (Fedora: sudo dnf install python3-pip)")
+        else:
+            info(f"Install it with:  {python} -m ensurepip --upgrade")
+        return ''
+    if 'externally-managed-environment' not in text:
+        print(text.rstrip()[-2000:])
+        err("pip failed")
+        return ''
+    # This Python is managed by the system (Homebrew, Debian, ...), which
+    # refuses pip.  A virtual environment in the project is the usual answer.
+    warn(f"{python} is managed by the system and will not take packages from pip")
+    venv = UMM_ROOT / '.venv'
+    vpy = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+    if not vpy.exists():
+        if not _ask(f"Make a virtual environment in {venv.name}/ for UMM?", True, yes):
+            return ''
+        r = subprocess.run([python, '-m', 'venv', str(venv)])
+        if r.returncode != 0 or not vpy.exists():
+            err("Could not make the virtual environment")
+            if sys.platform.startswith('linux'):
+                info("Install venv support with:  sudo apt-get install python3-venv")
+            return ''
+    r = subprocess.run([str(vpy), '-m', 'pip', 'install', *have, *pkgs])
+    if r.returncode != 0:
+        err("pip failed in the virtual environment")
+        return ''
+    rel = os.path.relpath(str(vpy), str(UMM_ROOT))
+    local = _set_local_python(cfg, rel)
+    ok(f"Agents will run with {rel} (python = {rel} in {local.name})")
+    return str(vpy)
+
+
+def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
+    yes   = '--yes' in extra or '-y' in extra
+    check = '--check' in extra or target == 'check'
+    every = target == 'all'
+    if check:
+        yes = False
+    problems = 0
+
+    # 1  Python
+    head("Python")
+    v = sys.version_info
+    print(f"  runumm runs with {sys.executable}  ({v.major}.{v.minor}.{v.micro})")
+    if v < (3, 7):
+        err("UMM needs Python 3.7 or later")
+        problems += 1
+    elif v < (3, 8):
+        warn("Python 3.7 runs UMM, but the web console needs 3.8 or later")
+    python = cfg.python
+    if python != sys.executable:
+        pv = _python_version(python)
+        if pv is None:
+            err(f"python = {python} in the configuration does not run")
+            problems += 1
+            python = sys.executable
+        else:
+            print(f"  agents run with   {python}  ({'.'.join(map(str, pv))}, the python setting)")
+    else:
+        print("  agents run with the same Python")
+
+    # 2  Launchers
+    if os.name == 'posix':
+        head("Launchers")
+        files = [UMM_ROOT / 'runumm'] + sorted((UMM_ROOT / 'bin').glob('*')) \
+            + sorted(UMM_ROOT.glob('umm-*/**/*.sh'))
+        fixed = []
+        for f in files:
+            if not f.is_file() or '/target/' in str(f) or '/build/' in str(f):
+                continue
+            mode = f.stat().st_mode
+            want = mode | ((mode & 0o444) >> 2)     # x wherever there is r
+            if want != mode:
+                if check:
+                    fixed.append(f)
+                    continue
+                try:
+                    f.chmod(want)
+                    fixed.append(f)
+                except OSError as exc:
+                    err(f"{f.relative_to(UMM_ROOT)}: {exc}")
+                    problems += 1
+        names = ', '.join(str(f.relative_to(UMM_ROOT)) for f in fixed)
+        if not fixed:
+            ok("runumm and the scripts are executable")
+        elif check:
+            warn(f"Not executable: {names}")
+        else:
+            ok(f"Made executable: {names}")
+
+    # 3  Python packages
+    head("Python packages")
+    missing, present = [], []
+    for module, pkg, purpose, default in SETUP_PACKAGES:
+        have = _has_module(python, module)
+        if have:
+            present.append(pkg)
+        state = 'installed' if have else ('missing' if default else 'not installed')
+        colour = GREEN if have else (YELLOW if default else '')
+        print(f"  {pkg:<24} {colour}{state:<14}{RESET}  for {purpose}")
+        if not have and (default or every):
+            missing.append(pkg)
+    if missing and not check:
+        if _ask(f"Install {', '.join(missing)}?", True, yes):
+            if _pip_install(cfg, python, missing, yes, present):
+                ok(f"Installed {', '.join(missing)}")
+            else:
+                problems += 1
+    if not every:
+        print("  (runumm setup all installs the optional ones too)")
+
+    # 4  Compiled parts
+    head("Compiled parts")
+    cc = _which('cc', 'gcc', 'clang')
+    parts = [
+        ('C router and library', ['make', '-C', 'umm-c'], UMM_ROOT,
+         UMM_ROOT / 'umm-c' / 'build' / 'umm_router_bin',
+         None if (_which('make') and cc) else "needs make and a C compiler"),
+        ('Rust examples', ['cargo', 'build', '--release', '--examples'], UMM_ROOT / 'umm-rust',
+         UMM_ROOT / 'umm-rust' / 'target' / 'release' / 'examples',
+         None if _which('cargo') else "needs Rust (cargo): https://rustup.rs"),
+        ('COBOL services', ['bash', 'umm-cobol/build.sh'], UMM_ROOT,
+         UMM_ROOT / 'umm-cobol' / 'build' / 'decimal-service',
+         None if (_which('cobc') and _which('bash') and cc) else "needs GnuCOBOL (cobc)"),
+    ]
+    for name, cmd, cwd, product, missing_tool in parts:
+        built = product.exists() and (product.is_file() or any(product.iterdir()))
+        state = 'built' if built else 'not built'
+        if missing_tool:
+            print(f"  {name:<24} {state}; skipped: {missing_tool}")
+            continue
+        print(f"  {name:<24} {state}")
+        if check:
+            continue
+        if _ask(f"{'Rebuild' if built else 'Build'} the {name}?", not built, yes):
+            r = subprocess.run(cmd, cwd=str(cwd))
+            if r.returncode == 0:
+                ok(f"Built the {name}")
+            else:
+                err(f"Building the {name} failed")
+                problems += 1
+    ruby = _which('ruby')
+    print(f"  {'Ruby':<24} {'found' if ruby else 'not found'} (only for the Ruby pump agent)")
+
+    # 5  Configuration
+    head("Configuration")
+    issues = cfg.validate()
+    errors = [i for i in issues if i.startswith('ERROR')]
+    if errors:
+        for e in errors:
+            err(e[7:].strip())
+        problems += len(errors)
+    else:
+        ok(f"No errors ({len(issues)} warning(s); runumm validate shows them)")
+
+    print()
+    if problems:
+        err(f"{problems} problem(s) left")
+        return 1
+    ok("Check finished (nothing changed)" if check else "Ready: runumm start")
+    return 0
+
+
 def cmd_show(cfg: Config) -> None:
     head("UMM Configuration")
     print()
@@ -2712,6 +2981,10 @@ def main() -> None:
         add_help=False,
         epilog="""
 Commands:
+  setup [all|check]   Get this copy ready: check Python, make runumm executable,
+                      install the Python packages (asks first; all = the optional
+                      ones too; --yes answers yes), build the C, Rust and COBOL
+                      parts whose tools are installed; check = report only
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start
@@ -2806,7 +3079,7 @@ This machine's own settings (router_id, a bridge address, ...):
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
-                            'killall','cleanstart','identity','key','help'],
+                            'killall','cleanstart','identity','key','setup','help'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -2827,7 +3100,7 @@ This machine's own settings (router_id, a bridge address, ...):
         _cmd_agent_help(args, p)
         return
 
-    if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key'):
+    if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -2836,6 +3109,8 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_identity(cfg, args.target, extra_args))
     if args.command == 'key':
         sys.exit(cmd_key(cfg, args.target, extra_args))
+    if args.command == 'setup':
+        sys.exit(cmd_setup(cfg, args.target, extra_args))
 
     if args.command == 'validate':
         cmd_validate(cfg)

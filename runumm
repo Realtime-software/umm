@@ -6,14 +6,50 @@
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Prefer python3; fall back to python if python3 is not found.
-if command -v python3 &>/dev/null; then
-    PYTHON=python3
-elif command -v python &>/dev/null; then
-    PYTHON=python
-else
-    echo "runumm: error: python3 not found. Install Python 3.7 or later." >&2
-    exit 1
+# A Python that runs and is 3.7 or later
+python_ok() {
+    command -v "$1" >/dev/null 2>&1 &&
+        "$1" -c 'import sys; sys.exit(sys.version_info[:2] < (3, 7))' >/dev/null 2>&1
+}
+
+# python3, then python, then the versioned names (python3.20 ... python3.7),
+# for systems whose python3 is older than another Python they have
+find_python() {
+    PYTHON=
+    for p in python3 python $(n=20; while [ $n -ge 7 ]; do echo python3.$n; n=$((n-1)); done); do
+        if python_ok "$p"; then PYTHON=$p; return 0; fi
+    done
+    return 1
+}
+
+if ! find_python; then
+    echo "runumm: Python 3.7 or later was not found." >&2
+    install=
+    answer=
+    case "$(uname -s)" in
+        Darwin)
+            if command -v brew >/dev/null 2>&1; then install="brew install python"
+            else install="xcode-select --install"; fi ;;
+        Linux)
+            if   command -v apt-get >/dev/null 2>&1; then install="sudo apt-get install -y python3 python3-pip python3-venv"
+            elif command -v dnf     >/dev/null 2>&1; then install="sudo dnf install -y python3 python3-pip"
+            elif command -v pacman  >/dev/null 2>&1; then install="sudo pacman -S --needed python python-pip"
+            fi ;;
+    esac
+    if [ -n "$install" ] && [ -t 0 ]; then
+        printf 'Install it now with "%s"? [y/N] ' "$install" >&2
+        read -r answer
+        case "$answer" in
+            [yY]*) $install; find_python ;;
+        esac
+    fi
+    if [ -z "$PYTHON" ]; then
+        case "$answer" in
+            [yY]*) echo "When the installation has finished, run runumm again." >&2 ;;
+            *)     echo "  Install Python 3.7 or later${install:+ (\"$install\")}, or from https://www.python.org/downloads/" >&2 ;;
+        esac
+        exit 1
+    fi
 fi
 
 exec "$PYTHON" "$SCRIPT_DIR/umm_ctl.py" "$@"

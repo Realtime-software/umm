@@ -8,7 +8,7 @@
 #     brew install gnu-cobol
 #
 # For each service, cobc compiles the COBOL program, the shared C shim
-# (umm_cbl.c), and the three umm-c sources it needs, and links them into one
+# (umm_cbl.c), and the four umm-c sources it needs, and links them into one
 # executable.  The -I flags add the copybook and umm-c header search paths.
 #
 set -euo pipefail
@@ -34,6 +34,7 @@ for entry in "${SERVICES[@]}"; do
         "$HERE/src/umm_cbl.c" \
         "$UMM_C/src/umm_tlv.c" \
         "$UMM_C/src/umm_msg.c" \
-        "$UMM_C/src/umm_agent.c"
+        "$UMM_C/src/umm_agent.c" \
+        "$UMM_C/src/umm_ed25519.c"
     echo "built: $BUILD/$name"
 done
