@@ -58,6 +58,38 @@ class TestParse(unittest.TestCase):
         b = send.parse_message('20,1 Float[]>80')[2][0]
         self.assertEqual((a.match, a.value), (b.match, b.value))
 
+    def test_braces_let_fields_and_more_msgs_follow(self):
+        tlvs = send.parse_message('2,101 UTime 0.5 Msg{20,1 Int 1} Msg {20,2 Int 2 } Int 3')[2]
+        self.assertEqual([t.type_id for t in tlvs], [9, TLV_MSG, TLV_MSG, 2])
+        self.assertEqual(inner(tlvs[1])[:2], (20, 1))
+        self.assertEqual(inner(tlvs[2])[3][0].value, struct.pack('!i', 2))
+        self.assertEqual(tlvs[3].value, struct.pack('!i', 3))
+
+    def test_braces_nest_and_close_together(self):
+        for line in ('20,1 Msg{20,2 Msg{20,3 Int 3}} Int 9', '20,1 Msg { 20,2 Msg {20,3 Int 3 } } Int 9',
+                     '20,1 Msg{20,2 -> 20,3 Int 3} Int 9'):
+            with self.subTest(line=line):
+                tlvs = send.parse_message(line)[2]
+                self.assertEqual([t.type_id for t in tlvs], [TLV_MSG, 2])
+                _, sub2, _, f2 = inner(tlvs[0])
+                _, sub3, _, f3 = inner(f2[0])
+                self.assertEqual((sub2, sub3, f3[0].value), (2, 3, struct.pack('!i', 3)))
+
+    def test_brace_meta_quotes_and_empty(self):
+        t = send.parse_message('20,1 Msg[7]{20,2}')[2][0]
+        self.assertEqual((t.meta, inner(t)[:2], inner(t)[3]), (7, (20, 2), []))
+        t = send.parse_message('20,1 Msg{20,2 Char "a}b"}')[2][0]
+        self.assertEqual(inner(t)[3][0].value.rstrip(b'\0'), b'a}b')
+
+    def test_brace_errors(self):
+        for line, text in (('20,1 Msg{20,2 Int 1', "no closing '}'"),
+                           ('20,1 Msg{20,2}}', "more '}' than open"),
+                           ('20,1 Msg{}', 'needs a message in its braces'),
+                           ('20,1 Msg{Int 1}', 'needs mtype,subtype first')):
+            with self.subTest(line=line), self.assertRaises(ValueError) as cm:
+                send.parse_message(line)
+            self.assertIn(text, str(cm.exception))
+
     def test_timer_request_layout_unchanged(self):
         self.assertEqual(send.inner_message(5000, 101, []),
                          struct.pack('!iiHH', 5000, 101, 1, 0))

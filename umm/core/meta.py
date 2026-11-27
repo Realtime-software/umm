@@ -92,6 +92,9 @@ INT_META_TO_CHANNEL  = 11  # the channel to send on
 INT_META_TO_MTYPE    = 12  # the message type to send as
 INT_META_TO_SUBTYPE  = 13  # the subtype to send as
 
+# Meta values for UTime (type_id = 9)
+UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
+
 # Meta values for RouterId (type_id = 17)
 ROUTERID_META_SOURCE = 1   # the router a bridged copy came from (the bridge adds it last)
 
@@ -175,6 +178,10 @@ class MetaRegistry:
             self.register(tid, INT_META_TO_CHANNEL, "to-channel")
             self.register(tid, INT_META_TO_MTYPE,   "to-mtype")
             self.register(tid, INT_META_TO_SUBTYPE, "to-subtype")
+
+        # UTime meta
+        from ..core.tlv import TLV_UTIME
+        self.register(TLV_UTIME, UTIME_META_START, "start")
 
         # RouterId meta
         from ..core.tlv import TLV_ROUTER_ID

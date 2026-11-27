@@ -11,6 +11,22 @@ containing:
   - TLVInt    count          (optional repeat count; 0 = continuous/forever)
   - TLVMsg    message_to_send (the nested UMMMsg to send when the timer fires)
 
+A relative UTime[start] (meta "start") is a start delay, so a timer can start
+in 2 s and then repeat every 0.5 s.  Without it, a relative UTime is the
+interval, and the first message goes one interval from now.
+
+A sequence: several Msg fields are sent in turn, each followed by the gap
+before the next - the UTime written after it, or the interval if it has none
+- and the sequence starts over after the last one.  Int(count) is then the
+number of rounds (0 = until cancelled), and the sequence starts at once
+unless a UTime[start] is given.  A flashing light, from send:
+
+    Timer,Request Int 0 Msg{Switch,101 Int 0 Bool true} UTime 0.5
+                        Msg{Switch,101 Int 0 Bool false} UTime 1.5
+
+Each message is due a fixed time after the previous one was *due*, so the
+delays in sending never add up, and one Int(ref) cancels the lot.
+
 The timer service responds with the timer reference number (Int) on
 mtype=MT_TIMER, subtype=ST_CONFIRMED (103), or an error on subtype=ST_ERROR (104).
 
@@ -70,6 +86,7 @@ from ..capability import CapabilityMixin, TIMER_CAPABILITY
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_MSGREF
 from ..core.messages import MType, SType, UMMMsg, UTime, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
+from ..core.meta import UTIME_META_START
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
 
 logger = logging.getLogger(__name__)
@@ -88,24 +105,37 @@ ST_FIRED      = -101 # Timer → Client: timer fired                Int(ref) Int
 RELATIVE_TIME = 1_000_000_000   # ~ year 2001; anything before this = relative
 
 MAX_TIMERS    = 256
+MAX_STEPS     = 64     # messages in one sequence
 
 
 # ── timer entry ───────────────────────────────────────────────────────────────
 
 @dataclass
-class TimerEntry:
-    ref:          int
-    next_fire:    float          # Unix timestamp
-    interval:     float          # seconds; 0 = one-shot
-    count:        int            # remaining fires; 0 = continuous forever
+class TimerStep:
+    """One message of a timer, and the gap before the next."""
     msg_mtype:    int
     msg_subtype:  int
     msg_tlvs:     bytes          # pre-encoded TLV payload bytes
-    msg_channel:  int = 1        # channel to fire the tick on
-    msg_flags:    int = 0        # flags to set on the fired tick message
+    msg_channel:  int = 1        # channel to fire it on
+    msg_flags:    int = 0        # flags to set on the fired message
+    gap:          float = 0.0    # seconds until the next step (or the next round)
+
+
+@dataclass
+class TimerEntry:
+    ref:          int
+    next_fire:    float          # Unix timestamp the current step is due
+    count:        int            # remaining rounds; 0 = continuous forever
+    steps:        List[TimerStep] = field(default_factory=list)
+    index:        int = 0        # the step due next
     req_msg_id:   int = 0        # original request msg_id for cancel-by-msgref
     req_origin_router: int = 0   # router id of the agent that requested the timer
     req_origin_id:     int = 0   # agent id of the agent that requested the timer
+
+    @property
+    def interval(self) -> float:
+        """Seconds for one round of the steps."""
+        return sum(s.gap for s in self.steps)
 
 
 # ── timer module ──────────────────────────────────────────────────────────────
@@ -144,6 +174,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self._timers_lock = threading.Lock()   # guards _timers across threads
         self._next_ref = 1
         self._running  = False
+        self._wake     = threading.Event()   # a timer was added or cancelled
 
     def run(self) -> None:
         """Connect and run the timer loop."""
@@ -198,15 +229,11 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         start_time   = 0.0
         interval     = 0.0
         count        = 1
-        msg_mtype    = 0
-        msg_subtype  = 0
-        msg_channel  = msg.channel   # overridden by channel field in Msg TLV header
-        msg_flags    = 0             # overridden by flags field in Msg TLV header
-        msg_payload  = b''
+        steps: List[TimerStep] = []
+        gaps:  List[Optional[float]] = []   # the UTime written after each Msg
         got_start    = False
         got_interval = False
         got_count    = False
-        got_msg      = False
 
         if not msg.tdata.value:
             self._send_error("Empty timer request", msg)
@@ -216,17 +243,22 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         for tlv in tlvs:
             if utime_handler and tlv.type_id == utime_handler.TYPE_ID:
                 ts = utime_handler.unpack(tlv.value)
-                if ts < RELATIVE_TIME:
-                    # Relative time
-                    if not got_start:
-                        interval  = ts
-                        got_interval = True
-                    else:
-                        interval  = ts
-                        got_interval = True
-                else:
+                if tlv.meta == UTIME_META_START:
+                    start_time = ts if ts >= RELATIVE_TIME else now + ts
+                    got_start  = True
+                elif ts >= RELATIVE_TIME:
                     start_time = ts
                     got_start  = True
+                elif steps:
+                    # The gap after the Msg before it
+                    if gaps[-1] is not None:
+                        self._send_error("Two times after one Msg - give one gap "
+                                         "between messages", msg)
+                        return
+                    gaps[-1] = ts
+                else:
+                    interval     = ts
+                    got_interval = True
 
             elif int_handler and tlv.type_id == TLV_INT:
                 count     = struct.unpack('!i', tlv.value)[0]
@@ -235,52 +267,84 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             elif tlv.type_id == TLV_MSG:
                 # Nested message spec: mtype(4) subtype(4) channel(2) flags(2) [TData]
                 # Fixed 12-byte header; TLV payload follows.
-                if len(tlv.value) >= 12:
-                    msg_mtype, msg_subtype, msg_channel, msg_flags = \
-                        struct.unpack('!iiHH', tlv.value[:12])
-                    msg_payload = tlv.value[12:]
-                    got_msg = True
+                if len(tlv.value) < 12:
+                    self._send_error("A Msg field is too short to be a message", msg)
+                    return
+                m_type, m_sub, m_chan, m_flags = struct.unpack('!iiHH', tlv.value[:12])
+                steps.append(TimerStep(m_type, m_sub, tlv.value[12:], m_chan, m_flags))
+                gaps.append(None)
 
-        if not got_msg:
+        if not steps:
             self._send_error("Timer request has no message", msg)
             return
-        if not got_start and not got_interval:
-            self._send_error("Timer request has no time", msg)
+        if len(steps) > MAX_STEPS:
+            self._send_error(f"Too many messages: a sequence has at most {MAX_STEPS}", msg)
             return
         if got_count and count < 0:
             self._send_error(f"Invalid count {count} - use 0 for continuous, positive integer for fixed repeat", msg)
             return
 
-        # Convert relative start to absolute
-        if not got_start:
-            start_time = now + interval
-        if got_interval and not got_count:
-            count = 0    # repeat forever when interval but no count given
-        if got_interval and got_start and not got_count:
-            count = 1    # one-shot absolute
-
+        if len(steps) == 1:
+            # One message - as it has always been: a UTime written after it is
+            # the interval too, and without a start the first goes one interval on
+            if gaps[0] is not None:
+                interval, got_interval = gaps[0], True
+            if not got_start and not got_interval:
+                self._send_error("Timer request has no time", msg)
+                return
+            steps[0].gap = interval
+            if not got_start:
+                start_time = now + interval
+            if got_interval and not got_count:
+                count = 0    # repeat forever when interval but no count given
+            if got_interval and got_start and not got_count:
+                count = 1    # one-shot absolute
+        else:
+            # A sequence: each Msg's own gap, or the interval; it starts at once
+            for n, (step, gap) in enumerate(zip(steps, gaps)):
+                if gap is None and not got_interval and n < len(steps) - 1:
+                    self._send_error(f"No time after message {n + 1} of {len(steps)}: "
+                                     f"write a UTime after it, or an interval before "
+                                     f"the first", msg)
+                    return
+                step.gap = gap if gap is not None else interval
+            if not got_count:
+                count = 0
+            if not got_start:
+                start_time = now
+        round_time = sum(s.gap for s in steps)
+        if count != 1 and round_time <= 0:
+            self._send_error("A repeating timer needs a time greater than 0 "
+                             "between its messages", msg)
+            return
+        if count != 1 and len(steps) > 1 and steps[-1].gap <= 0:
+            self._send_error(f"No time after the last message: write a UTime after it "
+                             f"(the gap before the sequence starts again)", msg)
+            return
         with self._timers_lock:
             ref = self._next_ref
             self._next_ref += 1
             self._timers[ref] = TimerEntry(
                 ref         = ref,
                 next_fire   = start_time,
-                interval    = interval,
                 count       = count,
-                msg_mtype   = msg_mtype,
-                msg_subtype = msg_subtype,
-                msg_tlvs    = msg_payload,
-                msg_channel = msg_channel,
-                msg_flags   = msg_flags,
+                steps       = steps,
                 req_msg_id  = msg.msg_id,
                 req_origin_router = msg.origin.router,
                 req_origin_id     = msg.origin.id,
             )
+        self._wake.set()
         now = time.time()
         delay_s = max(0.0, start_time - now)
         count_str = '∞' if count <= 0 else str(count)
-        self.log_info("Timer %d scheduled: fires in %.1fs, interval=%.1fs, count=%s, ch=%d flags=0x%x",
-                      ref, delay_s, interval, count_str, msg_channel, msg_flags)
+        if len(steps) == 1:
+            self.log_info("Timer %d scheduled: fires in %.1fs, interval=%.1fs, count=%s, ch=%d flags=0x%x",
+                          ref, delay_s, round_time, count_str, steps[0].msg_channel,
+                          steps[0].msg_flags)
+        else:
+            self.log_info("Timer %d scheduled: %d messages every %.2fs (gaps %s), starts in "
+                          "%.1fs, rounds=%s", ref, len(steps), round_time,
+                          ', '.join(f'{s.gap:g}' for s in steps), delay_s, count_str)
 
         # Send confirmation: subtype=ST_CONFIRMED, Int(ref), MsgRef(origin+msg_id)
         # MsgRef is globally unique — identifies the exact request message
@@ -371,12 +435,18 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
     def _tick_loop(self) -> None:
         """
-        Main timer loop.  Checks every 50ms for timers that need to fire.
-        Blocking — call from the main thread after register().
+        Main timer loop.  Sleeps until the next timer is due, or until a timer
+        is added or cancelled.  Blocking — call from the main thread after
+        register().
+
+        Each step is due a fixed time after the previous one was *due* (not
+        after it fired), so lateness never adds up over the repeats.  If a
+        timer falls more than a whole gap behind (the machine was suspended,
+        say), it carries on from now rather than firing a burst to catch up.
 
         _timers is shared with the event-loop thread (_on_request/_on_cancel),
         so every access is guarded by _timers_lock.  We take a snapshot of
-        due entries under the lock, then fire them outside it so we don't
+        due steps under the lock, then fire them outside it so we don't
         hold the lock across a network send.
         """
         while self._running:
@@ -384,22 +454,30 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             due = []
             with self._timers_lock:
                 for ref, entry in list(self._timers.items()):
-                    if now >= entry.next_fire:
-                        due.append(entry)
+                    if now < entry.next_fire:
+                        continue
+                    step = entry.steps[entry.index]
+                    due.append((entry.ref, step))
+                    entry.index = (entry.index + 1) % len(entry.steps)
+                    if entry.index == 0:                    # a round is done
                         if entry.count == 1:
                             del self._timers[ref]
-                            self.log_debug("Timer %d expired (one-shot)", ref)
-                        elif entry.count > 1:
-                            entry.count    -= 1
-                            entry.next_fire = now + entry.interval
-                        else:
-                            # count == 0: repeat forever
-                            entry.next_fire = now + entry.interval
-            for entry in due:
-                self._fire(entry)
-            time.sleep(0.05)
+                            self.log_debug("Timer %d expired", ref)
+                            continue
+                        if entry.count > 1:
+                            entry.count -= 1
+                    entry.next_fire += step.gap
+                    if now - entry.next_fire > step.gap:    # far behind: start afresh
+                        entry.next_fire = now + step.gap
+                wait = min((e.next_fire for e in self._timers.values()), default=now + 0.5) - now
+            for ref, step in due:
+                self._fire(ref, step)
+            if due:
+                continue                                    # another may be due already
+            self._wake.wait(min(max(wait, 0.0), 0.5))
+            self._wake.clear()
 
-    def _fire(self, entry: TimerEntry) -> None:
+    def _fire(self, ref: int, entry: TimerStep) -> None:
         """Schedule the timed message on the event loop — non-blocking.
 
         Using call_soon_threadsafe + create_task instead of the blocking
@@ -417,12 +495,12 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
         loop = self._client._loop
         if loop is None:
-            self.log_error("_fire: no event loop — timer %d dropped", entry.ref)
+            self.log_error("_fire: no event loop — timer %d dropped", ref)
             return
 
         mtype, subtype = entry.msg_mtype, entry.msg_subtype
         self.log_debug("Timer %d firing: mtype=%d subtype=%d ch=%d",
-                      entry.ref, mtype, subtype, entry.msg_channel)
+                      ref, mtype, subtype, entry.msg_channel)
 
         async def _coro():
             try:
@@ -430,7 +508,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                                entry.msg_flags,
                                                channel=entry.msg_channel)
             except Exception as exc:
-                self.log_error("Timer %d fire failed: %s", entry.ref, exc)
+                self.log_error("Timer %d fire failed: %s", ref, exc)
 
         loop.call_soon_threadsafe(lambda: loop.create_task(_coro()))
 

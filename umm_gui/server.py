@@ -139,7 +139,7 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
                 # flags(2), then its fields
                 if len(val) >= 12:
                     import struct as _s
-                    inner_mtype, inner_sub = _s.unpack_from('!ii', val)
+                    inner_mtype, inner_sub, inner_ch = _s.unpack_from('!iiH', val)
                     remainder = val[12:]
                     children = []
                     if remainder:
@@ -149,6 +149,8 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
                             pass
                     # Format mtype/subtype as readable name
                     inner_name = _names.full_name(inner_mtype, inner_sub)
+                    if inner_ch != 1:
+                        inner_name += f" ch={inner_ch}"
                     return {"type_id":tlv.type_id,"type_name":"Msg","match":tlv.match,"meta":meta_val,"meta_name":meta_name,
                             "op":op_text,
                             "value":inner_name,
@@ -209,11 +211,10 @@ def build_tlvs(specs: list) -> bytes:
             # "mtype,subtype [fields]"
             if not val_text.strip():
                 raise ValueError("Msg needs a message: mtype,subtype [fields]")
-            from umm.tools.send import parse_message, inner_message
+            from umm.tools.send import parse_inner
             import contextlib, io
             with contextlib.redirect_stdout(io.StringIO()):     # send prints as it parses
-                mt, st, inner = parse_message(val_text)
-            value_bytes = inner_message(mt, st, inner)
+                value_bytes = parse_inner(val_text)
         elif handler and val_text:
             try:
                 value_bytes = handler.pack(handler.from_text(val_text))
@@ -749,7 +750,7 @@ class GUIServer:
             interval       = _f(cmd.get("interval"),      5.0)
             count          = _i(cmd.get("count"),          0)
             delay          = _f(cmd.get("delay"),          0.0)
-            target_mtype   = _i(cmd.get("target_mtype"),  100)
+            target_mtype   = _i(cmd.get("target_mtype"),  20)
             target_subtype = _i(cmd.get("target_subtype"), 1)
             timer_mtype    = _i(cmd.get("timer_mtype"),   int(MType.TIMER))
             if interval <= 0: interval = 5.0
@@ -763,8 +764,12 @@ class GUIServer:
                 buf = TLVBuffer()
                 buf.add(TLV(type_id=9,     value=_s.pack('!IHhhxx', int(interval), int((interval%1)*1000), 0, 0)))
                 buf.add(TLV(type_id=TLV_INT, value=_s.pack('!i', count)))
-                if delay > 0:
-                    buf.add(TLV(type_id=9, value=_s.pack('!IHhhxx', int(delay), int((delay%1)*1000), 0, 0)))
+                # The start delay as UTime[start]: a second plain UTime would be
+                # read as the interval.  0 starts at once.
+                from umm.core.meta import UTIME_META_START
+                delay_s = max(delay, 0.0)
+                buf.add(TLV(type_id=9, meta=UTIME_META_START,
+                            value=_s.pack('!IHhhxx', int(delay_s), int((delay_s%1)*1000), 0, 0)))
                 buf.add(TLV(type_id=TLV_MSG, value=inner))
                 from umm.core.tlv import decode_all as _da
                 tlvs = list(_da(buf.encode()))

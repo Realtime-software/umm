@@ -218,7 +218,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 
     <div class="tb active" id="tab-snd">
       <div class="fr">
-        <div class="field"><label>mtype</label><input type="number" id="nm" value="100"></div>
+        <div class="field"><label>mtype</label><input type="number" id="nm" value="20"></div>
         <div class="field"><label>subtype</label><input type="number" id="ns" value="1"></div>
         <div class="field" style="max-width:90px"><label>channel</label><input type="number" id="nch" value="1" min="1" max="255" title="1 = the app bus. 8 = Service: same meanings, and a request asked on 8 is answered on 8, off the app bus."></div>
       </div>
@@ -247,7 +247,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       </div>
       <div class="stl" style="margin:12px 0 6px">Message to fire</div>
       <div class="fr">
-        <div class="field"><label>mtype</label><input type="number" id="tmt" value="100" min="0"></div>
+        <div class="field"><label>mtype</label><input type="number" id="tmt" value="20" min="0"></div>
         <div class="field"><label>subtype</label><input type="number" id="tst" value="1" min="0"></div>
       </div>
       <div id="ttlvs"></div>
@@ -522,7 +522,7 @@ function makeValueInput(typeId){
     return`<input class="vl" type="number" step="0.1" min="0" placeholder="seconds (e.g. 5.0)" title="Relative seconds from now (e.g. 5.0 = 5 seconds). Values > 1000000000 treated as absolute Unix timestamp.">`;
   } else if(typeId==11){
     // Msg — a message inside the message, as send takes it
-    return`<input class="vl" type="text" placeholder="mtype,subtype fields (e.g. 20,1 Int 3)" title="A message inside this one, as the send tool takes it: mtype,subtype then its fields. Nest with -> (e.g. 20,1 Int 3 -> 20,2 Int 4).">`;
+    return`<input class="vl" type="text" placeholder="mtype,subtype fields (e.g. 20,1 Int 3)" title="A message inside this one, as the send tool takes it: mtype,subtype (or mtype,subtype,channel) then its fields. Nest with Msg{...} (e.g. 20,1 Int 3 Msg{20,2 Int 4}). Add several Msg fields to a timer request for a sequence.">`;
   } else if(typeId==12||typeId==15||typeId==16){
     // Non-editable types
     return`<input class="vl" type="text" placeholder="(not editable here)" disabled>`;

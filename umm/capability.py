@@ -644,7 +644,9 @@ TIMER_CAPABILITY = make_capability(
     mtype       = 2,
     description = (
         "Fires UMM messages on a schedule. "
-        "Supports one-shot, fixed-count and repeating timers. "
+        "Supports one-shot, fixed-count and repeating timers, and sequences: "
+        "several Msg fields sent in turn, each followed by the UTime gap before "
+        "the next, starting over after the last. "
         "Times below 1,000,000,000 are relative seconds from now; "
         "larger values are absolute Unix timestamps."
     ),
@@ -662,10 +664,15 @@ TIMER_CAPABILITY = make_capability(
                 TLVSpec(type_id=2,  name="Int",   required=True,
                         description="Repeat count. 0 = forever, 1 = once, N = N times."),
                 TLVSpec(type_id=9,  name="UTime", required=False, unit="seconds",
-                        description="Optional repeat interval if different from start delay."),
+                        description="UTime[start] (meta 1): start delay, or an absolute "
+                                    "start time. Without it the first message goes one "
+                                    "interval from now (a sequence starts at once)."),
                 TLVSpec(type_id=11, name="Msg",   required=True,
                         description="Message to fire: mtype(4 bytes NBO) + subtype(4 bytes NBO) + TLV payload.",
-                        notes="The entire inner message is re-sent unchanged each time."),
+                        notes="The entire inner message is re-sent unchanged each time. "
+                              "Several Msg fields make a sequence: a UTime after each "
+                              "is the gap before the next (the interval if none); "
+                              "Int is then the number of rounds."),
             ],
             notes="Timer agent must be running: python3 -m umm.modules.timer --port 5300",
         ),

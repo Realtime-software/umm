@@ -184,15 +184,20 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         Float[temperature] > 80.0     — subscription: Float temperature > 80
 
     A message inside the message (a Msg field, as a timer request carries)
-    is '-> mtype,subtype [fields]' or 'Msg mtype,subtype [fields]': it takes
-    the rest of the line, so it comes last.  Msg[meta] gives it a meta.
-    ('->' must be quoted on a shell command line; 'Msg' need not be.)
+    is 'Msg{mtype,subtype [fields]}': the braces enclose it, so fields and
+    other Msgs may follow, and Msgs nest.  'mtype,subtype,channel' gives the
+    channel it goes on (default 1).  Without braces - 'Msg mtype,subtype
+    [fields]' or '-> mtype,subtype [fields]' - it takes the rest of the line.
+    Msg[meta] gives it a meta.  ('->' and the braces must be quoted on a
+    shell command line; 'Msg' need not be.)  Inside the braces, quote a
+    value that ends in '}', such as a JSON object.
 
     Examples:
         ["Float[temperature]", "85.3"]
         ["Float[temperature]", ">", "80.0", "Char[filename]", "sensor_1"]
         ["Int", "42", "Bool", "true"]
         ["UTime", "5", "Int", "0", "->", "20,1", "Int", "3"]
+        ["UTime", "0.5", "Msg{20,1", "Int", "1}", "Msg{20,2", "Int", "2}"]
 
     Raises ValueError on a field it cannot read.
     """
@@ -204,21 +209,41 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         raw_name = args[i]
         i += 1
 
-        # A message inside the message: the rest of the line
-        mm = _re.fullmatch(r'(?i)(->|msg)(?:\[([^\]]*)\])?', raw_name)
+        # A message inside the message: in braces, or the rest of the line
+        mm = _re.fullmatch(r'(?i)(->|msg)(?:\[([^\]]*)\])?(\{.*)?', raw_name, _re.S)
         if mm:
             meta = _parse_meta_token(mm.group(2), TLV_MSG) if mm.group(2) else 0
+            braced = mm.group(3) is not None or (i < len(args) and args[i].startswith('{'))
+            if braced:
+                first = mm.group(3) if mm.group(3) is not None else args[i]
+                if mm.group(3) is None:
+                    i += 1
+                inner_args, i = _braced(raw_name, [first[1:]] + args[i:], i - 1)
+                if not inner_args:
+                    raise ValueError(f"'{raw_name}' needs a message in its braces: "
+                                     f"Msg{{mtype,subtype [fields]}}")
+                if ',' not in inner_args[0]:
+                    raise ValueError(f"'{raw_name}' needs mtype,subtype first in its braces, "
+                                     f"got '{inner_args[0]}'")
+                mtype, subtype, channel = _msg_head(inner_args[0])
+                print(f"    Msg{'[' + mm.group(2) + ']' if mm.group(2) else ''} -> "
+                      f"{mtype},{subtype}{'' if channel == 1 else f' ch={channel}'} {{")
+                inner = parse_tlv_args(inner_args[1:])
+                print("    }")
+                tlvs.append(TLV(type_id=TLV_MSG, meta=meta,
+                                value=inner_message(mtype, subtype, inner, channel)))
+                continue
             rest = args[i:]
             if not rest:
                 raise ValueError(f"'{raw_name}' needs a message after it: mtype,subtype [fields]")
             if ',' not in rest[0]:
                 raise ValueError(f"'{raw_name}' needs mtype,subtype after it, got '{rest[0]}'")
-            mtype, subtype, _ = _parse_mtype_subtype(rest[0])
+            mtype, subtype, channel = _msg_head(rest[0])
             print(f"    Msg{'[' + mm.group(2) + ']' if mm.group(2) else ''} -> "
-                  f"{mtype},{subtype}")
+                  f"{mtype},{subtype}{'' if channel == 1 else f' ch={channel}'}")
             inner = parse_tlv_args(rest[1:])
-            tlvs.append(TLV(type_id=TLV_MSG, value=inner_message(mtype, subtype, inner),
-                            meta=meta))
+            tlvs.append(TLV(type_id=TLV_MSG, meta=meta,
+                            value=inner_message(mtype, subtype, inner, channel)))
             break
 
         # Split TypeName[meta] → type_name, meta_token
@@ -302,6 +327,74 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         print(f"    {type_name}{meta_str} {op_sym} {display}")
 
     return tlvs
+
+
+def _msg_head(token: str) -> Tuple[int, int, int]:
+    """An inner message's 'mtype,subtype' or 'mtype,subtype,channel'."""
+    parts = token.split(',')
+    if len(parts) not in (2, 3):
+        raise ValueError(f"a message inside the message starts mtype,subtype or "
+                         f"mtype,subtype,channel, not '{token}'")
+    mtype, subtype, _ = _parse_mtype_subtype(f"{parts[0]},{parts[1]}")
+    channel = 1
+    if len(parts) == 3:
+        try:
+            channel = int(parts[2])
+        except ValueError:
+            raise ValueError(f"'{token}': the channel must be a number, not '{parts[2]}'") from None
+        if not 0 <= channel <= 255:
+            raise ValueError(f"'{token}': channel {channel} is not 0-255")
+    return mtype, subtype, channel
+
+
+def parse_inner(line: str) -> bytes:
+    """The value of a Msg field from 'mtype,subtype[,channel] [fields]', as
+    the console's Send tab takes it.  ValueError if it is not one."""
+    if _NAMES is None:
+        _setup_names()
+    tokens = _split_line(line)
+    if not tokens:
+        raise ValueError("empty message")
+    mtype, subtype, channel = _msg_head(tokens[0])
+    return inner_message(mtype, subtype, parse_tlv_args(tokens[1:]), channel)
+
+
+_MSG_OPEN = re.compile(r'(?i)(->|msg)(\[[^\]]*\])?\{')
+
+
+def _braced(opener: str, args: List[str], start: int) -> Tuple[List[str], int]:
+    """The words inside a Msg's braces, and where the words after the
+    closing brace begin.  args[0] is what followed the opening brace (it may
+    be empty); args[k] is word start + k of the caller's list.  A word opens
+    another brace when it is Msg{ or ->{ (or a word starting '{' right after
+    Msg or ->), and closes one for each '}' it ends with - after the closing
+    quote, for a quoted value."""
+    depth, inner = 1, []
+    prev = ''
+    for k, word in enumerate(args):
+        if word.startswith(('"', "'")) and len(word) > 1:
+            q = word[0]
+            end = word.rfind(q)
+            body, tail = (word[:end + 1], word[end + 1:]) if end > 0 else (word, '')
+        else:
+            body = word.rstrip('}')
+            tail = word[len(body):]
+            if _MSG_OPEN.match(body) or (body.startswith('{') and
+                                         re.fullmatch(r'(?i)(->|msg)(\[[^\]]*\])?', prev)):
+                depth += 1
+        if tail.strip('}'):
+            raise ValueError(f"cannot read '{word}' inside {opener}'s braces")
+        if len(tail) >= depth:
+            if len(tail) > depth:
+                raise ValueError(f"'{word}': more '}}' than open braces")
+            if body or depth > 1:
+                inner.append(body + '}' * (depth - 1))     # the nested ones stay inside
+            return inner, start + k + 1
+        depth -= len(tail)
+        if word:
+            inner.append(word)
+        prev = body
+    raise ValueError(f"'{opener}': no closing '}}' for its braces")
 
 
 def inner_message(mtype: int, subtype: int, tlvs: List[TLV], channel: int = 1) -> bytes:
@@ -775,6 +868,7 @@ Examples:
   20,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
   20,2 Char "High temperature alarm" Int 3
   Timer,Request UTime 5 Int 0 -> 20,1 Int 3   (-> or Msg: a message inside the message, last)
+  Timer,Request UTime 0.5 Int 0 Msg{20,1 Int 1} Msg{20,2 Int 2}   (in braces: anywhere, several)
   timer 5.0 -> 20,1 Float[temperature] 1.0
   timer 60.0 repeat 10 -> 20,1 Int 42
   timer cancel        (cancel most recent timer)
@@ -1052,6 +1146,10 @@ Examples:
     p.add_argument('--attach-mtype', type=int, dest='type', metavar='MTYPE',
                    help='Same as --type (kept for older scripts)')
     args = parse_standard(p)
+    # A whole message given as one quoted word - the way to keep a shell away
+    # from its braces and '->' - is split as a typed line would be
+    if len(args.args) == 1 and any(c.isspace() for c in args.args[0]):
+        args.args = _split_line(args.args[0])
     if args.version:
         print(UMM_VERSION_STR)
         return
