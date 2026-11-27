@@ -105,6 +105,9 @@ BOOL_META_CONNECTED  = 3   # connection state
 BOOL_META_RUNNING    = 4   # process/machine running state
 BOOL_META_OUTGOING   = 5   # a bridge forward goes out from this router, not in
 
+# Bool meta - devices (100-999 range)
+BOOL_META_ON         = 100 # a switch or relay is on (the switch agents' SwitchState)
+
 
 # Meta value ranges (by convention)
 # ---------------------------------
@@ -193,6 +196,7 @@ class MetaRegistry:
         self.register(TLV_BOOL, BOOL_META_CONNECTED, "connected")
         self.register(TLV_BOOL, BOOL_META_RUNNING,   "running")
         self.register(TLV_BOOL, BOOL_META_OUTGOING,  "outgoing")
+        self.register(TLV_BOOL, BOOL_META_ON,        "on")
 
         # Security (Raw fields): attach proofs (stage 3) and match tokens (stage 4)
         from ..core.tlv import TLV_RAW

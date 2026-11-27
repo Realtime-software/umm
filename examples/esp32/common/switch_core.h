@@ -29,7 +29,7 @@
 #define ST_SWITCH_STATE   102
 #define ST_SWITCH_STATUS  103
 #define ST_SWITCH_FLASH   104
-#define BOOL_META_ON      100         /* application meta "on" (switch.conf) */
+#define BOOL_META_ON      100         /* the built-in meta word "on" */
 #define INT_META_INDEX    4
 
 typedef struct {

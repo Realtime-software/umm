@@ -201,5 +201,18 @@ class SwitchTest(unittest.TestCase):
         self.assertIn('each GPIO number once', r.stderr)
 
 
+
+class SwitchMetaWordTest(unittest.TestCase):
+    """SwitchState's Bool shows as Bool[on] without --project switch.conf."""
+
+    def test_on_is_built_in(self):
+        from umm.core.meta import meta_registry, BOOL_META_ON
+        from umm.core.tlv import TLV_BOOL
+        self.assertEqual(BOOL_META_ON, 100)
+        self.assertEqual(meta_registry.name(TLV_BOOL, BOOL_META_ON), 'on')
+        tlvs = send.parse_tlv_args(['Bool[on]', 'true'])
+        self.assertEqual(tlvs[0].meta, BOOL_META_ON)
+
+
 if __name__ == '__main__':
     unittest.main()

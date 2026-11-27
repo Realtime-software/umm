@@ -61,7 +61,7 @@ from umm.agent import UMMAgent
 from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.core.tlv import decode_all
 from umm.core.registry import registry
-from umm.core.meta import INT_META_INDEX
+from umm.core.meta import INT_META_INDEX, BOOL_META_ON
 from umm.types.builtin import IntType, BoolType
 from umm.capability import make_capability, SubtypeSpec, TLVSpec, register_capability_handler
 
@@ -71,7 +71,6 @@ SND_STATE  = 102
 REC_STATUS = 103
 REC_FLASH  = 104
 MIN_FLASH_MS = 50
-BOOL_META_ON = 100        # application meta "on" (examples/gpio/switch.conf)
 
 _int_type, _bool_type = IntType(), BoolType()
 
