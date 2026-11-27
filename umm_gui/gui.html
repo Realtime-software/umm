@@ -520,7 +520,10 @@ function makeValueInput(typeId){
   } else if(typeId==9){
     // UTime — number input with hint
     return`<input class="vl" type="number" step="0.1" min="0" placeholder="seconds (e.g. 5.0)" title="Relative seconds from now (e.g. 5.0 = 5 seconds). Values > 1000000000 treated as absolute Unix timestamp.">`;
-  } else if(typeId==11||typeId==12||typeId==15||typeId==16){
+  } else if(typeId==11){
+    // Msg — a message inside the message, as send takes it
+    return`<input class="vl" type="text" placeholder="mtype,subtype fields (e.g. 20,1 Int 3)" title="A message inside this one, as the send tool takes it: mtype,subtype then its fields. Nest with -> (e.g. 20,1 Int 3 -> 20,2 Int 4).">`;
+  } else if(typeId==12||typeId==15||typeId==16){
     // Non-editable types
     return`<input class="vl" type="text" placeholder="(not editable here)" disabled>`;
   } else if(typeId==17){

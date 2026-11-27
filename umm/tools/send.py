@@ -7,7 +7,7 @@ Usage
 -----
 Single message:
     python3 -m umm.tools.send --router localhost --port 5300 \\
-        100,1 Float 85.3  Char "sensor_1"
+        20,1 Float 85.3  Char "sensor_1"
 
 By name — any part of mtype,subtype may be a name instead of a number:
     python3 -m umm.tools.send Timer,Request ...
@@ -19,8 +19,8 @@ running agents themselves, which are asked for their capabilities.
 With match operator (for testing subscriptions):
     python3 -m umm.tools.send ... Float > 80.0
 
-Timer request — fire mtype=100,subtype=1 every 5 seconds forever:
-    python3 -m umm.tools.send --timer 5 --timer-mtype 100 --timer-subtype 1 \\
+Timer request — fire mtype=20,subtype=1 every 5 seconds forever:
+    python3 -m umm.tools.send --timer 5 --timer-mtype 20 --timer-subtype 1 \\
         Float 85.3
 
 System shutdown (requires --trusted):
@@ -45,16 +45,16 @@ One message per line.  Blank lines and # comments are ignored.
 
     # scenario.umm
     # Send a temperature reading
-    100,1 Float 85.3 Char "sensor_1"
+    20,1 Float 85.3 Char "sensor_1"
 
     # Wait 1 second
     wait 1.0
 
     # Send an alarm
-    102,1 Char "High temperature" Int 3
+    20,2 Char "High temperature" Int 3
 
-    # Send a timer request (fires mtype=100,subtype=99 every 10s)
-    timer 10.0 repeat -1 -> 100,99 Int 1
+    # Send a timer request (fires mtype=20,subtype=99 every 10s)
+    timer 10.0 repeat -1 -> 20,99 Int 1
 
 TLV format in arguments
 -----------------------
@@ -183,25 +183,64 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         Char[filename] "foo.txt"      — Char TLV with meta=filename
         Float[temperature] > 80.0     — subscription: Float temperature > 80
 
+    A message inside the message (a Msg field, as a timer request carries)
+    is '-> mtype,subtype [fields]' or 'Msg mtype,subtype [fields]': it takes
+    the rest of the line, so it comes last.  Msg[meta] gives it a meta.
+    ('->' must be quoted on a shell command line; 'Msg' need not be.)
+
     Examples:
         ["Float[temperature]", "85.3"]
         ["Float[temperature]", ">", "80.0", "Char[filename]", "sensor_1"]
         ["Int", "42", "Bool", "true"]
+        ["UTime", "5", "Int", "0", "->", "20,1", "Int", "3"]
+
+    Raises ValueError on a field it cannot read.
     """
     import re as _re
+    args = list(args)
     tlvs = []
     i = 0
     while i < len(args):
         raw_name = args[i]
         i += 1
 
+        # A message inside the message: the rest of the line
+        mm = _re.fullmatch(r'(?i)(->|msg)(?:\[([^\]]*)\])?', raw_name)
+        if mm:
+            meta = _parse_meta_token(mm.group(2), TLV_MSG) if mm.group(2) else 0
+            rest = args[i:]
+            if not rest:
+                raise ValueError(f"'{raw_name}' needs a message after it: mtype,subtype [fields]")
+            if ',' not in rest[0]:
+                raise ValueError(f"'{raw_name}' needs mtype,subtype after it, got '{rest[0]}'")
+            mtype, subtype, _ = _parse_mtype_subtype(rest[0])
+            print(f"    Msg{'[' + mm.group(2) + ']' if mm.group(2) else ''} -> "
+                  f"{mtype},{subtype}")
+            inner = parse_tlv_args(rest[1:])
+            tlvs.append(TLV(type_id=TLV_MSG, value=inner_message(mtype, subtype, inner),
+                            meta=meta))
+            break
+
         # Split TypeName[meta] → type_name, meta_token
         m = _re.match(r'(\w+)(?:\[([^\]]*)\])?', raw_name)
         if not m:
-            print(f"  ERROR: Cannot parse TLV token '{raw_name}'")
-            sys.exit(1)
+            raise ValueError(f"cannot read the field '{raw_name}'")
         type_name  = m.group(1)
         meta_token = m.group(2)  # None if no brackets, '' if empty brackets
+
+        # A value written straight after the brackets, without a space —
+        # Int[channel]7 or Float[t]>80 — is read as if the space were there
+        glued = raw_name[m.end():]
+        if glued:
+            if meta_token is None:
+                raise ValueError(f"cannot read the field '{raw_name}': put a space "
+                                 f"between the type and its value")
+            op = next((o for o in sorted(OP_MAP, key=len, reverse=True)
+                       if not o.isalpha() and glued.startswith(o)), None)
+            if op and glued != op:
+                args[i:i] = [op, glued[len(op):]]
+            else:
+                args.insert(i, glued)
 
         handler = registry.get_by_name(type_name)
         if handler is None:
@@ -211,9 +250,9 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
                 None
             )
         if handler is None:
-            print(f"  ERROR: Unknown TLV type '{type_name}'")
-            print(f"  Known types: {', '.join(h.TYPE_NAME for h in registry)}")
-            sys.exit(1)
+            raise ValueError(f"unknown field type '{type_name}'. Known types: "
+                             f"{', '.join(h.TYPE_NAME for h in registry)}, and "
+                             f"-> or Msg for a message inside the message")
 
         # Resolve meta
         meta = 0
@@ -238,8 +277,7 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
             try:
                 value_bytes = handler.pack(handler.from_text(val_str))
             except Exception as exc:
-                print(f"  ERROR: Could not parse '{val_str}' as {type_name}: {exc}")
-                sys.exit(1)
+                raise ValueError(f"cannot read '{val_str}' as {type_name}: {exc}") from None
 
         tlvs.append(TLV(type_id=handler.TYPE_ID,
                         value=value_bytes,
@@ -264,6 +302,15 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         print(f"    {type_name}{meta_str} {op_sym} {display}")
 
     return tlvs
+
+
+def inner_message(mtype: int, subtype: int, tlvs: List[TLV], channel: int = 1) -> bytes:
+    """A message inside a message (the value of a Msg field, as a timer
+    request carries): mtype(4) subtype(4) channel(2) flags(2), then its fields."""
+    buf = TLVBuffer()
+    for t in tlvs:
+        buf.add(t)
+    return struct.pack('!iiHH', mtype, subtype, channel, 0) + buf.encode()
 
 
 # ── send one message ──────────────────────────────────────────────────────────
@@ -352,13 +399,7 @@ def send_timer_request(agent: UMMAgent,
 
     # Build the inner message (what the timer will fire)
     inner_tlvs = parse_tlv_args(target_tlv_args) if target_tlv_args else []
-    inner_buf  = TLVBuffer()
-    for t in inner_tlvs:
-        inner_buf.add(t)
-
-    # Pack as UMMReg: mtype(4) subtype(4) channel(2) flags(2) TData
-    inner_reg = (struct.pack('!iiHH', target_mtype, target_subtype, 1, 0)
-                 + inner_buf.encode())
+    inner_reg  = inner_message(target_mtype, target_subtype, inner_tlvs)
 
     # Build timer request payload
     outer = TLVBuffer()
@@ -729,12 +770,13 @@ Commands:
 TLV type names are case-insensitive: Int, int, INT are all equivalent.
 
 Examples:
-  100,1 Float 85.3
-  100,1 Float[temperature] 85.3
-  100,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
-  102,1 Char "High temperature alarm" Int 3
-  timer 5.0 -> 100,1 Float[temperature] 1.0
-  timer 60.0 repeat 10 -> 100,1 Int 42
+  20,1 Float 85.3
+  20,1 Float[temperature] 85.3
+  20,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
+  20,2 Char "High temperature alarm" Int 3
+  Timer,Request UTime 5 Int 0 -> 20,1 Int 3   (-> or Msg: a message inside the message, last)
+  timer 5.0 -> 20,1 Float[temperature] 1.0
+  timer 60.0 repeat 10 -> 20,1 Int 42
   timer cancel        (cancel most recent timer)
   timer cancel 3      (cancel timer with reg_id 3)
   shutdown            (immediate, no message — requires --trusted)
@@ -926,13 +968,13 @@ def _main() -> None:
         epilog="""
 Examples:
   # Send a temperature reading (with meta qualifier)
-  python3 -m umm.tools.send --port 5300 100,1 Float[temperature] 85.3
+  python3 -m umm.tools.send --port 5300 20,1 Float[temperature] 85.3
 
   # Send with a filename string (meta qualifier)
-  python3 -m umm.tools.send --port 5300 100,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
+  python3 -m umm.tools.send --port 5300 20,1 Float[temperature] 85.3 Char[filename] "sensor_1.log"
 
   # Send a timer request (every 5 seconds, forever)
-  python3 -m umm.tools.send --port 5300 --timer 5.0 --timer-mtype 100 --timer-subtype 1 Float 1.0
+  python3 -m umm.tools.send --port 5300 --timer 5.0 --timer-mtype 20 --timer-subtype 1 Float 1.0
 
   # Interactive mode
   python3 -m umm.tools.send --port 5300 --interactive
@@ -1135,4 +1177,7 @@ if __name__ == '__main__':
         _main()
     except UMMConnectionError as e:
         print(f"\nERROR: {e}", file=sys.stderr)
+        sys.exit(1)
+    except ValueError as e:
+        print(f"  ERROR: {e}", file=sys.stderr)
         sys.exit(1)

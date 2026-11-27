@@ -1,0 +1,109 @@
+"""The send tool: a message inside a message ('->' or 'Msg'), and a bad
+field reported without ending an interactive session."""
+import struct
+import subprocess
+import sys
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
+
+from umm.agent import UMMAgent                       # noqa: E402
+from umm.core.tlv import decode_all, TLV_MSG         # noqa: E402
+from umm.tools import send                           # noqa: E402
+from umm_gui import server                           # noqa: E402
+from router_procs import free_port                   # noqa: E402
+from test_ruby_agent import wait_listening           # noqa: E402
+
+
+def inner(tlv):
+    mtype, subtype, channel, flags = struct.unpack_from('!iiHH', tlv.value)
+    return mtype, subtype, channel, list(decode_all(tlv.value[12:]))
+
+
+class TestParse(unittest.TestCase):
+    def test_arrow_and_msg_build_the_same_field(self):
+        a = send.parse_message('2,101 UTime 5 Int 0 -> 20,1 Int 3')[2]
+        b = send.parse_message('2,101 UTime 5 Int 0 Msg 20,1 Int 3')[2]
+        self.assertEqual([(t.type_id, t.value) for t in a], [(t.type_id, t.value) for t in b])
+        self.assertEqual(a[-1].type_id, TLV_MSG)
+        mtype, subtype, channel, fields = inner(a[-1])
+        self.assertEqual((mtype, subtype, channel), (20, 1, 1))
+        self.assertEqual([(f.type_id, f.value) for f in fields], [(2, struct.pack('!i', 3))])
+
+    def test_nests(self):
+        tlvs = send.parse_message('20,1 Int 1 -> 20,2 Int 2 -> 20,3 Int 3')[2]
+        _, sub2, _, f2 = inner(tlvs[1])
+        _, sub3, _, f3 = inner(f2[1])
+        self.assertEqual((sub2, sub3), (2, 3))
+        self.assertEqual(f3[0].value, struct.pack('!i', 3))
+
+    def test_meta_and_case(self):
+        t = send.parse_message('20,1 msg[7] 20,2')[2][0]
+        self.assertEqual((t.type_id, t.meta), (TLV_MSG, 7))
+
+    def test_errors_are_value_errors(self):
+        for line in ('20,1 Int 0 Msg', '20,1 Msg Int 3', '20,1 Bogus 3', '20,1 Int x'):
+            with self.subTest(line=line), self.assertRaises(ValueError):
+                send.parse_message(line)
+
+    def test_value_straight_after_the_meta(self):
+        spaced = send.parse_message('21,101 Int[channel] 7 Int[mtype] 5000 Int[to-mtype] 15000')[2]
+        glued = send.parse_message('21,101 int[channel]7 int[mtype]5000 int[to-mtype]15000')[2]
+        self.assertEqual([(t.meta, t.value) for t in glued], [(t.meta, t.value) for t in spaced])
+        a = send.parse_message('20,1 Float[] > 80')[2][0]
+        b = send.parse_message('20,1 Float[]>80')[2][0]
+        self.assertEqual((a.match, a.value), (b.match, b.value))
+
+    def test_timer_request_layout_unchanged(self):
+        self.assertEqual(send.inner_message(5000, 101, []),
+                         struct.pack('!iiHH', 5000, 101, 1, 0))
+
+    def test_console_builds_and_shows_it(self):
+        enc = server.build_tlvs([{'type_id': 11, 'value': '20,1 Int 3'}])
+        shown = server.format_tlv(list(decode_all(enc))[0])
+        self.assertEqual(shown['type_name'], 'Msg')
+        self.assertEqual([c['value'] for c in shown['children']], ['3'])
+        with self.assertRaises(ValueError):
+            server.build_tlvs([{'type_id': 11, 'value': ''}])
+
+
+class TestSendIt(unittest.TestCase):
+    def test_interactive_session_survives_a_bad_line_and_sends_a_msg(self):
+        port = free_port()
+        router = subprocess.Popen([sys.executable, '-m', 'umm.router', '--port', str(port)],
+                                  cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(wait_listening(port))
+            got = []
+            agent = UMMAgent(host='127.0.0.1', port=port, process_name='SendMsgTest')
+            agent.connect()
+            try:
+                agent.register(mtype=20, subtype=7, callback=lambda m: got.append(
+                    list(decode_all(m.tdata.value))))
+                time.sleep(0.5)
+                r = subprocess.run(
+                    [sys.executable, '-m', 'umm.tools.send', '--router', '127.0.0.1',
+                     '--port', str(port), '--interactive'],
+                    cwd=ROOT, input='20,7 Bogus 3\n20,7 Int 1 -> 20,1 Int 3\nquit\n',
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60)
+                deadline = time.time() + 5
+                while not got and time.time() < deadline:
+                    time.sleep(0.1)
+            finally:
+                agent.disconnect()
+            self.assertIn("unknown field type 'Bogus'", r.stdout)
+            self.assertIn('Sent', r.stdout)
+            self.assertEqual(len(got), 1)
+            self.assertEqual(got[0][1].type_id, TLV_MSG)
+            self.assertEqual(inner(got[0][1])[:2], (20, 1))
+        finally:
+            router.kill()
+            router.wait()
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -135,12 +135,12 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
         if tlv.type_id == TLV_MSG:
             try:
                 val = tlv.value
-                # UMMReg format: mtype(4) + subtype(4) + TLV payload
-                # Try to decode as mtype/subtype + TLVs first
-                if len(val) >= 8:
+                # A message inside a message: mtype(4) subtype(4) channel(2)
+                # flags(2), then its fields
+                if len(val) >= 12:
                     import struct as _s
                     inner_mtype, inner_sub = _s.unpack_from('!ii', val)
-                    remainder = val[8:]
+                    remainder = val[12:]
                     children = []
                     if remainder:
                         try:
@@ -204,7 +204,17 @@ def build_tlvs(specs: list) -> bytes:
         meta     = int(spec.get("meta", 0))
         val_text = str(spec.get("value", ""))
         handler  = registry.get_by_id(type_id)
-        if handler and val_text:
+        if type_id == TLV_MSG:
+            # A message inside the message, typed as on send's command line:
+            # "mtype,subtype [fields]"
+            if not val_text.strip():
+                raise ValueError("Msg needs a message: mtype,subtype [fields]")
+            from umm.tools.send import parse_message, inner_message
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()):     # send prints as it parses
+                mt, st, inner = parse_message(val_text)
+            value_bytes = inner_message(mt, st, inner)
+        elif handler and val_text:
             try:
                 value_bytes = handler.pack(handler.from_text(val_text))
             except Exception:
@@ -661,7 +671,11 @@ class GUIServer:
             subtype  = int(cmd["subtype"])
             channel  = int(cmd.get("channel", -1))   # -1 → agent default (app bus)
             flags    = int(cmd.get("flags", 0))      # MsgFlag bits, e.g. 2 = CONFIRM_RTR
-            tlvs_enc = build_tlvs(cmd.get("tlvs", []))
+            try:
+                tlvs_enc = build_tlvs(cmd.get("tlvs", []))
+            except ValueError as exc:
+                await ws.send(json.dumps({"type":"error","msg":f"Not sent: {exc}"}))
+                return
             tlv_list = None
             if tlvs_enc:
                 try:
