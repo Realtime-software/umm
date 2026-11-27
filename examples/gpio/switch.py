@@ -9,7 +9,7 @@ Each switch is a number, 0 for the first pin given, 1 for the next and so on.
 Every message carries Int(switch) as its first field, as the tank demo's pump
 messages carry Int(tank), so a pump command relayed here drives switch 0:
 
-    Relay,RelayRequest Int[mtype] 5001 Int[subtype] 101 Int[to-mtype] 5100
+    Relay,RelayRequest Msg{5001,101} Msg{5100,101}
 
 mtype = 5100  (Switch)
 

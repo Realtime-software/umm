@@ -719,8 +719,7 @@ class Config:
                                f"its requests as startup_msg lines (Volume 2, §8.10/§8.14), "
                                f"e.g. startup_msg = " +
                                ("Bridge,ForwardRequest Int 5001 Int 0" if 'forward' in opt else
-                                "Relay,RelayRequest Int[channel] 7 Int[mtype] 5001 "
-                                "Int[to-mtype] 5002"))
+                                "Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}"))
             if not a.startup_messages:
                 continue
             try:
@@ -729,9 +728,16 @@ class Config:
                 for line in a.startup_messages:
                     try:
                         with contextlib.redirect_stdout(io.StringIO()):
-                            parse_message(line)
+                            mt, st, fields = parse_message(line)
                     except Exception as exc:
                         out.append(f"ERROR  [agent.{a.name}] startup_msg {line!r}: {exc}")
+                        continue
+                    if a.module == 'umm.modules.relay' and st == 101:
+                        # A relay in the retired named-Int form: say how to write it
+                        from umm.modules.relay import parse_fields
+                        why = parse_fields(fields).error
+                        if why:
+                            out.append(f"ERROR  [agent.{a.name}] startup_msg {line!r}: {why}")
             except ImportError:
                 pass
             if not any(x.module == 'umm.modules.supervisor' for x in self.agents.values()):

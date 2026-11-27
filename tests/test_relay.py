@@ -11,9 +11,13 @@ processes, the bridge in-process.
 - With a bridge: the copy's fields are as sent with RouterId[source-router]
   last, so positional criteria on the relayed mtype line up; a relayed copy
   is never forwarded back over the bridge.
-- Requests with named Ints: RelayAck, RelayRefused (no to-mtype, the same
-  mtype), Status, RelayCancel; the send tool can make one.
+- Requests: RelayAck, RelayRefused (one Msg, the same mtype, the retired
+  named Ints, with the replacement), Status, RelayCancel; the send tool can
+  make one.
 - A relay never relays what it sent itself (5001→5002 and 5002→5001).
+- As two messages: tests in the first (matched by the router), values set
+  from the second, channels in their headers, a lookup table made of several
+  relays, references in RelayAck and for RelayCancel, and requests refused.
 """
 
 from __future__ import annotations
@@ -54,21 +58,29 @@ def _n(v, meta):
 
 
 def _named(src, dst):
-    """'[CH:]MTYPE[,SUBTYPE]' pair → a RelayRequest's named Ints."""
-    from umm.core.meta import INT_META_SUBTYPE
-    def end(t):
+    """'[CH:]MTYPE[,SUBTYPE]' pair → a RelayRequest's two Msgs."""
+    def msg(t):
         ch, _, rest = t.rpartition(':')
         mt, _, st = rest.partition(',')
-        return int(ch or 1), int(mt), (int(st) if st else None)
-    ch, mt, st = end(src)
-    tch, tmt, tst = end(dst)
-    out = [_n(ch, INT_META_CHANNEL), _n(mt, INT_META_MTYPE), _n(tch, INT_META_TO_CHANNEL),
-           _n(tmt, INT_META_TO_MTYPE)]
-    if st is not None:
-        out.append(_n(st, INT_META_SUBTYPE))
-    if tst is not None:
-        out.append(_n(tst, INT_META_TO_SUBTYPE))
-    return out
+        return TLV(type_id=11, value=struct.pack('!iiHH', int(mt), int(st or 0),
+                                                 int(ch or 1), 0))
+    return [msg(src), msg(dst)]
+
+
+def _req(line):
+    """A request's fields, written as the send tool takes them."""
+    import contextlib
+    import io
+    from umm.tools import send
+    with contextlib.redirect_stdout(io.StringIO()):
+        return send.parse_message('21,101 ' + line)[2]
+
+
+def _fields(msg):
+    """(type, meta, value) of each field, values unpacked."""
+    from umm.core.registry import registry
+    return [(t.type_id, t.meta, registry.get_by_id(t.type_id).unpack(t.value))
+            for t in decode_all(msg.tdata.value)]
 
 
 def _text(msg) -> str:
@@ -164,20 +176,23 @@ class RelayTests(_BridgeFixture):
         pub = self.agent(self.ra, 'Pub')
         time.sleep(0.5)
 
-        asker.send(RELAY, ST_REQUEST, [_n(5001, INT_META_MTYPE)])                # no to-mtype
-        asker.send(RELAY, ST_REQUEST, [_n(5001, INT_META_MTYPE), _n(5001, INT_META_TO_MTYPE)])
-        self.assertTrue(_wait_until(lambda: len(replies[ST_REFUSED]) == 2, SETTLE))
-        self.assertIn('to-mtype', _text(replies[ST_REFUSED][0]))
-        self.assertIn('differ', _text(replies[ST_REFUSED][1]))
+        asker.send(RELAY, ST_REQUEST, _req('Msg{5001,0}'))                    # one Msg
+        asker.send(RELAY, ST_REQUEST, _req('Msg{5001,0} Msg{5001,3}'))        # the same mtype
+        asker.send(RELAY, ST_REQUEST, [_n(7, INT_META_CHANNEL), _n(5001, INT_META_MTYPE),
+                                       _n(5002, INT_META_TO_MTYPE)])         # retired form
+        self.assertTrue(_wait_until(lambda: len(replies[ST_REFUSED]) == 3, SETTLE))
+        why = [_text(m) for m in replies[ST_REFUSED]]
+        self.assertIn('two Msgs', why[0])
+        self.assertIn('differ', why[1])
+        self.assertIn('no longer given by named Ints', why[2])
+        self.assertIn('Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}', why[2])
 
-        req = [_n(5002, INT_META_TO_MTYPE), _n(3, INT_META_TO_CHANNEL),
-               _n(9, INT_META_TO_SUBTYPE), _n(5001, INT_META_MTYPE)]       # any order
+        req = _req('Msg{5001,0} Msg{5002,9,3}')
         asker.send(RELAY, ST_REQUEST, req)
         self.assertTrue(_wait_until(lambda: replies[ST_ACK], SETTLE))
-        ack = {t.meta: IntType().unpack(t.value)
-               for t in decode_all(replies[ST_ACK][0].tdata.value)}
-        self.assertEqual(ack[INT_META_MTYPE], 5001)
-        self.assertEqual(ack[INT_META_CHANNEL], 1)
+        ack = decode_all(replies[ST_ACK][0].tdata.value)
+        self.assertEqual([struct.unpack_from('!iiH', t.value) for t in ack[1:]],
+                         [(5001, 0, 1), (5002, 9, 3)])
         time.sleep(0.3)
         pub.send(5001, 4, [_i(1)])
         self.assertTrue(_wait_until(lambda: moved, SETTLE))
@@ -196,12 +211,105 @@ class RelayTests(_BridgeFixture):
         time.sleep(1.0)
         self.assertEqual(moved, [], "relayed after RelayCancel")
 
+    def ask(self, *lines):
+        """RelayRequests written as for the send tool; the acks."""
+        acks = []
+        asker = self.agent(self.ra, 'Asker')
+        asker.register(RELAY, ST_ACK, acks.append)
+        time.sleep(0.3)
+        for line in lines:
+            asker.send(RELAY, ST_REQUEST, _req(line))
+        self.assertTrue(_wait_until(lambda: len(acks) == len(lines), SETTLE))
+        time.sleep(0.3)
+        return asker, acks
+
+    def test_msg_form_lookup_table(self):
+        self.relay(self.ra)
+        self.ask('Msg{5001,101 Int[index] 0} Msg{5100,101 Int[index] 2}',
+                 'Msg{5001,101 Int[index] 1} Msg{5100,101 Int[index] 3}')
+        got = self.watch(self.ra, 5100, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        for n in (0, 1, 5):
+            pub.send(5001, 101, _req(f'Int[index] {n} Bool true'))
+        self.assertTrue(_wait_until(lambda: len(got) == 2, SETTLE))
+        time.sleep(0.5)
+        self.assertEqual(sorted(_fields(m) for m in got),
+                         [[(2, 4, 2), (7, 0, True)], [(2, 4, 3), (7, 0, True)]])
+        self.assertEqual({m.subtype for m in got}, {101})
+
+    def test_msg_form_tests_values_and_channels(self):
+        self.relay(self.ra)
+        # above 90 on channel 3: sent as 5101,7 on channel 4, with Bool[alarm] added
+        self.ask('Msg{5000,102,3 Float >= 90} Msg{5101,7,4 Bool[alarm] true}')
+        got = self.watch(self.ra, 5101, channel=4, name='W')
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        for level in (85.0, 95.0):
+            pub.send(5000, 102, _req(f'Float {level} Int 1'), channel=3)
+        pub.send(5000, 102, _req('Float 99'))                       # channel 1: not caught
+        self.assertTrue(_wait_until(lambda: got, SETTLE))
+        time.sleep(0.5)
+        self.assertEqual([(m.subtype, m.channel, _fields(m)) for m in got],
+                         [(7, 4, [(6, 0, 95.0), (2, 0, 1), (7, 2, True)])])
+
+    def test_msg_form_ack_cancel_and_refusals(self):
+        self.relay(self.ra)
+        asker, acks = self.ask('Msg{5001,0} Msg{5002,0}')
+        ack = decode_all(acks[0].tdata.value)
+        self.assertEqual([t.type_id for t in ack], [TLV_INT, 11, 11])
+        ref = IntType().unpack(ack[0].value)
+        self.assertEqual(struct.unpack_from('!iiH', ack[2].value), (5002, 0, 1))
+        got = self.watch(self.ra, 5002, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        pub.send(5001, 9, [_i(1)])
+        self.assertTrue(_wait_until(lambda: got, SETTLE))
+        self.assertEqual(got[0].subtype, 9)                         # as it arrived
+
+        asker.send(RELAY, ST_CANCEL, [_i(ref)])
+        time.sleep(0.5)
+        got.clear()
+        pub.send(5001, 9, [_i(2)])
+        time.sleep(1.0)
+        self.assertEqual(got, [], "relayed after RelayCancel by reference")
+
+        refused = []
+        asker.register(RELAY, ST_REFUSED, refused.append)
+        time.sleep(0.3)
+        for line in ('Msg{5001,0}', 'Msg{5001,0} Msg{5002,0} Int[to-mtype] 5003',
+                     'Msg{5001,0} Msg{5002,0 Int > 3}', 'Msg{5001,0} Msg{5001,0}'):
+            # (the second: named Ints are refused, Msgs or not)
+            asker.send(RELAY, ST_REQUEST, _req(line))
+        self.assertTrue(_wait_until(lambda: len(refused) == 4, SETTLE))
+        why = [_text(m) for m in refused]
+        self.assertIn('two Msgs', why[0])
+        self.assertIn('no longer given by named Ints', why[1])
+        self.assertIn('values to send, not tests', why[2])
+        self.assertIn('differ', why[3])
+
+    def test_msg_form_from_the_send_tool(self):
+        self.relay(self.ra)
+        got = self.watch(self.ra, 5102, channel=1, name='W')
+        r = subprocess.run([sys.executable, '-m', 'umm.tools.send', '--router', '127.0.0.1',
+                            '--port', str(self.ra.port),
+                            'Relay,RelayRequest Msg{5101,1 Int 5} Msg{5102,2 Int 6}'],
+                           cwd=ROOT, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        pub.send(5101, 1, [_i(4)])
+        pub.send(5101, 1, [_i(5)])
+        self.assertTrue(_wait_until(lambda: got, SETTLE), r.stdout)
+        time.sleep(0.5)
+        self.assertEqual([(m.subtype, _ints(m)) for m in got], [(2, [6])])
+
     def test_send_tool_request_with_names(self):
         self.relay(self.ra)
         got = self.watch(self.ra, 5102, channel=1, name='W')
         r = subprocess.run([sys.executable, '-m', 'umm.tools.send', '--router', '127.0.0.1',
                             '--port', str(self.ra.port), 'Relay,RelayRequest',
-                            'Int[mtype]', '5101', 'Int[to-mtype]', '5102'],
+                            'Msg{5101,0}', 'Msg{5102,0}'],
                            cwd=ROOT, capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         pub = self.agent(self.ra, 'Pub')
@@ -221,6 +329,20 @@ class RelayTests(_BridgeFixture):
         self.assertEqual((len(a), len(b)), (1, 1))
 
 
+    def test_runumm_check_refuses_the_retired_form(self):
+        import tempfile
+        from pathlib import Path
+        import umm_ctl
+        d = Path(tempfile.mkdtemp())
+        (d / 'umm.conf').write_text(
+            '[agent.umm-relay]\nmodule = umm.modules.relay\n'
+            'startup_msg = Relay,RelayRequest Int[channel] 7 Int[mtype] 5001 Int[to-mtype] 5002\n'
+            'startup_msg_2 = Relay,RelayRequest Msg{5001,101} Msg{5100,101}\n')
+        issues = umm_ctl.parse_config(d / 'umm.conf')._startup_msg_issues()
+        bad = [i for i in issues if 'named Ints' in i]
+        self.assertEqual(len(bad), 1, issues)
+        self.assertIn('Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}', bad[0])
+
     def test_relay_option_refused_with_the_replacement(self):
         r = subprocess.run([sys.executable, '-m', 'umm.modules.relay', '--relay', '5001', '5002'],
                            cwd=ROOT, capture_output=True, text=True, timeout=20)
@@ -232,7 +354,7 @@ class RelayTests(_BridgeFixture):
         it restarts, and to one already attached when it starts."""
         from umm.agent import UMMAgent
         from umm.modules.onattach import OnAttach
-        line = 'Relay,RelayRequest Int[mtype] 5201 Int[to-mtype] 5202'
+        line = 'Relay,RelayRequest Msg{5201,0} Msg{5202,0}'
         first = self.relay(self.ra, name='RelayX')                  # attached before
         sup = UMMAgent(host='127.0.0.1', port=self.ra.port, process_name='Sup')
         sup.connect()
@@ -263,7 +385,7 @@ class RelayTests(_BridgeFixture):
         conf = os.path.join(d, 'supervisor.conf')
         open(conf, 'w').write('# nothing to start\n')
         msgs = os.path.join(d, 'startup-messages')
-        open(msgs, 'w').write('RelayY\tRelay,RelayRequest Int[mtype] 5301 Int[to-mtype] 5302\n')
+        open(msgs, 'w').write('RelayY\tRelay,RelayRequest Msg{5301,0} Msg{5302,0}\n')
         sup = subprocess.Popen([sys.executable, '-m', 'umm.modules.supervisor', '--router',
                                 '127.0.0.1', '--port', str(self.ra.port), '--config', conf,
                                 '--startup-messages', msgs], cwd=ROOT,

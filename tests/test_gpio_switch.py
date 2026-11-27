@@ -25,6 +25,7 @@ sys.path.insert(0, str(ROOT / 'tests'))
 from umm.agent import UMMAgent                       # noqa: E402
 from umm.core.tlv import decode_all                  # noqa: E402
 from umm.types.builtin import IntType, BoolType      # noqa: E402
+from umm.tools import send                           # noqa: E402
 from router_procs import free_port                   # noqa: E402
 from test_ruby_agent import wait_listening           # noqa: E402
 
@@ -185,8 +186,8 @@ class SwitchTest(unittest.TestCase):
         self.start_switch('--simulate')
         agent, states = self.watch()
         time.sleep(1.0)                                              # relay attached
-        agent.send(mtype=21, subtype=101, tlvs=[
-            I.make_tlv(5001, meta=9), I.make_tlv(101, meta=10), I.make_tlv(5100, meta=12)])
+        agent.send(mtype=21, subtype=101, tlvs=send.parse_message(
+            '21,101 Msg{5001,101} Msg{5100,101}')[2])
         time.sleep(0.5)
         agent.send(mtype=5001, subtype=101, tlvs=[I.make_tlv(0, meta=4), B.make_tlv(True, meta=4)])
         self.wait_for(states, 1)
