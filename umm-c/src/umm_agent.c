@@ -126,7 +126,8 @@ bool umm_agent_use_identity(UMMAgent *ag, const char *name, const char *key_file
         key_file = path;
     }
     if (!umm_read_key(key_file, key)) {
-        snprintf(ag->last_error, sizeof ag->last_error, "cannot read key file %s", key_file);
+        /* the path is cut to fit the 200-byte message (gcc checks it can) */
+        snprintf(ag->last_error, sizeof ag->last_error, "cannot read key file %.170s", key_file);
         return false;
     }
     return umm_agent_set_identity(ag, name, key);
