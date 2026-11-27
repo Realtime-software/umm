@@ -217,7 +217,7 @@ version it loaded in its startup banner if you ever need to check.
 | Command | What it does |
 |---|---|
 | `runumm setup [all\|check]` | Check Python, install packages and build the compiled parts (see *Set it up* above). |
-| `runumm start` | Start the core stack (router + supervisor + managed agents). |
+| `runumm start` | Start the core stack (router + supervisor + managed agents). If it is already running, asks before restarting it. |
 | `runumm start <group>` | Start a named group as well (e.g. `tank`, `sorting`). |
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
@@ -228,7 +228,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm validate` | Check `umm.conf` for problems without starting anything. |
 | `runumm killall` | Force-kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
 | `runumm cleanstart` | `killall` then `start` - a clean restart. |
-| `runumm help [agent]` | Show help; `runumm help parser` shows the parser's own options. |
+| `runumm help [agent\|group]` | Show help; `runumm help parser` shows the parser's own options, and `runumm help bridge` those of every program in the group. |
 
 To pass arguments straight through to an agent, use `--`:
 
@@ -250,7 +250,7 @@ runumm start parser -- --channel 1   # application bus only (hide infrastructure
 The **send** tool publishes one-off messages or replays a script:
 
 ```bash
-runumm start send -- 100,1 Float 25.3            # publish one message, then exit
+runumm start send -- 20,1 Float 25.3             # publish one message, then exit
 runumm start send                                 # interactive REPL
 ```
 

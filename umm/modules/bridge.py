@@ -12,8 +12,10 @@ asked:
 
 - **A ForwardRequest** sent to the bridge on either router —
   ``Int(mtype) Int(subtype) [Int(seconds)] [Bool[outgoing] true]`` —
-  forwards the far router's messages to that router (with outgoing, that
-  router's messages to the far one), for that many seconds (0 or none =
+  fetches: the far router's messages come to the router it was sent on,
+  like a subscription made across the bridge.  With Bool[outgoing] true
+  it sends instead: that router's messages go to the far one, so one end
+  can set up both directions.  It lasts that many seconds (0 or none =
   until cancelled).  Any agent may send one and any agent may cancel one
   (ForwardCancel, same fields); repeating a request renews it.
 
@@ -102,11 +104,11 @@ BRIDGE_CAPABILITY = make_capability(
                   'RouterId[source-router].',
     subtypes    = [
         SubtypeSpec(subtype=ST_FORWARD_REQ, name='ForwardRequest', direction='in',
-                    description='Forward the far router\'s app-bus messages Int(mtype) '
-                                'Int(subtype) (0 = any) to this router, on channel 7, for '
-                                'Int(seconds) (optional; 0 = until cancelled); with '
-                                'Bool[outgoing] true, this router\'s to the far one. '
-                                'Repeating renews it.',
+                    description='Fetch: the far router\'s app-bus messages Int(mtype) '
+                                'Int(subtype) (0 = any) come to this router, on channel 7, '
+                                'for Int(seconds) (optional; 0 = until cancelled). With '
+                                'Bool[outgoing] true, send instead: this router\'s go to '
+                                'the far one. Repeating renews it.',
                     response_subtype=ST_FORWARD_ACK),
         SubtypeSpec(subtype=ST_FORWARD_ACK, name='ForwardAck', direction='out',
                     description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
@@ -647,10 +649,11 @@ def _main() -> None:
                         format='%(asctime)s %(levelname)-7s %(name)s: %(message)s')
     ap = argparse.ArgumentParser(description='UMM Bridge — joins two routers')
     ap.add_argument('--version', action='store_true', help='Show version and exit')
-    ap.add_argument('--router-a', default='localhost:5300', metavar='HOST:PORT',
+    ap.add_argument('--router-a', default='localhost:5300', metavar='HOST[:PORT]',
                     help='Router A address (default: localhost:5300)')
-    ap.add_argument('--router-b', required=True, metavar='HOST:PORT',
-                    help='Router B address (required)')
+    ap.add_argument('--router-b', required=True, metavar='HOST[:PORT]',
+                    help='Router B address (required; the port defaults to 5300, '
+                         'give 5310 with --identity-b)')
     ap.add_argument('--mtype-a', type=int, default=MType.BRIDGE, metavar='N',
                     help=f'mtype on Router A (default: {MType.BRIDGE})')
     ap.add_argument('--mtype-b', type=int, default=111, metavar='N',

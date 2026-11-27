@@ -1286,7 +1286,8 @@ class ProcessManager:
             # Values come from three sources in increasing priority:
             #   1. [settings] router_b / port_b
             #   2. UMM_BRIDGE_<NAME> env var (attached to agent.bridge_env)
-            #   3. options in [agent.bridge-*] (--mtype-b etc.) — highest priority
+            #   3. options in [agent.bridge-*] (--mtype-b etc.)
+            #   4. the command line: runumm start bridge-pi --router-b HOST[:PORT]
 
             # Start with config-file defaults
             b_router = cfg.router_b
@@ -1302,9 +1303,9 @@ class ProcessManager:
                 b_mtype_a = env.get('mtype_a',  b_mtype_a)
                 b_mtype_b = env.get('mtype_b',  b_mtype_b)
 
-            # Parse agent.options to find explicit overrides (highest priority)
+            # Parse agent.options, then the command line, for explicit overrides
             remaining_opts: List[str] = []
-            opts = list(agent.options)
+            opts = list(agent.options) + list(extra_args or [])
             i = 0
             while i < len(opts):
                 o = opts[i]
@@ -1330,8 +1331,8 @@ class ProcessManager:
             if not b_router:
                 raise RuntimeError(
                     f"Bridge [{agent.name}]: router_b not set — "
-                    f"add to [settings], set {env_key}=host:port, "
-                    f"or add --router-b to options")
+                    f"give --router-b HOST[:PORT] on the command line or in its "
+                    f"options, add router_b to [settings], or set {env_key}=host:port")
 
             # identity = NAME on a bridge: it attaches to this router on the
             # authenticated port, as NAME (the most this router trusts what
@@ -1352,9 +1353,7 @@ class ProcessManager:
                 cmd += ['--identity-a', agent.identity]
             if self.debug and '--debug' not in cmd:
                 cmd += ['--debug']
-            if extra_args:
-                cmd += extra_args
-            return cmd
+            return cmd                  # the command line is in remaining_opts
         elif mod == 'umm.modules.supervisor':
             cmd += ['--router', cfg.router, '--port', str(self._agent_port(agent)),
                     '--gui-port', str(cfg.gui_port), '--gui-host', cfg.gui_host]
@@ -1469,8 +1468,16 @@ class ProcessManager:
             err(f"Port {self.cfg.port} is already in use, so {agent.display_name} "
                 f"cannot start.")
             _report_others(self.cfg, only_port=True)
-            info("Stop that system, or give this one a different 'port' "
-                 "in umm.conf.")
+            _, others = _split_by_owner(self.cfg, _list_umm_processes())
+            folders = sorted({cwd for _, c, cwd in others
+                              if cwd and _router_port_of(c) == self.cfg.port})
+            if len(folders) == 1:
+                runumm = 'runumm' if sys.platform == 'win32' else './runumm'
+                info(f'Stop it with:  cd "{folders[0]}" && {runumm} stop')
+                info("or give this one a different 'port' in umm.conf.")
+            else:
+                info("Stop that system, or give this one a different 'port' "
+                     "in umm.conf.")
             return False
 
         cmd = self.build_command(agent, extra_args=extra_args)
@@ -1734,10 +1741,30 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
 
 
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
-              extra_args: Optional[List[str]] = None) -> None:
+              extra_args: Optional[List[str]] = None,
+              ask_if_running: bool = True) -> None:
     agents = resolve_target(cfg, target)
     if not agents:
         return
+
+    # Starting the whole system while this copy is already running would
+    # restart it: ask first (restart and cleanstart don't ask)
+    if target is None and ask_if_running:
+        ours, _ = _split_by_owner(cfg, _list_umm_processes())
+        if ours:
+            n = len(ours)
+            info(f"UMM is already running here: {n} process{'es' if n != 1 else ''}, "
+                 f"router port {cfg.port}.")
+            restart = False
+            if sys.stdin.isatty():
+                try:
+                    restart = input("  Restart it? [y/N] ").strip().lower().startswith('y')
+                except (EOFError, KeyboardInterrupt):
+                    print()
+            if not restart:
+                info("Left running. './runumm restart' restarts it, './runumm status' "
+                     "shows it, and './runumm start <agent or group>' adds to it.")
+                return
 
     # Full stack start (no specific target): kill stale processes and roll logs
     if target is None:
@@ -1779,11 +1806,14 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
 
         # Foreground agents run in the terminal — only when targeting
         # a specific agent, not during bulk start
-        if agent.foreground and target is not None:
-            pm.start_foreground(agent, extra_args=extra_args)   # exec — never returns
-            return
-
-        success = pm.start(agent, wait=wait, extra_args=extra_args)
+        try:
+            if agent.foreground and target is not None:
+                pm.start_foreground(agent, extra_args=extra_args)   # exec — never returns
+                return
+            success = pm.start(agent, wait=wait, extra_args=extra_args)
+        except RuntimeError as exc:           # a configuration problem, e.g. no router_b
+            err(str(exc))
+            success = False
         if not success and agent.required:
             err(f"Required agent {agent.display_name} failed — aborting startup")
             return
@@ -1840,7 +1870,7 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
 def cmd_restart(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
     cmd_stop(cfg, target, pm)
     time.sleep(1)
-    cmd_start(cfg, target, pm)
+    cmd_start(cfg, target, pm, ask_if_running=False)
 
 
 def cmd_status(cfg: Config, target: Optional[str]) -> None:
@@ -2523,7 +2553,7 @@ def cmd_cleanstart(cfg: Config, target: Optional[str],
     """Kill this system's stale UMM processes then start fresh."""
     cmd_killall(cfg)
     time.sleep(0.5)
-    cmd_start(cfg, target, pm, extra_args=extra_args)
+    cmd_start(cfg, target, pm, extra_args=extra_args, ask_if_running=False)
 
 
 def cmd_version(cfg: Config) -> None:
@@ -2622,7 +2652,8 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
 
 def _cmd_agent_help(args, p) -> None:
     """
-    'umm_ctl.py help [agent]' — show an agent's own --help output.
+    'umm_ctl.py help [agent|group]' — show an agent's own --help output, or
+    that of each program in a group (one each, however many agents run it).
 
     If no agent is given, shows umm_ctl's own help.
     The agent name must match a key in umm.conf [agent.*].
@@ -2643,35 +2674,55 @@ def _cmd_agent_help(args, p) -> None:
     # Load config to find the agent's module
     cfg = load_config(args)
 
+    BUILTIN_MODULES = {
+        'router':     'umm.router',
+        'parser':     'umm.modules.parser',
+        'timer':      'umm.modules.timer',
+        'supervisor': 'umm.modules.supervisor',
+        'send':       'umm.tools.send',
+        'bridge':     'umm.modules.bridge',
+        'relay':      'umm.modules.relay',
+    }
+
+    # An agent, then a group (as 'start' accepts), then a built-in module
     agent_def = cfg.agents.get(agent_name)
-    if agent_def is None:
-        # Check if it's a known built-in not in config
-        BUILTIN_MODULES = {
-            'router':     'umm.router',
-            'parser':     'umm.modules.parser',
-            'timer':      'umm.modules.timer',
-            'supervisor': 'umm.modules.supervisor',
-            'send':       'umm.tools.send',
-        }
-        module = BUILTIN_MODULES.get(agent_name)
-        if module is None:
-            err(f"Unknown agent '{agent_name}'. "
-                f"Known agents: {', '.join(list(cfg.agents.keys()) + list(BUILTIN_MODULES.keys()))}")
-            sys.exit(1)
+    if agent_def is not None:
+        targets = [(agent_name, agent_def.module, agent_def.binary)]
+    elif cfg.get_group(agent_name):
+        members = cfg.get_group(agent_name)
+        targets, seen = [], set()
+        for a in members:                       # one help per program, not per agent
+            if a.module not in seen:
+                seen.add(a.module)
+                targets.append((a.name, a.module, a.binary))
+        info(f"'{agent_name}' is a group: {', '.join(a.name for a in members)}")
+    elif agent_name in BUILTIN_MODULES:
+        targets = [(agent_name, BUILTIN_MODULES[agent_name], False)]
     else:
-        module = agent_def.module
+        names = list(dict.fromkeys(list(cfg.agents) + list(BUILTIN_MODULES)))
+        groups = sorted({g for a in cfg.agents.values() for g in a.groups})
+        err(f"Unknown agent or group '{agent_name}'.")
+        info(f"Agents: {', '.join(names)}")
+        info(f"Groups: {', '.join(groups)}")
+        sys.exit(1)
 
-    # Run the agent with --help
-    if module == 'umm_gui.server':
-        script = Path(__file__).resolve().parent / 'umm_gui' / 'server.py'
-        cmd = [cfg.python, str(script), '--help']
-    else:
-        cmd = [cfg.python, '-m', module, '--help']
-
-    info(f"Showing help for '{agent_name}' ({module}):")
-    print()
     import subprocess as _sp
-    _sp.run(cmd)
+    root = Path(__file__).resolve().parent
+    for name, module, binary in targets:
+        if binary:
+            exe = Path(module)
+            cmd = [str(exe if exe.is_absolute() else root / exe), '--help']
+        elif module == 'umm_gui.server':
+            cmd = [cfg.python, str(root / 'umm_gui' / 'server.py'), '--help']
+        else:
+            cmd = [cfg.python, '-m', module, '--help']
+        print()
+        info(f"Showing help for '{name}' ({module}):")
+        print(flush=True)              # before the agent's own output
+        try:
+            _sp.run(cmd, cwd=str(root))
+        except OSError as exc:
+            warn(f"Cannot run {cmd[0]}: {exc}")
 
 
 def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
@@ -2999,7 +3050,7 @@ Commands:
   identity ...        Identities: new NAME [--tier T] [--password], list, show,
                       remove, pending, approve, deny, enroll (Security Guide)
   key ...             Sealing keys: new NAME, list, show NAME, remove NAME
-  help [agent]        Show this help, or show an agent's own --help output
+  help [agent|group]  Show this help, or the --help output of an agent or a group's programs
 
 Setup targets (run once on a new installation before starting the demos):
   runumm start sorting-database-setup  # create sorting demo DB tables then exit

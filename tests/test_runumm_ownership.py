@@ -201,8 +201,26 @@ class RunummOwnershipTest(unittest.TestCase):
         out = twin.run('start')
         self.assertIn('already in use', out)
         self.assertIn('Another UMM system is running', out)
+        self.assertIn(f'cd "{a.resolved}" && ./runumm stop', out)
         self.assertFalse(self.gone(a, before), "the twin stopped part of a")
         self.assertFalse(twin.processes())
+
+        a.run('stop')
+        self.assertStopped(a)
+
+    def test_start_when_running_leaves_it_and_restart_restarts(self):
+        a = self.make('a')
+        self.start(a)
+        before = a.processes()
+
+        out = a.run('start')                    # no terminal: not asked, left running
+        self.assertIn('UMM is already running here', out)
+        self.assertIn("'./runumm restart' restarts it", out)
+        self.assertFalse(self.gone(a, before), "start stopped part of a running system")
+
+        a.run('restart')                        # restart doesn't ask
+        self.assertTrue(wait_until(lambda: listening(a.port), 10))
+        self.assertTrue(self.gone(a, before), "restart did not restart")
 
         a.run('stop')
         self.assertStopped(a)
