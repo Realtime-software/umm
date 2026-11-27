@@ -1,6 +1,6 @@
 """
 The Switch agent (examples/gpio/switch.py): commands, states, status
-requests, and the tank pump driving switch 0 through the relay.
+requests, flashing, and the tank pump driving switch 0 through the relay.
 
     python3 -m unittest tests.test_gpio_switch -v
 
@@ -69,15 +69,22 @@ class SwitchTest(unittest.TestCase):
         self.assertIn('3 switch(es)', line)
         return p
 
-    def watch(self):
+    def watch(self, times=None):
         states = []
+
+        def got(m):
+            states.append(tuple((t.type_id, t.meta, t.value) for t in decode_all(m.tdata.value)))
+            if times is not None:
+                times.append(time.monotonic())
         agent = UMMAgent(host='127.0.0.1', port=self.port, process_name='SwitchTest')
         agent.connect()
         self.addCleanup(agent.disconnect)
-        agent.register(mtype=5100, subtype=102, callback=lambda m: states.append(
-            tuple((t.type_id, t.meta, t.value) for t in decode_all(m.tdata.value))))
+        agent.register(mtype=5100, subtype=102, callback=got)
         time.sleep(0.5)
         return agent, states
+
+    def flash(self, agent, *ints):
+        agent.send(mtype=5100, subtype=104, tlvs=[I.make_tlv(n) for n in ints])
 
     @staticmethod
     def decoded(states):
@@ -114,6 +121,61 @@ class SwitchTest(unittest.TestCase):
     @unittest.skipUnless(HAVE_GPIOZERO, "gpiozero is not installed")
     def test_gpiozero_mock_pins(self):
         self.run_commands('--active-low', env=dict(os.environ, GPIOZERO_PIN_FACTORY='mock'))
+
+    def check_flash_count(self, *extra, env=None):
+        self.start_switch(*extra, env=env)
+        times = []
+        agent, states = self.watch(times)
+        self.flash(agent, 1, 150, 100, 3)              # 150 ms on, 100 ms off, three times
+        self.wait_for(states, 6)
+        self.assertEqual(self.decoded(states), [(1, True, 100), (1, False, 100)] * 3)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        for gap, want in zip(gaps, [0.15, 0.10] * 3):
+            self.assertAlmostEqual(gap, want, delta=0.06, msg=gaps)
+        # the edges are timed from when they were due, so the whole run is not stretched
+        self.assertAlmostEqual(times[-1] - times[0], 0.65, delta=0.06, msg=gaps)
+
+    def test_flash_count_simulated(self):
+        self.check_flash_count('--simulate')
+
+    @unittest.skipUnless(HAVE_GPIOZERO, "gpiozero is not installed")
+    def test_flash_count_gpiozero_mock_pins(self):
+        self.check_flash_count('--active-low', env=dict(os.environ, GPIOZERO_PIN_FACTORY='mock'))
+
+    def test_command_stops_a_flash_and_a_new_flash_replaces_it(self):
+        switch = self.start_switch('--simulate')
+        agent, states = self.watch()
+        self.flash(agent, 0, 100, 100)                 # until stopped
+        time.sleep(0.45)
+        agent.send(mtype=5100, subtype=101, tlvs=[I.make_tlv(0, meta=4), B.make_tlv(True)])
+        time.sleep(0.6)
+        seen = self.decoded(states)
+        self.assertGreaterEqual(len(seen), 4)
+        self.assertEqual(seen[-1][:2], (0, True), seen)       # stopped, left on as asked
+        n = len(states)
+        time.sleep(0.4)
+        self.assertEqual(len(states), n)                      # and nothing more
+
+        self.flash(agent, 2, 100, 100)
+        time.sleep(0.25)
+        self.flash(agent, 2, 100, 100, 1)                     # replaces the first
+        time.sleep(0.6)
+        self.assertEqual(self.decoded(states)[-1][:2], (2, False))
+        n = len(states)
+        time.sleep(0.4)
+        self.assertEqual(len(states), n)
+
+        self.flash(agent, 0, 20, 100)                         # too fast
+        self.flash(agent, 9, 100, 100)                        # no switch 9
+        self.flash(agent, 0, 100)                             # no off time
+        time.sleep(0.4)
+        self.assertEqual(len(states), n)
+        switch.terminate()
+        out, _ = switch.communicate(timeout=5)
+        self.assertIn('Flashing 100 ms on, 100 ms off, until stopped', out)
+        self.assertIn('at least 50 ms', out)
+        self.assertIn('No switch 9', out)
+        self.assertIn('needs Int(switch) Int(on-ms) Int(off-ms)', out)
 
     def test_pump_commands_relayed_to_switch_0(self):
         self.procs.append(subprocess.Popen(

@@ -18,6 +18,11 @@ Receives:
     103  SwitchStatus   [Int(switch)]           - asks for the state; answered
                                                   with a SwitchState for that
                                                   switch, or for every switch
+    104  SwitchFlash    Int(switch), Int(on-ms), Int(off-ms), [Int(count)]
+                                                - flashes the switch: on for
+                                                  on-ms, off for off-ms, count
+                                                  times (0 or none = until
+                                                  stopped), then off
 Sends:
     102  SwitchState    Int(switch), Bool[on]   - the switch's state, after each
                                                   change and for SwitchStatus
@@ -28,11 +33,22 @@ switch on when their input is low: give --active-low for those.
     python3 -m examples.gpio.switch --pins 26,20,21 --active-low
     python3 -m examples.gpio.switch --pins 26,20,21 --simulate     # no hardware
 
+The agent times a flash itself, on the Pi's own clock, so the network's
+delays never stretch it: each edge is due a fixed time after the last one was
+*due*, not after it happened, and lateness never adds up.  A SwitchCommand for
+that switch stops the flash; a new SwitchFlash replaces it.  Each time must be
+at least 50 ms - relays are mechanical, and wear out sooner the faster they
+click.
+
+    Send: 5100,104 Int 0 Int 500 Int 500          # 1 Hz until stopped
+    Send: 5100,104 Int 1 Int 200 Int 800 Int 5    # five short blinks
+
 Every switch starts off, and is turned off again when the agent stops.
 """
 
 from __future__ import annotations
 
+import asyncio
 import signal
 import sys
 import threading
@@ -53,6 +69,8 @@ MT_SWITCH  = 5100
 REC_CMD    = 101
 SND_STATE  = 102
 REC_STATUS = 103
+REC_FLASH  = 104
+MIN_FLASH_MS = 50
 BOOL_META_ON = 100        # application meta "on" (examples/gpio/switch.conf)
 
 _int_type, _bool_type = IntType(), BoolType()
@@ -128,6 +146,16 @@ class Switches:
 
 # -- messages ------------------------------------------------------------------
 
+def _ints(msg) -> List[int]:
+    """Every Int in a message, in order."""
+    out = []
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        h = registry.get_by_id(t.type_id)
+        if h is not None and h.TYPE_NAME == 'Int':
+            out.append(int(h.unpack(t.value)))
+    return out
+
+
 def _fields(msg):
     """(first Int, first Bool) of a message; None where missing."""
     n = on = None
@@ -165,6 +193,18 @@ CAPABILITY = make_capability(
                                 'when none is given. The answer is SwitchState.',
                     input_tlvs=[TLVSpec(type_id=2, name='Int', required=False,
                                         description='Switch number (optional).')]),
+        SubtypeSpec(subtype=REC_FLASH, name='SwitchFlash', direction='in',
+                    description='Flash a switch: on for on-ms, off for off-ms, count '
+                                'times (0 or none = until stopped), then off. A '
+                                'SwitchCommand stops it. Times are at least 50 ms.',
+                    input_tlvs=[TLVSpec(type_id=2, name='Int', required=True,
+                                        description='Switch number.'),
+                                TLVSpec(type_id=2, name='Int', required=True,
+                                        description='Milliseconds on.'),
+                                TLVSpec(type_id=2, name='Int', required=True,
+                                        description='Milliseconds off.'),
+                                TLVSpec(type_id=2, name='Int', required=False,
+                                        description='Number of flashes (0 = until stopped).')]),
     ],
     author='Phil Braham',
 )
@@ -197,17 +237,69 @@ def main() -> None:
             _int_type.make_tlv(n, meta=INT_META_INDEX),
             _bool_type.make_tlv(switches.state(n), meta=BOOL_META_ON)])
 
+    flashing: Dict[int, asyncio.Task] = {}
+
+    def stop_flash(n: int) -> None:
+        task = flashing.pop(n, None)
+        if task is not None:
+            task.cancel()
+
+    def known(n: int) -> bool:
+        if 0 <= n < len(switches):
+            return True
+        print(f"[SWITCH] No switch {n}: there are {len(switches)} (0-{len(switches) - 1})",
+              flush=True)
+        return False
+
     async def on_command(msg) -> None:
         n, on = _fields(msg)
         if n is None or on is None:
             print("[SWITCH] Bad command: needs Int(switch) and Bool", flush=True)
             return
-        if not 0 <= n < len(switches):
-            print(f"[SWITCH] No switch {n}: there are {len(switches)} (0-{len(switches) - 1})",
-                  flush=True)
+        if not known(n):
             return
+        stop_flash(n)
         if switches.set(n, on):
             await send_state(n)
+
+    async def flash(n: int, on_s: float, off_s: float, count: int) -> None:
+        loop = asyncio.get_running_loop()
+        due = loop.time()
+        done = 0
+        try:
+            while not count or done < count:
+                for on, length in ((True, on_s), (False, off_s)):
+                    if switches.set(n, on):
+                        await send_state(n)
+                    due += length
+                    now = loop.time()
+                    if due < now - length:          # far behind (the Pi was busy): start afresh
+                        due = now
+                    await asyncio.sleep(max(0.0, due - now))
+                done += 1
+        finally:
+            if flashing.get(n) is asyncio.current_task():
+                del flashing[n]
+
+    async def on_flash(msg) -> None:
+        ints = _ints(msg)
+        if len(ints) < 3:
+            print("[SWITCH] Bad flash: needs Int(switch) Int(on-ms) Int(off-ms) [Int(count)]",
+                  flush=True)
+            return
+        n, on_ms, off_ms = ints[:3]
+        count = ints[3] if len(ints) > 3 else 0
+        if not known(n):
+            return
+        if on_ms < MIN_FLASH_MS or off_ms < MIN_FLASH_MS or count < 0:
+            print(f"[SWITCH] Bad flash: times are at least {MIN_FLASH_MS} ms, "
+                  f"and the count is 0 or more", flush=True)
+            return
+        stop_flash(n)
+        times = f"{count} time(s)" if count else "until stopped"
+        print(f"[SWITCH {n}] Flashing {on_ms} ms on, {off_ms} ms off, {times}", flush=True)
+        flashing[n] = asyncio.get_running_loop().create_task(
+            flash(n, on_ms / 1000, off_ms / 1000, count))
 
     async def on_status(msg) -> None:
         n, _ = _fields(msg)
@@ -228,6 +320,7 @@ def main() -> None:
     register_capability_handler(agent, CAPABILITY)
     agent.register(mtype=MT_SWITCH, subtype=REC_CMD, callback=on_command)
     agent.register(mtype=MT_SWITCH, subtype=REC_STATUS, callback=on_status)
+    agent.register(mtype=MT_SWITCH, subtype=REC_FLASH, callback=on_flash)
     sim = ', simulated' if args.simulate else (', active low' if args.active_low else '')
     print(f"[SWITCH] {args.name}: {len(pins)} switch(es) on GPIO {', '.join(map(str, pins))}"
           f"{sim}; all off", flush=True)
