@@ -19,7 +19,9 @@
 #include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include <netdb.h>
+#ifndef UMM_NO_UNIX_SOCKETS     /* microcontrollers (lwIP) have no AF_UNIX */
 #include <sys/un.h>
+#endif
 #include <time.h>
 #include <sys/time.h>
 
@@ -287,6 +289,8 @@ UMMTransport *umm_transport_tcp_create(const char *host, uint16_t port) {
 
 /* ── UNIX socket transport ────────────────────────────────────────────────── */
 
+#ifndef UMM_NO_UNIX_SOCKETS
+
 typedef struct {
     UMMTransport  base;
     int           fd;
@@ -351,6 +355,7 @@ UMMTransport *umm_transport_unix_create(const char *path) {
     if (path) snprintf(t->path, sizeof t->path, "%s", path);
     return &t->base;
 }
+#endif /* UMM_NO_UNIX_SOCKETS */
 
 void umm_transport_destroy(UMMTransport *xp) {
     if (xp && xp->destroy) xp->destroy(xp);

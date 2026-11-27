@@ -1,0 +1,2 @@
+# The host build's program (make -C examples/esp32/host)
+host/esp_switch

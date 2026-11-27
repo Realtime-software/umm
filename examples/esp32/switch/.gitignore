@@ -1,0 +1,6 @@
+# Made by idf.py; sdkconfig holds your Wi-Fi password.
+build/
+managed_components/
+sdkconfig
+sdkconfig.old
+dependencies.lock

@@ -1,0 +1,8 @@
+# Settings for the UMM Switch agent; your own (Wi-Fi, router, pins) are set
+# with idf.py menuconfig and kept in sdkconfig, which stays on your computer.
+
+# The ESP32-S3-Zero has no USB-serial chip: its console is the chip's own USB.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Room for the agent's loop.
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=8192

@@ -120,7 +120,9 @@ UMMTransport *umm_transport_tcp_create(const char *host, uint16_t port);
  * Create a UNIX domain socket transport.
  * @param path  Socket path (e.g. "/tmp/umm.sock").
  */
+#ifndef UMM_NO_UNIX_SOCKETS     /* not on microcontrollers (lwIP) */
 UMMTransport *umm_transport_unix_create(const char *path);
+#endif
 
 /**
  * Create a Bluetooth RFCOMM transport.

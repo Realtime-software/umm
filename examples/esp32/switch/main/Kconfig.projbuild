@@ -1,0 +1,60 @@
+menu "UMM Switch"
+
+    config UMM_WIFI_SSID
+        string "Wi-Fi network name"
+        default ""
+        help
+            The Wi-Fi network the board joins (2.4 GHz).
+
+    config UMM_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+        help
+            Kept in sdkconfig, which stays on this computer: it is not in git
+            and not in a UMM release.
+
+    config UMM_ROUTER_HOST
+        string "Router address"
+        default "192.168.0.120"
+        help
+            The IP address (or name) of the computer running the UMM router.
+
+    config UMM_ROUTER_PORT
+        int "Router port"
+        default 5300
+
+    config UMM_AGENT_NAME
+        string "Agent name"
+        default "EspSwitch"
+
+    config UMM_MTYPE
+        int "Message type (mtype)"
+        default 5101
+        help
+            5101 keeps it apart from the Raspberry Pi's switch agent (5100).
+            The messages are the same: 101 SwitchCommand, 102 SwitchState,
+            103 SwitchStatus, 104 SwitchFlash.
+
+    config UMM_PINS
+        string "GPIO pins, one per switch"
+        default "4,5,6,7"
+        help
+            GPIO numbers separated by commas: switch 0 is the first.
+            On an ESP32-S3 avoid GPIO 0, 3, 45 and 46 (read at power-up) and
+            GPIO 21 on the ESP32-S3-Zero (its RGB LED).
+
+    config UMM_ACTIVE_LOW
+        bool "The relay board switches on when its input is low"
+        default y
+        help
+            Most relay boards do, including the usual 4-channel modules.
+
+    config UMM_OFF_WHEN_LOST
+        bool "Turn every switch off while the router is unreachable"
+        default y
+
+    config UMM_RETRY_MS
+        int "Wait between attempts to reach the router (ms)"
+        default 5000
+
+endmenu
