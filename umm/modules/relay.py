@@ -13,7 +13,7 @@ A relay is given by named Ints (meta words), in any order:
     Int[subtype]     its subtype            optional, default 0 = any
     Int[to-channel]  where to send it       optional, default 1
     Int[to-mtype]    the mtype to send as   required, not the same as mtype
-    Int[to-subtype]  the subtype to send as optional, default: as it arrived
+    Int[to-subtype]  the subtype to send as optional, default (or 0): as it arrived
 
 Relays are made by requests from any agent (a timer's requests are the
 model).  The ones a system always wants are ``startup_msg`` lines in the
@@ -131,7 +131,9 @@ def parse_request(msg: UMMMsg) -> Tuple[Spec, int]:
     return Spec(mtype=got.get('mtype', 0), to_mtype=got.get('to_mtype', 0),
                 channel=got.get('channel', 1), subtype=got.get('subtype', 0),
                 to_channel=got.get('to_channel', 1),
-                to_subtype=got.get('to_subtype')), seconds
+                # 0, like no to-subtype, keeps the subtype it arrived with
+                # (0 is "any" in a subscription, never a subtype to send as)
+                to_subtype=got.get('to_subtype') or None), seconds
 
 
 def capability(mtype: int, name: str):
@@ -142,8 +144,8 @@ def capability(mtype: int, name: str):
              i('subtype', 'Int[subtype]: its subtype (default 0 = any).'),
              i('to-channel', 'Int[to-channel]: where to send it (default 1).'),
              i('to-mtype', 'Int[to-mtype]: the mtype to send as (not mtype).', True),
-             i('to-subtype', 'Int[to-subtype]: the subtype to send as (default: as it '
-                             'arrived).')]
+             i('to-subtype', 'Int[to-subtype]: the subtype to send as (default, or 0: '
+                             'as it arrived).')]
     return make_capability(
         what='Relay', instance=name, mtype=mtype,
         description='Passes messages on under another mtype (and channel, subtype): '

@@ -100,17 +100,20 @@ class RelayTests(_BridgeFixture):
         return p
 
     def test_subtype_kept_or_changed(self):
-        self.relay(self.ra, ('5001', '5002'), ('5001,7', '5003,1'))
+        # to-subtype 0 keeps the subtype, as no to-subtype does
+        self.relay(self.ra, ('5001', '5002'), ('5001,7', '5003,1'), ('5001', '5004,0'))
         to2 = self.watch(self.ra, 5002, channel=1, name='W2')
         to3 = self.watch(self.ra, 5003, channel=1, name='W3')
+        to4 = self.watch(self.ra, 5004, channel=1, name='W4')
         pub = self.agent(self.ra, 'Pub')
         time.sleep(0.5)
         pub.send(5001, 7, [_i(4), _i(5)])
         pub.send(5001, 8, [_i(6)])
-        self.assertTrue(_wait_until(lambda: len(to2) == 2 and to3, SETTLE))
+        self.assertTrue(_wait_until(lambda: len(to2) == 2 and to3 and len(to4) == 2, SETTLE))
         time.sleep(0.5)
         self.assertEqual(sorted((m.subtype, tuple(_ints(m))) for m in to2),
                          [(7, (4, 5)), (8, (6,))])
+        self.assertEqual(sorted(m.subtype for m in to4), [7, 8])
         self.assertEqual([(m.subtype, _ints(m), m.channel) for m in to3], [(1, [4, 5], 1)])
 
     def test_bridged_copy_relayed_to_the_app_bus(self):
