@@ -8,6 +8,8 @@
 #include "umm_tlv.h"
 #include "umm_types.h"
 
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
 
@@ -336,6 +338,21 @@ void umm_cbl_apply_cli(const char *cmdline, const int *cmdline_len,
     int len = *cmdline_len; if (len < 0) len = 0;
     int pos = 0, ts = 0, tl;
     while ((tl = cli_next(cmdline, len, &pos, &ts)) > 0) {
+        if (cli_eq(cmdline, ts, tl, "--help") || cli_eq(cmdline, ts, tl, "-h")) {
+            /* the COBOL fields are space-padded: print them trimmed */
+            int nl = 0, hl = 0;
+            for (int i = 0; i < *name_cap && name[i]; i++) if (name[i] != ' ') nl = i + 1;
+            for (int i = 0; i < *host_cap && host[i]; i++) if (host[i] != ' ') hl = i + 1;
+            printf("usage: %.*s [--router HOST] [--port N] [--name NAME]\n\n"
+                   "UMM agent %.*s, written in COBOL.\n\n"
+                   "options:\n"
+                   "  --router HOST   the router's host (default %.*s; --host also works)\n"
+                   "  --port N        router port (default %d)\n"
+                   "  --name NAME     name to attach with (default %.*s)\n"
+                   "  -h, --help      show this help and exit\n",
+                   nl, name, nl, name, hl, host, *port, nl, name);
+            exit(0);
+        }
         int is_router = cli_eq(cmdline, ts, tl, "--router")
                      || cli_eq(cmdline, ts, tl, "--host");
         int is_port   = cli_eq(cmdline, ts, tl, "--port");

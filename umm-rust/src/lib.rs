@@ -595,7 +595,28 @@ pub struct Options {
 }
 
 impl Options {
+    /// The command line's options. `-h` or `--help` prints them and exits.
     pub fn from_args(default_name: &str, default_type: i32) -> Options {
+        if std::env::args().skip(1).any(|a| a == "-h" || a == "--help") {
+            let prog = std::env::args().next().unwrap_or_default();
+            let prog = std::path::Path::new(&prog).file_name()
+                .map(|p| p.to_string_lossy().into_owned()).unwrap_or(prog);
+            println!("usage: {prog} [--router HOST[:PORT]] [--port N] [--name NAME] [--type N]\n\
+                      {:w$} [--identity NAME] [--key-file FILE] [--key NAME]... [--debug]\n\n\
+                      UMM agent {default_name} (mtype {default_type}), written in Rust.\n\n\
+                      options:\n  \
+                      --router HOST[:PORT]  the router (default localhost, or $UMM_ROUTER)\n  \
+                      --port N              router port (default 5300)\n  \
+                      --name NAME           name to attach with (default {default_name})\n  \
+                      --type N              agent mtype (default {default_type})\n  \
+                      --identity NAME       prove this identity when attaching (umm_link --auth)\n  \
+                      --key-file FILE       the identity's private key (default keys/NAME.key)\n  \
+                      --key NAME            a sealing key, keys/seal/NAME.key (repeatable)\n  \
+                      --debug               print debug output\n  \
+                      -h, --help            show this help and exit",
+                     "", w = "usage: ".len() + prog.len() - 1);
+            std::process::exit(0);
+        }
         Options::parse(std::env::args().skip(1), default_name, default_type)
     }
 
