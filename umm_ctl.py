@@ -2202,6 +2202,8 @@ def _set_local_python(cfg: Config, python: str) -> Path:
     if not done:
         out += ['', '[settings]', f"python = {python}"]
     local.write_text('\n'.join(out) + '\n', encoding='utf-8')
+    if os.name == 'posix':          # validate warns if others can change it
+        os.chmod(local, local.stat().st_mode & ~0o022)
     return local
 
 
@@ -2236,7 +2238,9 @@ def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
     if not vpy.exists():
         if not _ask(f"Make a virtual environment in {venv.name}/ for UMM?", True, yes):
             return ''
-        r = subprocess.run([python, '-m', 'venv', str(venv)])
+        # --system-site-packages: packages installed by the system's package
+        # manager (gpiozero on a Raspberry Pi, python3-chess, ...) stay usable
+        r = subprocess.run([python, '-m', 'venv', '--system-site-packages', str(venv)])
         if r.returncode != 0 or not vpy.exists():
             err("Could not make the virtual environment")
             if sys.platform.startswith('linux'):
