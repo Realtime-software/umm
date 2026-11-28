@@ -1717,7 +1717,7 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
 
     try:
         from umm.agent import UMMAgent, UMMConnectionError
-        from umm.tools.send import _handle_line
+        from umm.tools.send import _handle_line, _setup_names
     except ImportError as exc:
         warn(f"Cannot send startup messages — UMM not importable: {exc}")
         return
@@ -1736,6 +1736,7 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
         warn(f"Could not connect to router: {exc} — startup messages not sent")
         return
 
+    _setup_names(agent)                  # names, as in the send tool (Relay,RelayRequest)
     for smsg in gdef.startup_messages:
         try:
             _handle_line(agent, smsg.raw_line)
