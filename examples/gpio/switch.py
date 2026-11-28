@@ -49,6 +49,7 @@ Every switch starts off, and is turned off again when the agent stops.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import signal
 import sys
 import threading
@@ -232,7 +233,7 @@ def main() -> None:
     apply_permanent(agent, args)
 
     async def send_state(n: int) -> None:
-        await agent.asend(mtype=MT_SWITCH, subtype=SND_STATE, tlvs=[
+        await agent.asend(mtype=args.type, subtype=SND_STATE, tlvs=[
             _int_type.make_tlv(n, meta=INT_META_INDEX),
             _bool_type.make_tlv(switches.state(n), meta=BOOL_META_ON)])
 
@@ -316,10 +317,10 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
-    register_capability_handler(agent, CAPABILITY)
-    agent.register(mtype=MT_SWITCH, subtype=REC_CMD, callback=on_command)
-    agent.register(mtype=MT_SWITCH, subtype=REC_STATUS, callback=on_status)
-    agent.register(mtype=MT_SWITCH, subtype=REC_FLASH, callback=on_flash)
+    register_capability_handler(agent, dataclasses.replace(CAPABILITY, mtype=args.type))
+    agent.register(mtype=args.type, subtype=REC_CMD, callback=on_command)
+    agent.register(mtype=args.type, subtype=REC_STATUS, callback=on_status)
+    agent.register(mtype=args.type, subtype=REC_FLASH, callback=on_flash)
     sim = ', simulated' if args.simulate else (', active low' if args.active_low else '')
     print(f"[SWITCH] {args.name}: {len(pins)} switch(es) on GPIO {', '.join(map(str, pins))}"
           f"{sim}; all off", flush=True)
