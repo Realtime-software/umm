@@ -7,8 +7,8 @@ messages:
 
 | Agent | mtype | Messages |
 |---|---|---|
-| Layout (`layout.py`) | 5400 | `101` SectionOccupied `Int[index]` section `Int` train · `102` SectionClear · `103` LayoutStatus · `105` TrainPosition |
-| Trains (`train.py --train N`) | 5410 | `101` TrainCommand `Int[index]` train `Int` speed (0-100) · `102` TrainState · `103` TrainStatus |
+| Layout (`layout.py`) | 5400 | `101` SectionOccupied `Int[index]` section `Int` train, `102` SectionClear, `103` LayoutStatus, `105` TrainPosition |
+| Trains (`train.py --train N`) | 5410 | `101` TrainCommand `Int[index]` train `Int` speed (0-100), `102` TrainState, `103` TrainStatus |
 | Signals (`examples/gpio/switch.py --simulate`) | 5401 | the switch agent's messages: switch N on = signal N red |
 | Crossing (`examples/gpio/switch.py --simulate`) | 5402 | switch 0 the lights, switch 1 the barrier |
 

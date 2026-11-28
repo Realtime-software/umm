@@ -5,8 +5,8 @@ running a home. Each device is an agent, known only by its messages:
 
 | Agent | mtype | Messages |
 |---|---|---|
-| Lights (`examples/gpio/switch.py --simulate`) | 5102 | `101` SwitchCommand `Int` light `Bool` on · `102` SwitchState · `103` SwitchStatus · `104` SwitchFlash |
-| Aircon (`aircon.py`) | 5200 | `101` AirconCommand `Bool` on · `102` AirconState `Bool[on]` · `103` AirconStatus |
+| Lights (`examples/gpio/switch.py --simulate`) | 5102 | `101` SwitchCommand `Int` light `Bool` on, `102` SwitchState, `103` SwitchStatus, `104` SwitchFlash |
+| Aircon (`aircon.py`) | 5200 | `101` AirconCommand `Bool` on, `102` AirconState `Bool[on]`, `103` AirconStatus |
 | Temperature (`temperature.py`) | 5210 | `102` TempReading `Int[index]` room `Float[temperature]` |
 
 The lights are the Raspberry Pi's switch agent in simulate mode, on their own
