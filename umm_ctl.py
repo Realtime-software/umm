@@ -1492,26 +1492,57 @@ class ProcessManager:
         log_file = self._log_file
         name     = agent.display_name
 
-        # Python launcher: starts real process, writes its PID, pipes output
+        # Python launcher: starts real process, writes its PID, pipes output,
+        # and restarts it as the agent's 'restart' setting says (always, or
+        # on-failure: a non-zero exit or a signal), restart_delay seconds
+        # later.  'runumm stop' leaves <pid file>.stop first, so an agent it
+        # stops stays stopped.  Five restarts within a minute and it gives up.
         launcher = [
             self.cfg.python, '-c',
             f'''
 import subprocess, sys, os
 pid_file = sys.argv[1]
-args     = sys.argv[2:]
-proc     = subprocess.Popen(args, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT)
-with open(pid_file, "w", encoding='utf-8') as f:
-    f.write(str(proc.pid))
+policy   = sys.argv[2]
+delay    = float(sys.argv[3])
+args     = sys.argv[4:]
+stop_file = pid_file + ".stop"
 import time
-for line in proc.stdout:
-    text = line.decode("utf-8", errors="replace").rstrip()
-    ts   = time.strftime("%Y-%m-%d %H:%M:%S")
+def log(text):
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
     with open({str(log_file)!r}, "a", encoding="utf-8", errors="replace") as lf:
         lf.write(f"{{ts}}  [{name:<14}]  {{text}}\\n")
-proc.wait()
+def stopped():
+    if os.path.exists(stop_file):
+        try:
+            os.remove(stop_file)
+        except OSError:
+            pass
+        return True
+    return False
+stopped()
+restarts = []
+while True:
+    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT)
+    with open(pid_file, "w", encoding='utf-8') as f:
+        f.write(str(proc.pid))
+    for line in proc.stdout:
+        log(line.decode("utf-8", errors="replace").rstrip())
+    code = proc.wait()
+    if stopped() or policy == "never" or (policy == "on-failure" and code == 0):
+        break
+    now = time.time()
+    restarts = [t for t in restarts if now - t < 60]
+    if len(restarts) >= 5:
+        log(f"[runumm] Exited (code {{code}}) after 5 restarts in a minute: not restarting")
+        break
+    restarts.append(now)
+    log(f"[runumm] Exited (code {{code}}): restarting in {{delay:g}} s (restart = {{policy}})")
+    time.sleep(delay)
+    if stopped():
+        break
 ''',
-            str(agent.pid_file),
+            str(agent.pid_file), agent.restart or 'never', str(agent.restart_delay),
         ] + cmd
 
         # Detach the background agent from the console process group on Windows
@@ -1557,6 +1588,13 @@ proc.wait()
 
     def stop(self, agent: AgentDef) -> bool:
         """Stop a running agent. Returns True if stopped."""
+        # Tell its launcher this is a stop, not a failure to restart from
+        # (even if it is between restarts and so not running just now).
+        if agent.pid_file:
+            try:
+                Path(str(agent.pid_file) + '.stop').write_text('stop', encoding='utf-8')
+            except OSError:
+                pass
         if agent.status() != 'running':
             warn(f"{agent.display_name} is not running")
             return True
