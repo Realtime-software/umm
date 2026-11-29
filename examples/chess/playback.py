@@ -12,7 +12,7 @@ any resignation / agreed-draw ending) and replays it at the game level:
 NewGame, then paced MoveProposed messages through the rules agent,
 waiting for each MoveConfirmed before scheduling the next.
 
-Design (spec §8): the rules agent remains the single source of truth —
+Design: the rules agent remains the single source of truth —
 playback is just another proposer, indistinguishable from a board.  The
 GUI needs no changes; it observes confirmed moves as always.  Raw
 verbatim bus replay is a different job and already exists as

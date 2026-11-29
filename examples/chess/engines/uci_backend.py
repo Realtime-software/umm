@@ -3,7 +3,7 @@ examples/chess/engines/uci_backend.py
 =====================================
 Backend adapter for any UCI engine (Stockfish, lc0, ...) via
 python-chess's engine module. The engine binary is an external install —
-nothing GPL is vendored (see spec §8 licensing note).
+nothing GPL is vendored.
 
     choose(board, movetime) -> chess.Move
 

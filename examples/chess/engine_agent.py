@@ -15,7 +15,7 @@ Run (plays black by default so a human takes white in the GUI):
 --colour both  → the engine answers every position: self-play demo.
 --hold         → start passive; send EngineGo (2002,101) to begin.
 
-Runtime control (MT_CHESS_ENGINE = 2002, spec §6.4): EngineConfig
+Runtime control (MT_CHESS_ENGINE = 2002): EngineConfig
 changes colour/movetime/backend, EngineGo/EngineStop toggle
 participation, EngineStatus announces state as JSON.
 
@@ -25,7 +25,7 @@ The worker searches and sends the proposal. Latest-position-wins: if a
 new authoritative position arrives mid-search the result is discarded
 (stale-FEN check before sending).
 
-Requires: python-chess (see spec §8.1 for install notes).
+Requires: python-chess (see the UMM Startup Guide section 1.1).
 """
 
 from __future__ import annotations

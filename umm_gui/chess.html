@@ -308,7 +308,7 @@ let board = new Array(64).fill(null);   // piece letters or null
 let fen = null;                          // last authoritative FEN (play modes)
 let flipped = false;
 
-/* ═══ board-state machine (see protocol spec §3) ═══ */
+/* ═══ board-state machine ═══ */
 const S = { SETUP:'Setup', WAIT_SETUP:'WaitingForSetup', MY_TURN:'MyTurn',
             AWAIT:'AwaitingConfirmation', OPP_TURN:'OpponentTurn',
             FOLLOWING:'Following', OVER:'GameOver' };
@@ -592,7 +592,7 @@ function setState(s) {
   render();
 }
 function deriveStateFromFen() {
-  // MyTurn ⇔ FEN side-to-move == my role (spec §3); observers just follow.
+  // MyTurn ⇔ FEN side-to-move == my role; observers just follow.
   if (!fen) { setState(S.WAIT_SETUP); return; }
   if (role === 'observer') { setState(S.FOLLOWING); return; }
   const stm = fen.split(' ')[1];

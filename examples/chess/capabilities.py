@@ -2,7 +2,7 @@
 examples/chess/capabilities.py
 ==============================
 Constants, meta registrations, and capability declarations for the UMM
-chess demo.  See chess_protocol_spec.md for the full protocol.
+chess demo.  See UMM Volume 3, Appendix C for the protocol.
 
 mtype allocation (2000 block; sorting owns 1001-1007, tank owns 5000-5001):
     2000  MT_CHESS_GAME      game channel — moves, state, results
