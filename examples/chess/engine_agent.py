@@ -17,7 +17,9 @@ Run (plays black by default so a human takes white in the GUI):
 
 Runtime control (MT_CHESS_ENGINE = 2002): EngineConfig
 changes colour/movetime/backend, EngineGo/EngineStop toggle
-participation, EngineStatus announces state as JSON.
+participation (an Int[colour] field addresses only the engine playing
+that colour), EngineStatus announces state as JSON on every change and
+every few seconds, so the chess board's Engines panel can list it.
 
 Threading: message callbacks run on the agent's event loop and must stay
 fast, so they only record the latest position and poke a worker thread.
@@ -78,6 +80,7 @@ from examples.chess.engines import minimax
 
 BOTH = 2                     # --colour both: answer every position (self-play)
 COLOUR_NAME = {WHITE: 'white', BLACK: 'black', BOTH: 'both'}
+STATUS_EVERY = 5.0           # seconds between EngineStatus heartbeats
 
 log = logging.getLogger('chess.engine')
 
@@ -223,13 +226,25 @@ class EngineAgent:
         self.publish_status()
         self._wake.set()                    # colour change may make it our turn
 
+    def _addressed(self, msg) -> bool:
+        """EngineGo/EngineStop may carry Int[colour] to address only the
+        engine playing that colour; without it every engine obeys."""
+        keyed, ordered = tlv_fields(msg)
+        colour = get_int(keyed, ordered, META_COLOUR)
+        return (colour is None or colour == BOTH or self.colour == BOTH
+                or colour == self.colour)
+
     def on_go(self, msg) -> None:
+        if not self._addressed(msg):
+            return
         self.active = True
         log.info('EngineGo — participating')
         self.publish_status()
         self.request_state()                # re-sync and move if it is our turn
 
     def on_stop(self, msg) -> None:
+        if not self._addressed(msg):
+            return
         self.active = False
         with self._lock:
             self._fen = None                # abandon any queued position
@@ -239,7 +254,8 @@ class EngineAgent:
     # ── outgoing ───────────────────────────────────────────────────────────
 
     def publish_status(self) -> None:
-        payload = json.dumps({'backend': self.backend_name,
+        payload = json.dumps({'name': self.agent.process_name,
+                              'backend': self.backend_name,
                               'colour': COLOUR_NAME[self.colour],
                               'active': self.active,
                               'game': self.game_id,
@@ -373,6 +389,17 @@ def main() -> None:
              args.depth, args.game, eng.active)
     eng.publish_status()
     eng.request_state()          # join a game already in progress
+
+    # Heartbeat: boards list the engines they have heard from recently, so
+    # an engine that stops or crashes drops off their Engines panel.
+    def heartbeat():
+        while True:
+            threading.Event().wait(STATUS_EVERY)
+            try:
+                eng.publish_status()
+            except Exception:
+                log.debug('status heartbeat failed', exc_info=True)
+    threading.Thread(target=heartbeat, name='engine-status', daemon=True).start()
     try:
         agent.run()
     except KeyboardInterrupt:

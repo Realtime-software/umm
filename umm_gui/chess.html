@@ -137,6 +137,15 @@
            border: 1px solid var(--border); }
   #pbBarFill { height: 100%; background: var(--accent); width: 0%; }
 
+  /* ── engines panel ──────────────────────────────────────────────────── */
+  #engPanel { display: none; }
+  #engPanel.show { display: block; }
+  #engPanel .row { display: flex; align-items: center; gap: 8px; margin: 6px 0;
+                   font-family: var(--mono); font-size: 13px; flex-wrap: wrap; }
+  #engPanel .eng-on  { color: var(--accent2); }
+  #engPanel .eng-off { color: var(--dim); }
+  #engPanel .eng-clash { color: var(--warn); font-size: 12px; width: 100%; }
+
   /* ── move list / log ────────────────────────────────────────────────── */
   #moves { font-family: var(--mono); font-size: 14px; max-height: 26vh;
            overflow-y: auto; line-height: 1.7; }
@@ -230,6 +239,16 @@
       <div id="moves"></div>
     </div>
 
+    <div class="panel" id="engPanel">
+      <h2>Engines</h2>
+      <div id="engList"></div>
+      <div class="row">
+        <span class="spacer"></span>
+        <button id="engGoAll" class="good">Go all</button>
+        <button id="engStopAll" class="danger">Stop all</button>
+      </div>
+    </div>
+
     <div class="panel" id="pbPanel">
       <h2>Playback</h2>
       <div class="row">
@@ -279,14 +298,15 @@ if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementBy
 'use strict';
 
 /* ═══ protocol constants — mirror examples/chess/capabilities.py ═══ */
-const MT_GAME = 2000, MT_RULES = 2001, MT_PB = 2003;
+const MT_GAME = 2000, MT_RULES = 2001, MT_ENGINE = 2002, MT_PB = 2003;
 const CH_APP = 1, CH_SVC = 11, CH_CONFIRM = 2;
 const ST = { BOARD_STATE:100, STATE_REQ:101, MOVE_PROPOSED:102, MOVE_CONFIRMED:103,
              MOVE_REJECTED:104, NEW_GAME:105, RESIGN:106, DRAW_OFFER:107,
              DRAW_ACCEPT:108, GAME_OVER:109, SETUP_REJECTED:110,
              LEGAL_REQ:100, LEGAL_RESP:101,
              PB_LOAD:100, PB_PLAY:101, PB_PAUSE:102, PB_STEP:103,
-             PB_SPEED:104, PB_RESTART:105, PB_STATUS:106 };
+             PB_SPEED:104, PB_RESTART:105, PB_STATUS:106,
+             ENG_GO:101, ENG_STOP:102, ENG_STATUS:103 };
 const META = { FEN:1000, UCI:1001, SAN:1002, RESULT:1003, REASON:1004,
                GAME_ID:1000, COLOUR:1001, GSTATUS:1002, SQUARE:1003, MOVE_NO:1004,
                SECONDS:1000, SPEED:1001, REC_PATH:1007,
@@ -651,6 +671,7 @@ function registerAll() {
   reg(MT_GAME,  0,             CH_APP,     'chess-game');
   reg(MT_RULES, ST.LEGAL_RESP, CH_SVC,     'chess-legal');
   reg(MT_PB,    ST.PB_STATUS,  CH_APP,     'chess-playback');
+  reg(MT_ENGINE, ST.ENG_STATUS, CH_APP,     'chess-engines');
   reg(MTYPE_CONFIRM, SUBTYPE_ROUTER_CONFIRM, CH_CONFIRM, 'chess-confirms', false);
   // Join the game: ask for the current state; retry while unanswered so a
   // board started before the rules agent recovers by itself.
@@ -722,6 +743,12 @@ function onUmm(d) {
                              .map(u => sqIndex(u.slice(2, 4))); }
     catch { legalTargets = []; }
     paint();     // repaint, never rebuild — this arrives mid-drag
+    return;
+  }
+
+  if (d.mtype === MT_ENGINE && d.subtype === ST.ENG_STATUS) {
+    try { onEngStatus(JSON.parse(getTlv(d, 8, META.JSON))); }
+    catch { /* malformed status - ignore */ }
     return;
   }
 
@@ -834,6 +861,7 @@ $('role').onchange = e => {
   if (state !== S.SETUP) deriveStateFromFen();
   else render();
   log(`role: ${role}`, 'sys');
+  renderEngines();
 };
 $('btnSetup').onclick = () => {
   if (state === S.SETUP) { deriveStateFromFen(); $('btnSetup').textContent = 'Setup'; }
@@ -895,6 +923,60 @@ $('btnAcceptDraw').onclick = () => {
        CH_APP, FLAG_CONFIRM_RTR);
   drawOffered = false; syncPanels();
 };
+
+/* ═══ engines panel ═══
+   Engines announce EngineStatus on every change and every 5 s.  The panel
+   lists those heard from in the last 12 s, so an engine that is stopped
+   with runumm drops off by itself.  Stop/Go carry Int[colour], so only the
+   engine playing that colour obeys; Stop all / Go all address every one. */
+const ENG_COLOUR = { white:0, black:1, both:2 };
+const ENG_TIMEOUT = 12000;
+const engines = new Map();               // name -> { s: status, seen: ms }
+
+function onEngStatus(s) {
+  const name = s.name || s.colour || '?';
+  if (!engines.has(name)) log(`engine ${name} (${s.colour}) detected`, 'sys', '\u2699');
+  engines.set(name, { s, seen: Date.now() });
+  renderEngines();
+}
+function engControl(subtype, colour) {
+  const tlvs = [tlvInt(GAME_ID, META.GAME_ID)];
+  if (colour !== undefined) tlvs.push(tlvInt(colour, META.COLOUR));
+  send(MT_ENGINE, subtype, tlvs, CH_APP);
+}
+function renderEngines() {
+  const now = Date.now();
+  for (const [name, e] of engines)
+    if (now - e.seen > ENG_TIMEOUT) { engines.delete(name);
+                                      log(`engine ${name} gone`, 'sys', '\u2699'); }
+  $('engPanel').classList.toggle('show', engines.size > 0);
+  const list = $('engList'); list.textContent = '';
+  for (const [name, { s }] of [...engines].sort()) {
+    const row = document.createElement('div'); row.className = 'row';
+    const lbl = document.createElement('span');
+    lbl.className = s.active ? 'eng-on' : 'eng-off';
+    lbl.textContent = `${name} \u00b7 plays ${s.colour} \u00b7 ` +
+      (s.active ? (s.state === 'thinking' ? 'thinking' : 'playing') : 'stopped');
+    const sp = document.createElement('span'); sp.className = 'spacer';
+    const btn = document.createElement('button');
+    btn.textContent = s.active ? 'Stop' : 'Go';
+    btn.className = s.active ? 'danger' : 'good';
+    btn.onclick = () => engControl(s.active ? ST.ENG_STOP : ST.ENG_GO,
+                                   ENG_COLOUR[s.colour]);
+    row.append(lbl, sp, btn);
+    if (s.active && role !== 'observer' &&
+        (s.colour === role || s.colour === 'both')) {
+      const w = document.createElement('div'); w.className = 'eng-clash';
+      w.textContent = `This engine also plays ${role === 'white' ? 'white' : 'black'}: ` +
+                      'stop it, or you will both move for that side.';
+      row.append(w);
+    }
+    list.append(row);
+  }
+}
+setInterval(renderEngines, 2000);
+$('engStopAll').onclick = () => engControl(ST.ENG_STOP);
+$('engGoAll').onclick   = () => engControl(ST.ENG_GO);
 
 /* ═══ playback panel ═══
    Hidden until the first PbStatus proves a playback agent is attached —
