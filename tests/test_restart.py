@@ -31,7 +31,7 @@ module    = tests.restart_dummy
 after     = manual
 name      = Dummy
 restart   = {restart}
-restart_delay = 0.5
+restart_delay = {delay}
 options   = {options}
 """
 
@@ -43,9 +43,10 @@ class RestartTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
 
-    def manager(self, restart, options=''):
+    def manager(self, restart, options='', delay=0.5):
         conf = Path(self.tmp.name) / 'umm.conf'
-        conf.write_text(CONF.format(restart=restart, options=options), encoding='utf-8')
+        conf.write_text(CONF.format(restart=restart, options=options, delay=delay),
+                        encoding='utf-8')
         cfg = umm_ctl.parse_config(conf)
         pm = umm_ctl.ProcessManager(cfg)
         agent = cfg.agents['dummy']
@@ -54,7 +55,7 @@ class RestartTest(unittest.TestCase):
 
     @staticmethod
     def stop_quietly(pm, agent):
-        if agent.status() == 'running':
+        if agent.status() == 'running' or agent.launcher_pid():
             pm.stop(agent)
 
     def pid(self, agent):
@@ -87,6 +88,38 @@ class RestartTest(unittest.TestCase):
         time.sleep(1.5)                                   # longer than restart_delay
         self.assertNotEqual(agent.status(), 'running')
         self.assertIsNone(self.wait_for_new_pid(agent, new, seconds=1.0))
+
+    def launchers(self, agent):
+        import subprocess
+        out = subprocess.run(['ps', 'ax', '-o', 'command='],
+                             capture_output=True, text=True).stdout
+        return sum(1 for line in out.splitlines()
+                   if 'import subprocess, sys, os' in line
+                   and str(agent.pid_file) in line)
+
+    def test_start_between_restarts_does_not_start_a_second_copy(self):
+        pm, agent = self.manager('always', delay=2)
+        self.assertTrue(pm.start(agent, wait=0.5))
+        old = self.crash(agent)
+        time.sleep(0.5)                                   # inside restart_delay
+        self.assertNotEqual(agent.status(), 'running')
+        self.assertIsNotNone(agent.launcher_pid())
+        self.assertTrue(pm.start(agent, wait=0.5))        # must not launch again
+        self.assertEqual(self.launchers(agent), 1)
+        self.assertIsNotNone(self.wait_for_new_pid(agent, old))
+
+    def test_stop_between_restarts_is_final(self):
+        pm, agent = self.manager('always', delay=2)
+        self.assertTrue(pm.start(agent, wait=0.5))
+        old = self.crash(agent)
+        time.sleep(0.5)                                   # inside restart_delay
+        self.assertTrue(pm.stop(agent))
+        self.assertTrue(pm.start(agent, wait=0.5))        # a fresh start...
+        new = self.pid(agent)
+        time.sleep(2.5)                                   # ...and the old launcher
+        self.assertEqual(self.launchers(agent), 1)        #    did not come back
+        self.assertEqual(self.pid(agent), new)
+        self.assertNotEqual(new, old)
 
     def test_on_failure_restarts_after_a_crash(self):
         pm, agent = self.manager('on-failure')

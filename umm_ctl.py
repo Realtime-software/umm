@@ -498,6 +498,25 @@ class AgentDef:
             return None
         return self.after
 
+    def launcher_pid(self) -> Optional[int]:
+        """PID of this agent's runumm launcher while it is alive, else None.
+        Between restarts the agent itself is not running, but its launcher
+        is, and will start it again after restart_delay."""
+        if not self.pid_file:
+            return None
+        lf = Path(str(self.pid_file) + '.launcher')
+        try:
+            pid = int(lf.read_text(encoding='utf-8').strip())
+        except (OSError, ValueError):
+            return None
+        if pid > 1 and _proc_is_running(pid) and _is_launcher_process(pid):
+            return pid
+        try:
+            lf.unlink()
+        except OSError:
+            pass
+        return None
+
     def status(self) -> str:
         """Return 'running', 'stopped', or 'unknown'."""
         if self.pid_file and self.pid_file.exists():
@@ -1466,6 +1485,12 @@ class ProcessManager:
         if agent.status() == 'running':
             warn(f"{agent.display_name} is already running (PID {agent.pid})")
             return True
+        lpid = agent.launcher_pid()
+        if lpid:
+            warn(f"{agent.display_name} is restarting (its launcher, PID {lpid}, "
+                 f"will start it in {agent.restart_delay:g} s); "
+                 f"'runumm stop {agent.name}' stops it")
+            return True
 
         # A router of ours is not running (checked above), so anything
         # answering on the port belongs to someone else — most often another
@@ -1492,7 +1517,8 @@ class ProcessManager:
         log_file = self._log_file
         name     = agent.display_name
 
-        # Python launcher: starts real process, writes its PID, pipes output,
+        # Python launcher: starts real process, writes its PID (and its own,
+        # in <pid file>.launcher, so runumm can find it between restarts), pipes output,
         # and restarts it as the agent's 'restart' setting says (always, or
         # on-failure: a non-zero exit or a signal), restart_delay seconds
         # later.  'runumm stop' leaves <pid file>.stop first, so an agent it
@@ -1506,7 +1532,19 @@ policy   = sys.argv[2]
 delay    = float(sys.argv[3])
 args     = sys.argv[4:]
 stop_file = pid_file + ".stop"
-import time
+launcher_file = pid_file + ".launcher"
+import time, atexit
+with open(launcher_file, "w", encoding="utf-8") as f:
+    f.write(str(os.getpid()))
+def _forget():
+    try:
+        with open(launcher_file, encoding="utf-8") as f:
+            mine = f.read().strip() == str(os.getpid())
+        if mine:
+            os.remove(launcher_file)
+    except OSError:
+        pass
+atexit.register(_forget)
 def log(text):
     ts = time.strftime("%Y-%m-%d %H:%M:%S")
     with open({str(log_file)!r}, "a", encoding="utf-8", errors="replace") as lf:
@@ -1595,7 +1633,14 @@ while True:
                 Path(str(agent.pid_file) + '.stop').write_text('stop', encoding='utf-8')
             except OSError:
                 pass
+        known_launcher = agent.launcher_pid()
         if agent.status() != 'running':
+            if known_launcher:
+                _proc_terminate(known_launcher)
+                self._log(agent.display_name,
+                          f"Stopped while restarting (launcher PID {known_launcher})")
+                ok(f"{agent.display_name} stopped (it was between restarts)")
+                return True
             warn(f"{agent.display_name} is not running")
             return True
 
@@ -1604,7 +1649,7 @@ while True:
             # Also kill the launcher wrapper (the -c "import subprocess..." parent
             # process that tails the log). Its PID is the child's PPID.
             # We verify it is actually a launcher before killing it.
-            launcher_pid = _get_ppid(pid)
+            launcher_pid = known_launcher or _get_ppid(pid)
 
             # Note what this agent has started (the supervisor's timer, web
             # console, plugins ...).  The supervisor stops them itself on
@@ -2591,8 +2636,9 @@ def cmd_killall(cfg: Config, quiet: bool = False, everything: bool = False,
                  "on the machine.")
 
     # Also clean up all PID files
-    for pid_file in cfg.pid_dir.glob('*.pid'):
-        pid_file.unlink() if pid_file.exists() else None
+    for pattern in ('*.pid', '*.pid.launcher'):
+        for pid_file in cfg.pid_dir.glob(pattern):
+            pid_file.unlink() if pid_file.exists() else None
     print()
 
 
