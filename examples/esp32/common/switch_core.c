@@ -87,20 +87,33 @@ static bool known(int32_t n) {
 
 #define MAX_FIELDS 16
 
-/* Every Int in a message, in order (up to max), and its first Bool. */
+/* The switch number, then the plain Ints (up to max in all), and the first
+   Bool.  The switch number is the Int[index] when there is one: a relay
+   that turns another message into a switch command keeps that message's
+   fields in front (a chess move's Int[colour], say).  Without one, as in a
+   hand-typed 'Switch,101 Int 2 Bool true', it is the first plain Int.
+   Ints with another meta word belong to the caught message: skipped. */
 static int fields(const UMMMsg *msg, int32_t *ints, int max, int *got_bool, bool *b) {
     UMMTLV t[MAX_FIELDS];
     int n = msg->tdata.value ? tlv_decode_all(msg->tdata.value, msg->tdata.length, t, MAX_FIELDS) : 0;
-    int k = 0;
+    int32_t plain[MAX_FIELDS], index = 0;
+    int nplain = 0, have_index = 0, k = 0;
     *got_bool = 0;
     for (int i = 0; i < n; i++) {
-        if (t[i].type_id == TLV_INT && k < max)
-            tlv_get_int(&t[i], &ints[k++]);
-        else if (t[i].type_id == TLV_BOOL && !*got_bool) {
+        if (t[i].type_id == TLV_INT && t[i].meta == INT_META_INDEX && !have_index) {
+            tlv_get_int(&t[i], &index);
+            have_index = 1;
+        } else if (t[i].type_id == TLV_INT && t[i].meta == 0) {
+            tlv_get_int(&t[i], &plain[nplain++]);
+        } else if (t[i].type_id == TLV_BOOL && !*got_bool) {
             tlv_get_bool(&t[i], b);
             *got_bool = 1;
         }
     }
+    if (have_index && k < max)
+        ints[k++] = index;
+    for (int i = 0; i < nplain && k < max; i++)
+        ints[k++] = plain[i];
     return k;
 }
 

@@ -193,6 +193,21 @@ class SwitchTest(unittest.TestCase):
         self.wait_for(states, 1)
         self.assertEqual(self.decoded(states), [(0, True, 100)])
 
+    def test_index_wins_over_fields_in_front(self):
+        # A relayed message keeps the caught message's fields in front (a chess
+        # move's Int[colour] and Int[game-status]): Int[index] is the switch.
+        self.start_switch('--simulate')
+        agent, states = self.watch()
+        front = [I.make_tlv(1, meta=1001), I.make_tlv(1, meta=1002)]
+        agent.send(mtype=5100, subtype=101,
+                   tlvs=front + [I.make_tlv(0, meta=4), B.make_tlv(True)])
+        self.wait_for(states, 1)
+        agent.send(mtype=5100, subtype=104,
+                   tlvs=front + [I.make_tlv(2, meta=4)] + [I.make_tlv(n) for n in (100, 100, 1)])
+        self.wait_for(states, 3)
+        self.assertEqual(self.decoded(states),
+                         [(0, True, 100), (2, True, 100), (2, False, 100)])
+
     def test_bad_pins_refused(self):
         r = subprocess.run([sys.executable, '-m', 'examples.gpio.switch', '--port', str(self.port),
                             '--pins', '26,26', '--simulate'], cwd=ROOT,

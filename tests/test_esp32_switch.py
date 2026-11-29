@@ -173,6 +173,19 @@ class EspSwitchTest(unittest.TestCase):
         self.assertIn('needs Int(switch) Int(on-ms) Int(off-ms)', out)
         self.assertIn('needs Int(switch) and Bool', out)
 
+    def test_index_wins_over_fields_in_front(self):
+        self.start_switch()
+        agent, states = self.watch()
+        front = [I.make_tlv(1, meta=1001), I.make_tlv(1, meta=1002)]
+        agent.send(mtype=MT, subtype=101,
+                   tlvs=front + [I.make_tlv(0, meta=4), B.make_tlv(True)])
+        self.settle(states, 1)
+        agent.send(mtype=MT, subtype=104,
+                   tlvs=front + [I.make_tlv(2, meta=4)] + [I.make_tlv(n) for n in (100, 100, 1)])
+        self.settle(states, 3)
+        self.assertEqual(self.decoded(states),
+                         [(0, True, 100), (2, True, 100), (2, False, 100)])
+
     def test_tank_pump_relayed_to_it(self):
         self.procs.append(subprocess.Popen(
             [sys.executable, '-m', 'umm.modules.relay', '--router', '127.0.0.1',

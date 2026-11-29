@@ -146,28 +146,44 @@ class Switches:
 
 # -- messages ------------------------------------------------------------------
 
-def _ints(msg) -> List[int]:
-    """Every Int in a message, in order."""
-    out = []
-    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
-        h = registry.get_by_id(t.type_id)
-        if h is not None and h.TYPE_NAME == 'Int':
-            out.append(int(h.unpack(t.value)))
-    return out
+def _int_fields(msg):
+    """(the Int[index] or None, the other Ints in order, the first Bool or None).
 
-
-def _fields(msg):
-    """(first Int, first Bool) of a message; None where missing."""
-    n = on = None
+    The switch number is the Int tagged with the meta word index when there
+    is one: a relay that turns another message into a switch command keeps
+    that message's own fields in front (a chess move's Int[colour], say), so
+    position alone would pick the wrong Int.  A hand-typed command such as
+    'Switch,101 Int 2 Bool true' has no Int[index], and its first Int is the
+    switch, as before.  Other Ints with a meta word of their own belong to
+    the message the relay caught, and are skipped."""
+    index, ints, on = None, [], None
     for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
         h = registry.get_by_id(t.type_id)
         if h is None:
             continue
-        if h.TYPE_NAME == 'Int' and n is None:
-            n = int(h.unpack(t.value))
+        if h.TYPE_NAME == 'Int':
+            v = int(h.unpack(t.value))
+            if t.meta == INT_META_INDEX and index is None:
+                index = v
+            elif not t.meta:
+                ints.append(v)
         elif h.TYPE_NAME == 'Bool' and on is None:
             on = bool(h.unpack(t.value))
-    return n, on
+    return index, ints, on
+
+
+def _ints(msg) -> List[int]:
+    """The switch number, then the plain Ints (a flash's times and count)."""
+    index, ints, _ = _int_fields(msg)
+    return ints if index is None else [index] + ints
+
+
+def _fields(msg):
+    """(switch number, first Bool) of a message; None where missing."""
+    index, ints, on = _int_fields(msg)
+    if index is None and ints:
+        index = ints[0]
+    return index, on
 
 
 CAPABILITY = make_capability(
