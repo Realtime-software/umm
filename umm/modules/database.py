@@ -347,7 +347,7 @@ class _PostgresBackend(_BackendBase):
         except ImportError:
             raise RuntimeError(
                 "psycopg2 is required for the postgres backend. "
-                "Install it with:  pip install psycopg2-binary")
+                "Install it with:  ./runumm setup all  (or: pip install psycopg2-binary)")
         self._conn = psycopg2.connect(
             host=self._host, port=self._port, dbname=self._name,
             user=self._user, password=self._password)
@@ -403,7 +403,7 @@ class _MySQLBackend(_BackendBase):
         except ImportError:
             raise RuntimeError(
                 "mysql-connector-python is required for the mysql backend. "
-                "Install it with:  pip install mysql-connector-python")
+                "Install it with:  ./runumm setup all  (or: pip install mysql-connector-python)")
         self._conn = mysql.connector.connect(
             host=self._host, port=self._port, database=self._name,
             user=self._user, password=self._password)

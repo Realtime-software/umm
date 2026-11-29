@@ -52,7 +52,7 @@ try:
     import websockets
     from websockets.server import WebSocketServerProtocol
 except ImportError:
-    print("Please install websockets:  pip install websockets")
+    print("Please install websockets:  ./runumm setup  (or: pip install websockets)")
     sys.exit(1)
 
 logger = logging.getLogger(__name__)

@@ -40,14 +40,12 @@ try:
     import chess
 except ImportError:
     print("ERROR: python-chess not found.")
-    print("       python-chess is a PyPI package, NOT a Homebrew formula —")
-    print("       install it with pip using the same Python that runs this agent:")
+    print("       Install it with:  ./runumm setup all")
+    print("       (from the UMM folder; it makes a virtual environment if pip")
+    print("       refuses, and runs the agents with it).  By hand, into the")
+    print("       Python that runs this agent:")
     print(f"       {sys.executable} -m pip install python-chess")
-    print("       If pip reports 'externally-managed-environment' (recent")
-    print("       Homebrew/Debian Pythons), either add --break-system-packages")
-    print("       or use a project venv:")
-    print("       python3 -m venv .venv && source .venv/bin/activate")
-    print("       python3 -m pip install python-chess websockets")
+    print("       See the UMM Startup Guide, sections 1.2 and 1.3.")
     sys.exit(1)
 
 from umm.agent import UMMAgent

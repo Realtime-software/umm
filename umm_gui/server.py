@@ -35,10 +35,8 @@ try:
 except ImportError:
     print("ERROR: websockets module not found.")
     print(f"       Python executable: {sys.executable}")
-    print( "       Install with:  pip install websockets")
-    print( "       Make sure you are using the same Python that runs this script.")
-    print( "       On Windows:    py -m pip install websockets")
-    print( "       On macOS/Linux with multiple Pythons:")
+    print( "       Install it with:  ./runumm setup   (Windows: runumm setup)")
+    print( "       or by hand, into the Python that runs this script:")
     print(f"       {sys.executable} -m pip install websockets")
     sys.exit(1)
 

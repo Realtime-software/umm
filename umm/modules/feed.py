@@ -392,7 +392,7 @@ class FeedModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         if not _FEEDPARSER_OK:
             raise ImportError(
                 "The 'feedparser' package is required.\n"
-                "Install it with:  pip install feedparser"
+                "Install it with:  ./runumm setup all  (or: pip install feedparser)"
             )
 
         self._config_file  = config_file
@@ -827,7 +827,7 @@ def _main() -> None:
 
     if not _FEEDPARSER_OK:
         print("ERROR: 'feedparser' is not installed.")
-        print("       pip install feedparser")
+        print("       Install it with:  ./runumm setup all  (or: pip install feedparser)")
         sys.exit(1)
 
     feed = FeedModule(
