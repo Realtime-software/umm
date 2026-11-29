@@ -1764,8 +1764,7 @@ def resolve_target(cfg: Config, target: Optional[str]) -> List[AgentDef]:
 
     err(f"Unknown target: {target!r}")
     info(f"Known agents:  {', '.join(cfg.agents.keys())}")
-    info(f"Known groups:  "
-         f"{', '.join(sorted({g for a in cfg.agents.values() for g in a.groups} | set(cfg.groups)))}")
+    info(f"Known groups:  {', '.join(_all_groups(cfg))}")
     return []
 
 
@@ -1817,6 +1816,12 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
     if gdef.startup_delay > 0 and cfg.get_group(group_name):
         time.sleep(gdef.startup_delay)       # let the group's agents subscribe
     _send_lines(cfg, group_name, [m.raw_line for m in gdef.startup_messages], 'Startup')
+
+
+def _all_groups(cfg: Config) -> List[str]:
+    """Every group name: those agents belong to and [group.NAME] sections
+    (a group of messages only has no agents)."""
+    return sorted({g for a in cfg.agents.values() for g in a.groups} | set(cfg.groups))
 
 
 def _message_group(cfg: Config, name: Optional[str]) -> Optional['GroupDef']:
@@ -2612,8 +2617,7 @@ def cmd_show(cfg: Config) -> None:
         print(f"  Router B:  {cfg.router_b}:{cfg.port_b}  (no bridge agent configured)")
 
     print()
-    groups: Set[str] = {g for a in cfg.agents.values() for g in a.groups}
-    print(f"  Groups: {', '.join(sorted(groups)) or '(none)'}")
+    print(f"  Groups: {', '.join(_all_groups(cfg)) or '(none)'}")
     print(f"  Agents: {len(cfg.agents)}")
     print()
 
@@ -2853,12 +2857,29 @@ def _cmd_agent_help(args, p) -> None:
     # For 'start parser --help': command='start', target='parser', help=True
     agent_name = args.target
 
+    # 'start --help' with nothing after it: help for the start command
+    if not agent_name and args.command not in (None, 'help'):
+        _command_help(args.command, p, load_config(args))
+        return
+
     if not agent_name:
         p.print_help()
         return
 
     # Load config to find the agent's module
     cfg = load_config(args)
+
+    # 'help start': a command, unless an agent or group has that name
+    if (agent_name in COMMANDS and agent_name not in cfg.agents
+            and not cfg.get_group(agent_name) and agent_name not in cfg.groups):
+        _command_help(agent_name, p, cfg)
+        return
+
+    mgroup = _message_group(cfg, agent_name)
+    if mgroup is not None:
+        info(f"'{agent_name}' is a group of messages only: no agents, just these lines")
+        _print_group_lines(mgroup)
+        return
 
     BUILTIN_MODULES = {
         'router':     'umm.router',
@@ -2886,10 +2907,10 @@ def _cmd_agent_help(args, p) -> None:
         targets = [(agent_name, BUILTIN_MODULES[agent_name], False)]
     else:
         names = list(dict.fromkeys(list(cfg.agents) + list(BUILTIN_MODULES)))
-        groups = sorted({g for a in cfg.agents.values() for g in a.groups})
-        err(f"Unknown agent or group '{agent_name}'.")
+        err(f"Unknown agent, group or command '{agent_name}'.")
         info(f"Agents: {', '.join(names)}")
-        info(f"Groups: {', '.join(groups)}")
+        info(f"Groups: {', '.join(_all_groups(cfg))}")
+        info(f"Commands: {', '.join(COMMANDS)}  (runumm help COMMAND)")
         sys.exit(1)
 
     import subprocess as _sp
@@ -2909,6 +2930,96 @@ def _cmd_agent_help(args, p) -> None:
             _sp.run(cmd, cwd=str(root))
         except OSError as exc:
             warn(f"Cannot run {cmd[0]}: {exc}")
+
+
+COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
+            'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help']
+
+
+def _print_group_lines(gdef: 'GroupDef') -> None:
+    """A group's start and stop messages, as runumm start/stop send them."""
+    print()
+    print("  On start:")
+    for m in gdef.startup_messages:
+        print(f"    {m.raw_line}")
+    stop = gdef.stop_lines()
+    print("  On stop:")
+    for line in stop or ['(nothing)']:
+        print(f"    {line}")
+    print()
+
+
+def _command_help(command: str, p, cfg: Config) -> None:
+    """runumm help COMMAND: that command's lines from the main help, and for
+    start, stop, restart and cleanstart what they can be given."""
+    lines = (p.epilog or '').splitlines()
+    block, inside = [], False
+    for line in lines:
+        words = line.split()
+        if line.startswith('  ') and not line.startswith('    ') and words:
+            inside = words[0] == command
+        elif not line.strip():
+            inside = False
+        if inside:
+            block.append(line)
+    head(f"runumm {command}")
+    if command in ('start', 'stop', 'restart', 'cleanstart'):
+        print(f"  (This only explains '{command}'; it does not {command} anything.)")
+    print()
+    if block:
+        print('\n'.join(block))
+    else:
+        print(f"  (no further details: see 'runumm help')")
+    if command not in ('start', 'stop', 'restart', 'cleanstart'):
+        print()
+        return
+
+    print()
+    if command == 'start':
+        print("  runumm start                  the whole system (asks first if it is running)")
+        print("  runumm start GROUP            the group's agents, then its startup_msg lines")
+        print("  runumm start AGENT [-- OPTS]  one agent; OPTS go to it (runumm help AGENT)")
+    elif command == 'stop':
+        print("  runumm stop                   everything this copy of UMM started")
+        print("  runumm stop GROUP             the group's stop messages, then its agents")
+        print("  runumm stop AGENT             one agent")
+    import textwrap
+    wrap = dict(break_on_hyphens=False, break_long_words=False)
+    auto = [a.name for a in cfg.get_auto()]
+    if command != 'stop':
+        sup = any(a.module == 'umm.modules.supervisor' for a in cfg.get_auto())
+        text = (', '.join(auto) or '(none)') + (
+            ', and the agents in supervisor.conf' if sup else '')
+        print()
+        print(f"  {BOLD}Plain 'runumm {command}' starts:{RESET}")
+        for line in textwrap.wrap(text, width=74, **wrap):
+            print(f"    {line}")
+    print()
+    print(f"  {BOLD}Groups:{RESET}")
+    groups = _all_groups(cfg)
+    width = max((len(g) for g in groups), default=0) + 2
+    for g in groups:
+        members = [a.name for a in cfg.get_group(g)]
+        gdef = cfg.groups.get(g)
+        nstart = len(gdef.startup_messages) if gdef else 0
+        nstop = len(gdef.stop_lines()) if gdef else 0
+        if members:
+            text = ', '.join(members)
+            if nstart:
+                text += f"; then {nstart} message{'s' if nstart != 1 else ''}"
+        else:
+            text = (f"messages only: {nstart} on start, {nstop} on stop"
+                    f"  (runumm help {g})")
+        wrapped = textwrap.wrap(text, width=max(30, 78 - width - 4), **wrap) or ['']
+        print(f"    {g:<{width}}{wrapped[0]}")
+        for more in wrapped[1:]:
+            print(f"    {'':<{width}}{more}")
+    others = [a.name for a in cfg.agents.values() if a.name not in auto]
+    print()
+    print(f"  {BOLD}Agents, by name:{RESET}")
+    for line in textwrap.wrap(', '.join(others), width=74, **wrap):
+        print(f"    {line}")
+    print()
 
 
 def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
@@ -3236,7 +3347,9 @@ Commands:
   identity ...        Identities: new NAME [--tier T] [--password], list, show,
                       remove, pending, approve, deny, enroll (Security Guide)
   key ...             Sealing keys: new NAME, list, show NAME, remove NAME
-  help [agent|group]  Show this help, or the --help output of an agent or a group's programs
+  help [name]         Show this help; help COMMAND explains a command (help start
+                      lists the groups and agents it can start); help AGENT or
+                      GROUP shows the --help of an agent or a group's programs
 
 Setup targets (run once on a new installation before starting the demos):
   runumm start sorting-database-setup  # create sorting demo DB tables then exit

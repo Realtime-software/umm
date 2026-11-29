@@ -42,10 +42,34 @@ class TestHelp(unittest.TestCase):
     def test_unknown_name_lists_agents_and_groups(self):
         code, out = runumm('help', 'no-such-thing')
         self.assertEqual(code, 1)
-        self.assertIn("Unknown agent or group 'no-such-thing'", out)
+        self.assertIn("Unknown agent, group or command 'no-such-thing'", out)
         self.assertIn('Groups:', out)
+        self.assertIn('chess-lights', out.split('Groups:', 1)[1])   # messages only
+        self.assertIn('Commands:', out)
         agents = out.split('Agents:', 1)[1].split('\n', 1)[0].split(', ')
         self.assertEqual(len(agents), len(set(agents)), 'names listed twice')
+
+
+    def test_help_for_a_command(self):
+        for args in (('help', 'start'), ('start', '--help')):
+            code, out = runumm(*args)
+            self.assertEqual(code, 0, args)
+            self.assertIn('it does not start anything', out)
+            self.assertIn('Groups:', out)
+            groups = out.split('Groups:', 1)[1].split('Agents, by name:', 1)[0]
+            self.assertIn('chess-engine-white', groups)
+            self.assertIn('chess-lights    messages only', groups)
+            self.assertIn('Plain', out)
+        code, out = runumm('help', 'logs')
+        self.assertEqual(code, 0)
+        self.assertIn('logs [list|reset]', out)
+        self.assertNotIn('Groups:', out)
+
+    def test_message_group_shows_its_lines(self):
+        code, out = runumm('help', 'chess-lights')
+        self.assertEqual(code, 0)
+        self.assertIn('On start:', out)
+        self.assertIn('Relay,RelayCancel', out.split('On stop:', 1)[1])
 
 
 if __name__ == '__main__':
