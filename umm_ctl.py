@@ -544,6 +544,18 @@ class GroupDef:
     name:             str
     startup_messages: List[StartupMessage] = field(default_factory=list)
     startup_delay:    float = 0.5   # seconds to wait after agents start before sending
+    # stop_msg lines: sent when the group is stopped, before its agents stop
+    stop_messages:    List[StartupMessage] = field(default_factory=list)
+    # cancel each relay the group's startup_msg lines made when it stops
+    cancel_relays:    bool  = True
+
+    def stop_lines(self) -> List[str]:
+        """What stopping the group sends: its stop_msg lines, then a
+        RelayCancel for each RelayRequest it sent at start-up."""
+        lines = [m.raw_line for m in self.stop_messages]
+        if self.cancel_relays:
+            lines += [c for c in (_cancel_line(m.raw_line) for m in self.startup_messages) if c]
+        return lines
 
 
 # ── config parser ─────────────────────────────────────────────────────────────
@@ -1014,6 +1026,8 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         s     = cfg_parser[section]
         gdef  = GroupDef(name=gname)
         gdef.startup_delay = float(s.get('startup_delay', '0.5'))
+        gdef.cancel_relays = s.get('cancel_relays', 'yes').strip().lower() not in (
+            'no', 'false', 'off', '0')
 
         # startup_msg lines — same syntax as the Send tool interactive mode:
         #   mtype subtype [TLV spec]
@@ -1025,6 +1039,9 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
                 if not value:
                     continue
                 gdef.startup_messages.append(StartupMessage(raw_line=value.strip()))
+            elif key == 'stop_msg' or key.startswith('stop_msg_'):
+                if value:
+                    gdef.stop_messages.append(StartupMessage(raw_line=value.strip()))
         cfg.groups[gname] = gdef
 
     # Scan UMM_BRIDGE_<NAME> environment variables.
@@ -1748,7 +1765,7 @@ def resolve_target(cfg: Config, target: Optional[str]) -> List[AgentDef]:
     err(f"Unknown target: {target!r}")
     info(f"Known agents:  {', '.join(cfg.agents.keys())}")
     info(f"Known groups:  "
-         f"{', '.join(sorted({g for a in cfg.agents.values() for g in a.groups}))}")
+         f"{', '.join(sorted({g for a in cfg.agents.values() for g in a.groups} | set(cfg.groups)))}")
     return []
 
 
@@ -1797,6 +1814,34 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
     gdef = cfg.groups.get(group_name)
     if not gdef or not gdef.startup_messages:
         return
+    if gdef.startup_delay > 0 and cfg.get_group(group_name):
+        time.sleep(gdef.startup_delay)       # let the group's agents subscribe
+    _send_lines(cfg, group_name, [m.raw_line for m in gdef.startup_messages], 'Startup')
+
+
+def _message_group(cfg: Config, name: Optional[str]) -> Optional['GroupDef']:
+    """The [group.NAME] section if NAME is a group of messages only: no
+    agent is in it, so starting it sends its startup_msg lines and nothing
+    else."""
+    if not name or name not in cfg.groups or cfg.get_group(name):
+        return None
+    for agent in cfg.agents.values():
+        if agent.name == name or agent.display_name.lower() == name.lower():
+            return None
+    return cfg.groups[name]
+
+
+def _cancel_line(line: str) -> Optional[str]:
+    """The RelayCancel that undoes a RelayRequest line, else None."""
+    m = re.match(r'\s*(Relay|21)\s*,\s*(RelayRequest|101)\b', line)
+    if not m:
+        return None
+    sub = 'RelayCancel' if m.group(2) == 'RelayRequest' else '103'
+    return f"{m.group(1)},{sub}" + line[m.end():]
+
+
+def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> None:
+    """Send lines in the send tool's syntax from a short-lived agent."""
 
     try:
         from umm.agent import UMMAgent, UMMConnectionError
@@ -1804,9 +1849,6 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
     except ImportError as exc:
         warn(f"Cannot send startup messages — UMM not importable: {exc}")
         return
-
-    if gdef.startup_delay > 0:
-        time.sleep(gdef.startup_delay)
 
     try:
         agent = UMMAgent(host=cfg.router, port=cfg.port,
@@ -1820,12 +1862,12 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
         return
 
     _setup_names(agent)                  # names, as in the send tool (Relay,RelayRequest)
-    for smsg in gdef.startup_messages:
+    for line in lines:
         try:
-            _handle_line(agent, smsg.raw_line)
-            info(f"Startup: {smsg.raw_line}")
+            _handle_line(agent, line)
+            info(f"{label}: {line}")
         except Exception as exc:
-            warn(f"Startup message failed ({smsg.raw_line!r}): {exc}")
+            warn(f"{label} message failed ({line!r}): {exc}")
 
     agent.disconnect()
 
@@ -1833,6 +1875,22 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
               extra_args: Optional[List[str]] = None,
               ask_if_running: bool = True) -> None:
+    mgroup = _message_group(cfg, target)
+    if mgroup is not None:
+        # A group of messages only: send them, if UMM is running to hear them
+        if not mgroup.startup_messages:
+            err(f"Group '{target}' has no agents and no startup_msg lines")
+            return
+        if not pm.check_router():
+            err(f"UMM is not running: start it first ('runumm start'), "
+                f"then 'runumm start {target}'")
+            return
+        head(f"Sending {target}")
+        print()
+        _send_startup_messages(cfg, target)
+        print()
+        return
+
     agents = resolve_target(cfg, target)
     if not agents:
         return
@@ -1920,7 +1978,34 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
     print()
 
 
+def _send_stop_lines(cfg: Config, gdef: 'GroupDef', pm: 'ProcessManager') -> bool:
+    """Send a group's stop_msg lines and relay cancels.  False if it has
+    some but UMM is not running to hear them."""
+    lines = gdef.stop_lines()
+    if not lines:
+        return True
+    if not pm.check_router():
+        info("UMM is not running, so there is nothing to clean up")
+        return False
+    _send_lines(cfg, gdef.name, lines, 'Stop')
+    return True
+
+
 def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
+    mgroup = _message_group(cfg, target)
+    if mgroup is not None:
+        # A group of messages only has no processes: stopping it is its
+        # stop_msg lines and the cancels of the relays it made.
+        head(f"Stopping {target}")
+        print()
+        if not mgroup.stop_lines():
+            info(f"'{target}' sends messages only, and has nothing to undo: "
+                 f"no stop_msg lines and no relays")
+        else:
+            _send_stop_lines(cfg, mgroup, pm)
+        print()
+        return
+
     # With no target, everything this copy started — the manual agents too
     # (a bridge started by name, say), not just the ones `start` starts.
     agents = resolve_target(cfg, 'all' if target is None else target)
@@ -1929,6 +2014,12 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
 
     head(f"Stopping {target or 'all agents'}")
     print()
+
+    # A group's clean-up goes first, while its agents can still act on it
+    # (a switch turning its lights off, say).  Not on a full stop: the
+    # relay and everything else are going too.
+    if target and target in cfg.groups:
+        _send_stop_lines(cfg, cfg.groups[target], pm)
 
     # Stop any supervisor first — whether stopping everything or a group that
     # contains it — so it cannot restart agents we are about to stop.
