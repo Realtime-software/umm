@@ -196,5 +196,32 @@ class AgentPythonTest(unittest.TestCase):
             self.assertEqual(pm.build_command(cfg.agents['plain'])[0], '/usr/bin/python3')
 
 
+class RadioConfigTest(unittest.TestCase):
+    """umm.conf: the radio agents sit after the railway group, not inside it."""
+
+    def test_railway_group_keeps_its_last_message(self):
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
+        self.assertIn('Layout,LayoutStatus',
+                      [m.raw_line for m in cfg.groups['railway'].startup_messages])
+        for name in ('radio-capture', 'radio-player', 'radio-transcriber', 'radio-clipper'):
+            self.assertEqual(cfg.agents[name].startup_messages, [], name)
+
+    def test_setup_whisper_points_the_transcriber_at_its_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / 'umm.conf'
+            conf.write_text('[settings]\nrouter = localhost\nport = 1\n\n'
+                            '[agent.radio-transcriber]\nmodule = examples.radio.transcriber\n'
+                            'after = manual\n', encoding='utf-8')
+            (Path(tmp) / 'umm.local.conf').write_text('[settings]\nport = 2\n', encoding='utf-8')
+            cfg = umm_ctl.parse_config(conf, Path(tmp) / 'umm.local.conf')
+            local = umm_ctl._set_local_python(cfg, '.venv-whisper/bin/python3',
+                                              section='agent.radio-transcriber')
+            text = local.read_text(encoding='utf-8')
+            self.assertIn('[settings]\nport = 2', text)
+            self.assertIn('[agent.radio-transcriber]\npython = .venv-whisper/bin/python3', text)
+            self.assertTrue(umm_ctl.parse_config(conf, local).agents['radio-transcriber'].python
+                            .endswith('.venv-whisper/bin/python3'))
+
+
 if __name__ == '__main__':
     unittest.main()

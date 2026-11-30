@@ -57,22 +57,19 @@ its own `--station` number; the transcriber and clipper take them all.
 
 ## Whisper
 
-The transcriber needs faster-whisper, which `./runumm setup` does not install
-because it is large (about 100 MB, and the model is downloaded the first time:
-base.en about 150 MB).  Either install it for the Python UMM uses:
+The transcriber needs faster-whisper. It is large (about 100 MB, and the
+model is downloaded the first time: base.en about 150 MB) and is made only for
+Python 3.9 to 3.14, so it gets a Python of its own:
 
-    python3 -m pip install faster-whisper
+    ./runumm setup whisper
 
-or give the transcriber a Python of its own, so the rest of UMM is not
-affected.  Make a virtual environment with it:
-
-    python3 -m venv ~/whisper-venv
-    ~/whisper-venv/bin/pip install faster-whisper
-
-and name it in umm.local.conf:
+finds a Python it can use, makes .venv-whisper with it, installs
+faster-whisper there, and sets the transcriber's python in umm.local.conf:
 
     [agent.radio-transcriber]
-    python = /Users/you/whisper-venv/bin/python
+    python = .venv-whisper/bin/python3
+
+Without Whisper the transcriber says so and stops; the other agents run.
 
 `--model` chooses the model: tiny.en is fastest, small.en and medium.en more
 accurate.  base.en on an Apple Silicon Mac transcribes a 10-second chunk in

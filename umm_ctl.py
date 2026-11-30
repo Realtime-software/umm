@@ -2367,9 +2367,9 @@ def _has_module(python: str, module: str) -> bool:
         return False
 
 
-def _set_local_python(cfg: Config, python: str) -> Path:
-    """Set python = ... under [settings] in the local overlay, keeping the
-    rest of the file (comments included) as it is."""
+def _set_local_python(cfg: Config, python: str, section: str = 'settings') -> Path:
+    """Set python = ... under [section] (default [settings]) in the local
+    overlay, keeping the rest of the file (comments included) as it is."""
     local = cfg.config_files[1] if len(cfg.config_files) > 1 \
         else default_local_conf(cfg.config_files[0])
     lines = local.read_text(encoding='utf-8').splitlines() if local.exists() else []
@@ -2380,7 +2380,7 @@ def _set_local_python(cfg: Config, python: str) -> Path:
             if in_settings and not done:
                 out.append(f"python = {python}")
                 done = True
-            in_settings = stripped.lower() == '[settings]'
+            in_settings = stripped.lower() == f'[{section.lower()}]'
         elif in_settings and re.match(r'python\s*[=:]', stripped):
             if not done:
                 out.append(f"python = {python}")
@@ -2391,7 +2391,7 @@ def _set_local_python(cfg: Config, python: str) -> Path:
         out.append(f"python = {python}")
         done = True
     if not done:
-        out += ['', '[settings]', f"python = {python}"]
+        out += ['', f'[{section}]', f"python = {python}"]
     local.write_text('\n'.join(out) + '\n', encoding='utf-8')
     if os.name == 'posix':          # validate warns if others can change it
         os.chmod(local, local.stat().st_mode & ~0o022)
@@ -2447,9 +2447,78 @@ def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
     return str(vpy)
 
 
+# faster-whisper (the radio transcriber) is large, and its packages are built
+# for a range of Pythons that lags the newest; so it gets a Python of its own.
+WHISPER_AGENT  = 'radio-transcriber'
+WHISPER_VENV   = '.venv-whisper'
+WHISPER_PYTHON = ((3, 9), (3, 14))          # versions with every package it needs
+
+
+def _whisper_python(cfg: Config) -> str:
+    agent = cfg.agents.get(WHISPER_AGENT)
+    return (agent.python if agent and agent.python else cfg.python)
+
+
+def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
+    """runumm setup whisper: faster-whisper for the radio transcriber, in a
+    virtual environment of its own, which the transcriber is told to use."""
+    head("Whisper, for the radio transcriber")
+    lo, hi = WHISPER_PYTHON
+    span = f"{lo[0]}.{lo[1]} to {hi[0]}.{hi[1]}"
+    current = _whisper_python(cfg)
+    if _has_module(current, 'faster_whisper'):
+        ok(f"faster-whisper is installed for the transcriber's Python ({current})")
+        return 0
+    print(f"  faster-whisper is not installed for the transcriber's Python ({current}).")
+    print(f"  It needs Python {span}, and is about 100 MB; its model (base.en, about")
+    print(f"  150 MB) is downloaded the first time the transcriber starts.")
+    if check:
+        return 1
+    # a Python it can be installed for: the transcriber's own, or one on the PATH
+    names = [current, sys.executable] + [f"python{hi[0]}.{m}" for m in range(hi[1], lo[1] - 1, -1)]
+    base = None
+    for n in names:
+        path = n if os.sep in n else _which(n)
+        v = _python_version(path) if path else None
+        if v and lo <= tuple(v[:2]) <= hi:
+            base = (path, v)
+            break
+    if base is None:
+        err(f"No Python {span} found: faster-whisper cannot be installed for "
+            f"{'.'.join(map(str, _python_version(current) or ()))} yet")
+        if sys.platform == 'darwin':
+            info(f"Install one with:  brew install python@{hi[0]}.{hi[1]}   then run this again")
+        else:
+            info(f"Install Python {hi[0]}.{hi[1]} (or any from {span}), then run this again")
+        return 1
+    path, v = base
+    venv = UMM_ROOT / WHISPER_VENV
+    vpy = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+    if not _ask(f"Make {WHISPER_VENV}/ with Python {'.'.join(map(str, v))} and install "
+                f"faster-whisper into it (about 100 MB)?", True, yes):
+        return 1
+    if not vpy.exists():
+        r = subprocess.run([path, '-m', 'venv', str(venv)])
+        if r.returncode != 0 or not vpy.exists():
+            err("Could not make the virtual environment")
+            return 1
+    r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'faster-whisper'])
+    if r.returncode != 0 or not _has_module(str(vpy), 'faster_whisper'):
+        err("pip could not install faster-whisper")
+        return 1
+    rel = os.path.relpath(str(vpy), str(UMM_ROOT))
+    local = _set_local_python(cfg, rel, section=f'agent.{WHISPER_AGENT}')
+    ok(f"The transcriber will run with {rel} (python = {rel} under "
+       f"[agent.{WHISPER_AGENT}] in {local.name})")
+    info(f"Start it with:  ./runumm restart {WHISPER_AGENT}   (or ./runumm start radio)")
+    return 0
+
+
 def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
+    if target == 'whisper':
+        return _setup_whisper(cfg, yes, '--check' in extra)
     every = target == 'all'
     if check:
         yes = False
@@ -2525,6 +2594,10 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
                 problems += 1
     if not every:
         print("  (runumm setup all installs the optional ones too)")
+    whisper = _has_module(_whisper_python(cfg), 'faster_whisper')
+    print(f"  {'faster-whisper':<24} {GREEN if whisper else ''}"
+          f"{'installed' if whisper else 'not installed':<14}{RESET}  for the radio transcriber"
+          + ('' if whisper else ': runumm setup whisper (large: it has a Python of its own)'))
 
     # 4  Compiled parts
     head("Compiled parts")
@@ -3338,6 +3411,7 @@ Commands:
                       install the Python packages (asks first; all = the optional
                       ones too; --yes answers yes), build the C, Rust and COBOL
                       parts whose tools are installed; check = report only
+  setup whisper       Whisper for the radio transcriber, in a Python of its own
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start

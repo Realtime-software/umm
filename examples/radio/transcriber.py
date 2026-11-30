@@ -21,12 +21,13 @@ of the chunk before it in front (default 2), and each word goes in the
 Transcript of the chunk it ends in: a word cut in two by a chunk boundary is
 heard whole, in the next chunk.
 
-It needs faster-whisper, which is not part of runumm setup (it is large):
+It needs faster-whisper, which is large and supports only some Python
+versions, so it gets a Python of its own:
 
-    pip install faster-whisper
+    ./runumm setup whisper
 
-or give this agent a Python of its own that has it, with python = ... in its
-umm.conf section (umm.local.conf for a path on one machine).  The model is
+makes .venv-whisper with a suitable Python, installs faster-whisper there,
+and sets python = ... for this agent in umm.local.conf.  The model is
 downloaded the first time (base.en about 150 MB).
 
 --engine script reads the text for each chunk, one line per chunk, from
@@ -62,9 +63,10 @@ class WhisperEngine:
         try:
             from faster_whisper import WhisperModel
         except ImportError:
-            raise SystemExit('faster-whisper is not installed for ' + sys.executable +
-                             ': pip install faster-whisper, or give this agent its own '
-                             'python = ... in umm.conf (see examples/radio/README.md)')
+            # exit 0: restarting would not help, so runumm leaves it stopped
+            print(f"[TRANSCRIBER] faster-whisper is not installed for {sys.executable}: "
+                  f"run ./runumm setup whisper (see examples/radio/README.md)", flush=True)
+            sys.exit(0)
         print(f"[TRANSCRIBER] loading Whisper model {args.model} "
               f"(downloaded the first time)", flush=True)
         self.model = WhisperModel(args.model, device=args.device, compute_type='int8')
