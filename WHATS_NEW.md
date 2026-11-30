@@ -10,6 +10,27 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.2.1 - 30 November 2026
+
+### New
+
+- **`./runumm setup whisper`** installs Whisper for the radio transcriber:
+  it finds a Python that faster-whisper is made for (3.9 to 3.14, not yet
+  3.15), makes .venv-whisper with it, installs faster-whisper there, and
+  gives the transcriber that Python in umm.local.conf. `./runumm setup`
+  shows whether it is installed.
+
+### Fixed
+
+- The railway group's last start-up message (Layout,LayoutStatus) had
+  ended up under [agent.radio-clipper] in umm.conf, so it was sent when the
+  clip agent attached (with a warning in the log) and not when the railway
+  started.
+- Without Whisper, the radio transcriber now says to run
+  `./runumm setup whisper` and stops, instead of being restarted again and
+  again.
+
+
 ## 1.2.0 - 30 November 2026
 
 ### New
