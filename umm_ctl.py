@@ -2754,7 +2754,7 @@ def cmd_version(cfg: Config) -> None:
     # umm_ctl / core library version
     try:
         from umm.core.messages import UMM_VERSION_STR
-        ok(f"Core library:  {UMM_VERSION_STR}")
+        ok(f"Release:  {UMM_VERSION_STR}")
     except ImportError:
         warn("Core library version not available")
 
@@ -3340,7 +3340,7 @@ Commands:
   validate            Check configuration for errors
   show                Display parsed configuration (includes bridge config and env var status)
   logs [list|reset]   Tail current log, list all logs, or reset to fresh file
-  version             Show version of running agents
+  version             Show the UMM release and running agents' versions
   killall [all]       Kill this system's UMM processes (ignores PID files);
                       'all' kills every UMM process on the machine
   cleanstart [target] Kill this system's stale processes then start fresh

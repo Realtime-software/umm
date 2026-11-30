@@ -62,10 +62,25 @@ VERSION_MSG     = ord('C')   # A: message format 'C'
 VERSION_MAJOR   = 1          # B
 VERSION_MINOR   = 4          # C
 
+def _release() -> str:
+    """The release number from the VERSION file at the top of the project."""
+    import os
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..', 'VERSION')
+    try:
+        with open(path, encoding='utf-8') as f:
+            return f.read().strip() or 'unknown'
+    except OSError:
+        return 'unknown'
+
+
+# UMM_RELEASE is the release (what was downloaded, e.g. 1.1.0); the protocol
+# version above is separate and changes only when the messages do.
+UMM_RELEASE     = _release()
+
 # Human-readable version string — shown by --version flag
 UMM_VERSION     = f"{VERSION_MAJOR}.{VERSION_MINOR}"
-UMM_VERSION_STR = (f"UMM Python v{UMM_VERSION}  "
-                   f"(multi-dim FSM, capability system, lifecycle events, channels)")
+UMM_VERSION_STR = (f"UMM {UMM_RELEASE}  "
+                   f"(protocol {chr(VERSION_MSG)}.{VERSION_MAJOR}.{VERSION_MINOR})")
 
 MAX_ATTACHES      = 1024
 MAX_REGISTRATIONS =   64
