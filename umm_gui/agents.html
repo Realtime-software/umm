@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>UMM Agents</title>
+<style>
+:root {
+  --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;
+  --border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.22);
+  --text:#2c2c2a;--text2:#5f5e5a;--text3:#888780;
+  --accent:#1d9e75;--accent-bg:#e1f5ee;--accent-dk:#0f6e56;
+  --danger:#e24b4a;--danger-bg:#fcebeb;
+  --warn:#ba7517;--warn-bg:#fbf1e1;--info:#185fa5;--info-bg:#e6f1fb;
+  --mono:'SF Mono','Fira Mono','Consolas',monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg:#1b1c1e;--surface:#232427;--surface2:#2b2c30;
+    --border:rgba(255,255,255,0.10);--border2:rgba(255,255,255,0.20);
+    --text:#e4e3de;--text2:#b5b4ae;--text3:#8a8984;
+    --accent:#3cbf93;--accent-bg:#1d3a30;--accent-dk:#2fa67e;
+    --danger:#f06b6a;--danger-bg:#3a2222;
+    --warn:#e0a24a;--warn-bg:#3a2f1e;--info:#6aa8e8;--info-bg:#1e2c3c;
+    color-scheme: dark;
+  }
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-size:13px;background:var(--bg);color:var(--text);height:100vh;display:flex;flex-direction:column;overflow:hidden}
+a{color:var(--info)}
+.header{background:var(--surface);border-bottom:0.5px solid var(--border);padding:8px 16px;display:flex;align-items:center;gap:12px;flex-shrink:0;flex-wrap:wrap}
+.logo{font-weight:500;font-size:14px}.logo span{color:var(--accent)}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--border2);flex-shrink:0}
+.dot.on{background:var(--accent)}.dot.off{background:var(--danger)}
+.cl{font-size:11px;color:var(--text3);font-family:var(--mono)}
+.pages{margin-left:auto;display:flex;gap:10px;flex-wrap:wrap;font-size:12px}
+.pages a{text-decoration:none;color:var(--text2)}.pages a:hover{color:var(--accent)}
+.main{flex:1;display:flex;overflow:hidden;min-height:0}
+.side{width:230px;flex-shrink:0;background:var(--surface);border-right:0.5px solid var(--border);display:flex;flex-direction:column;overflow:hidden}
+.pt{font-size:11px;font-weight:500;letter-spacing:.06em;text-transform:uppercase;color:var(--text3);padding:10px 14px 6px;border-bottom:0.5px solid var(--border);background:var(--surface2);display:flex;align-items:center;gap:6px}
+.pt .btn{margin-left:auto}
+#agentList{overflow-y:auto;flex:1}
+.ag{padding:7px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;display:flex;flex-direction:column;gap:1px}
+.ag:hover{background:var(--surface2)}
+.ag.sel{background:var(--accent-bg);box-shadow:inset 3px 0 0 var(--accent)}
+.ag b{font-weight:500}
+.ag small{font-size:11px;color:var(--text3);font-family:var(--mono)}
+.ag .kind{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.05em}
+.ag.sys{opacity:.75}
+.content{flex:1;overflow-y:auto;padding:16px 20px 40px;min-width:0}
+.empty{color:var(--text3);padding:40px 0;text-align:center;line-height:1.7}
+h1{font-size:17px;font-weight:600;margin-bottom:2px}
+.sub{color:var(--text2);font-size:12px;margin-bottom:14px;line-height:1.5;max-width:70ch}
+.sub code,.hint code{font-family:var(--mono);font-size:11px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(330px,1fr));gap:12px;margin-bottom:14px}
+.card{background:var(--surface);border:0.5px solid var(--border);border-radius:8px;padding:12px 14px;min-width:0}
+.card h3{font-size:13px;font-weight:600;margin-bottom:2px;display:flex;align-items:baseline;gap:8px}
+.card h3 .st{font-family:var(--mono);font-size:11px;color:var(--text3);font-weight:400}
+.card p.d{font-size:12px;color:var(--text2);margin-bottom:8px;line-height:1.45}
+.wide{grid-column:1/-1}
+.field{margin-bottom:8px}
+.field label{display:block;font-size:11px;color:var(--text3);margin-bottom:3px}
+.field label code{font-family:var(--mono);color:var(--text2)}
+.field input,.field select,.field textarea{width:100%;padding:5px 8px;border:0.5px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;font-family:inherit;outline:none}
+.field textarea{font-family:var(--mono);font-size:11.5px;resize:vertical;min-height:52px}
+.field input.mono{font-family:var(--mono)}
+.field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent)}
+.fr{display:flex;gap:8px;flex-wrap:wrap}.fr .field{flex:1;min-width:90px}
+.btn{padding:5px 12px;border-radius:6px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;font-family:inherit}
+.btn:hover{background:var(--surface2)}
+.btn:focus-visible,.ag:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+.btn.p{background:var(--accent);color:#fff;border-color:var(--accent)}.btn.p:hover{background:var(--accent-dk)}
+.btn.d{color:var(--danger);border-color:var(--danger)}.btn.d:hover{background:var(--danger-bg)}
+.btn.sm{padding:3px 8px;font-size:11px}
+.br{display:flex;gap:6px;margin-top:6px;align-items:center;flex-wrap:wrap}
+.res{font-size:11px;font-family:var(--mono);color:var(--text3);overflow-wrap:anywhere}
+.res.ok{color:var(--accent)}.res.err{color:var(--danger)}
+.line{font-family:var(--mono);font-size:11px;background:var(--surface2);border-radius:6px;padding:6px 8px;color:var(--text2);overflow-wrap:anywhere;margin-top:6px}
+.hint{font-size:11px;color:var(--text3);line-height:1.5}
+.log{font-family:var(--mono);font-size:11px;max-height:260px;overflow-y:auto;border:0.5px solid var(--border);border-radius:6px;background:var(--surface2)}
+.log div{padding:3px 8px;border-bottom:0.5px solid var(--border);overflow-wrap:anywhere}
+.log div:last-child{border-bottom:none}
+.log .t{color:var(--text3);margin-right:6px}
+.log .n{color:var(--info);margin-right:6px}
+.tbl{width:100%;border-collapse:collapse;font-size:12px}
+.tbl th{text-align:left;font-weight:500;color:var(--text3);font-size:11px;padding:4px 6px;border-bottom:0.5px solid var(--border)}
+.tbl td{padding:5px 6px;border-bottom:0.5px solid var(--border);vertical-align:top;overflow-wrap:anywhere}
+.tbl td.mono{font-family:var(--mono);font-size:11px}
+.pill{display:inline-block;font-size:10.5px;padding:1px 7px;border-radius:9px;background:var(--surface2);color:var(--text2);font-family:var(--mono)}
+.pill.on{background:var(--accent-bg);color:var(--accent)}
+.pill.warn{background:var(--warn-bg);color:var(--warn)}
+details.raw{margin-top:4px}
+details.raw summary{cursor:pointer;font-size:12px;color:var(--text2);margin:8px 0}
+mark{background:var(--warn-bg);color:var(--text);border-radius:3px;padding:0 2px}
+.toast{position:fixed;right:16px;bottom:16px;background:var(--surface);border:0.5px solid var(--border2);border-radius:8px;padding:8px 12px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);max-width:420px}
+.toast.err{border-color:var(--danger);color:var(--danger)}
+@media (max-width:700px){.main{flex-direction:column}.side{width:auto;max-height:34vh;border-right:none;border-bottom:0.5px solid var(--border)}.content{padding:12px 16px 30px}.cards{grid-template-columns:1fr}}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header class="header">
+  <div class="logo">UMM <span>Agents</span></div>
+  <div class="dot" id="dot"></div>
+  <span class="cl" id="conn">connecting…</span>
+  <nav class="pages" aria-label="Other pages">
+    <a href="/">Console</a>
+    <a href="/feed">Feeds</a>
+    <a href="/capabilities">Capabilities</a>
+    <a href="/tank">Tank</a>
+    <a href="/conveyor">Conveyor</a>
+    <a href="/chess">Chess</a>
+  </nav>
+</header>
+<div class="main">
+  <aside class="side">
+    <div class="pt">Running agents <button class="btn sm" id="refresh" title="Ask the router again">Refresh</button></div>
+    <div id="agentList"><div class="empty">Asking the router…</div></div>
+  </aside>
+  <main class="content" id="content">
+    <div class="empty">Choose an agent on the left.<br>Each one gets a tab built from what it says about its messages.</div>
+  </main>
+</div>
+<script>
+'use strict';
+/* =========================================================================
+   The agents page.  The page lists the running agents, asks each for its
+   capability (the messages it takes and sends), and shows a tab for the one
+   chosen.  A tab is drawn by a panel: umm_gui/panels/NAME.js when one exists
+   for the agent (chosen by the capability's gui_panel, else its "what"), or
+   the generic panel below, built from the capability.
+
+   A panel file calls UMM.panel({...}):
+
+     UMM.panel({
+       name:  'switch',                   // its file name
+       what:  ['Switch', 'EspSwitch'],    // the capabilities it draws
+       render(ctx) { ... }                // draw into ctx.el
+     });
+
+   ctx gives:  el, agent {name, mtype, attach_id}, cap (or null),
+     send(line)                 - a message as the send tool writes it;
+                                  resolves to {ok, msg}
+     subscribe(mtype, subtype, criteria, callback)
+                                - criteria: [{type:'Int', meta:4, op:'=', value:'1'}]
+                                  callback(msg) with msg.fields, msg.get(type, meta)
+     generic(el)                - draw the generic panel's forms and log into
+                                  el (a panel adds its own controls above them)
+     agents()                   - every running agent (to find a partner)
+     h(html) / esc(text) / toast(text, isError)
+   Subscriptions end when the tab is left.
+   ========================================================================= */
+
+const UMM = window.UMM = { panels: [] };
+UMM.panel = spec => UMM.panels.push(spec);
+
+let ws = null, connected = false;
+let agents = [], caps = {}, selected = null;
+let regWaiters = [], regHandlers = {}, tabRegs = [];
+let sendWaiters = {}, sendSeq = 0;
+let pending = {};                // capability requests by mtype
+let metaNames = {};              // type id -> meta -> name, from the server
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+function h(html) { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; }
+function toast(text, err) {
+  const t = h(`<div class="toast${err ? ' err' : ''}" role="status">${esc(text)}</div>`);
+  document.body.appendChild(t); setTimeout(() => t.remove(), err ? 6000 : 2500);
+}
+const wsSend = obj => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+
+// ── messages from the server ────────────────────────────────────────────────
+
+function fieldsOf(data) {
+  const fields = (data.tlvs || []).map(t => ({type: t.type_name, meta: t.meta, metaName: t.meta_name,
+                                              value: t.value, children: t.children || []}));
+  const get = (type, meta) => {
+    const f = fields.find(f => f.type === type && (meta === undefined || f.meta === meta ||
+                                                   (typeof meta === 'string' && f.metaName === meta)));
+    return f ? unquote(f.value) : undefined;
+  };
+  return Object.assign({}, data, {fields, get});
+}
+function unquote(v) { return typeof v === 'string' && v.length > 1 && v[0] === '"' && v.endsWith('"') ? v.slice(1, -1) : v; }
+function fieldText(f) {
+  const name = f.type + (f.meta ? `[${f.metaName || f.meta}]` : '');
+  let v = f.value;
+  if (f.type === 'Raw' && typeof v === 'string' && v.length > 40) v = `(${Math.round(v.length / 2 / 1024)} KB)`;
+  if (f.type === 'Msg') v = `{${v} ${f.children.map(fieldText).join(' ')}}`;
+  return `${name} ${v}`;
+}
+
+function connect() {
+  ws = new WebSocket(`ws://${location.host}`);
+  ws.onopen = () => {};
+  ws.onclose = () => {
+    connected = false; $('dot').className = 'dot off'; $('conn').textContent = 'disconnected - retrying';
+    setTimeout(connect, 3000);
+  };
+  ws.onmessage = ev => {
+    let m; try { m = JSON.parse(ev.data); } catch { return; }
+    switch (m.type) {
+      case 'status':
+        connected = !!m.connected;
+        if (m.metas) metaNames = m.metas;
+        $('dot').className = 'dot ' + (connected ? 'on' : 'off');
+        $('conn').textContent = connected ? `router ${m.router}` + (m.watch_only ? ' · watch only: log in on the console to send' : '')
+                                          : `not connected to ${m.router}`;
+        if (connected) listAgents();
+        break;
+      case 'list_agents_response': gotAgents(m); break;
+      case 'capability_response': gotCapability(m); break;
+      case 'registered': { const w = regWaiters.shift(); if (w) w(m.reg_id); break; }
+      case 'message': {
+        const cb = regHandlers[m.data.reg_id];
+        if (cb) { try { cb(fieldsOf(m.data)); } catch (e) { console.error(e); } }
+        break;
+      }
+      case 'send_text_result': {
+        const w = sendWaiters[m.id]; delete sendWaiters[m.id];
+        if (w) w({ok: m.ok, msg: m.msg || `sent ${m.line}`});
+        break;
+      }
+      case 'error': {
+        const w = Object.keys(sendWaiters)[0];
+        if (w !== undefined) { sendWaiters[w]({ok: false, msg: m.msg}); delete sendWaiters[w]; }
+        else toast(m.msg, true);
+        break;
+      }
+    }
+  };
+}
+
+// ── agents and their capabilities ───────────────────────────────────────────
+
+function listAgents() { wsSend({action: 'list_agents'}); }
+$('refresh').onclick = listAgents;
+
+function gotAgents(m) {
+  let data = {}; try { data = JSON.parse(m.data || '{}'); } catch {}
+  agents = (data.agents || []).filter(a => a.attach_id !== 0 && !/^UMMGui#/.test(a.name));
+  agents.sort((a, b) => a.name.localeCompare(b.name));
+  const mtypes = [...new Set(agents.map(a => a.mtype).filter(t => t > 0))];
+  for (const t of mtypes) if (!(t in caps) && !pending[t]) { pending[t] = true; wsSend({action: 'get_capability', mtype: t}); }
+  drawList();
+  if (selected && !agents.some(a => a.attach_id === selected.attach_id)) {
+    const again = agents.find(a => a.name === selected.name);    // restarted: a new attach
+    if (again) select(again); else { selected = null; endTab(); $('content').innerHTML = '<div class="empty">That agent has gone.</div>'; }
+  }
+}
+function gotCapability(m) {
+  delete pending[m.mtype];
+  let cap = null; try { cap = m.data ? JSON.parse(m.data) : null; } catch {}
+  caps[m.mtype] = cap;
+  drawList();
+  if (selected && selected.mtype === m.mtype) select(selected);
+}
+const capOf = a => caps[a.mtype] || null;
+const SYSTEM = new Set(['Supervisor', 'TypeDirectory', 'Parser', 'Send']);
+
+function drawList() {
+  const el = $('agentList');
+  if (!agents.length) { el.innerHTML = '<div class="empty">No agents are running.</div>'; return; }
+  el.innerHTML = '';
+  for (const a of agents) {
+    const cap = capOf(a);
+    const kind = cap ? (cap.gui_panel || cap.what) : (a.mtype in caps ? 'no description' : '…');
+    const row = h(`<div class="ag${SYSTEM.has(cap && cap.what) ? ' sys' : ''}" tabindex="0" role="button">
+      <b>${esc(a.name)}</b><small>mtype ${a.mtype} · ${esc(String(a.attach_id))}</small>
+      <span class="kind">${esc(kind)}</span></div>`);
+    if (selected && selected.attach_id === a.attach_id) row.classList.add('sel');
+    row.onclick = () => select(a);
+    row.onkeydown = e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); select(a); } };
+    el.appendChild(row);
+  }
+}
+
+// ── tabs ────────────────────────────────────────────────────────────────────
+
+function endTab() {
+  for (const id of tabRegs) { wsSend({action: 'unregister', reg_id: id}); delete regHandlers[id]; }
+  tabRegs = [];
+}
+function panelFor(cap) {
+  if (!cap) return null;
+  const key = (cap.gui_panel || cap.what || '').toLowerCase();
+  return UMM.panels.find(p => p.name === key || (p.what || []).some(w => w.toLowerCase() === key)) || null;
+}
+function opSpec(c) {
+  // a criterion {type, meta, op, value} as the server's register takes it
+  const ids = {Int: 2, UInt: 3, Short: 4, UShort: 5, Float: 6, Bool: 7, Char: 8, UTime: 9};
+  const ops = {'=': 0, '!=': 1, '<': 2, '>': 3, '<=': 4, '>=': 5, contains: 6};
+  return {type_id: ids[c.type] || 2, meta: c.meta || 0, match: ops[c.op || '='] ?? 0, value: String(c.value)};
+}
+function makeCtx(agent, el) {
+  const ctx = {
+    el, agent, cap: capOf(agent), h, esc, toast,
+    agents: () => agents.slice(), capOf,
+    send(line) {
+      return new Promise(resolve => {
+        if (!connected) return resolve({ok: false, msg: 'Not connected to the router'});
+        const id = ++sendSeq; sendWaiters[id] = resolve;
+        wsSend({action: 'send_text', id, line});
+        setTimeout(() => { if (sendWaiters[id]) { delete sendWaiters[id]; resolve({ok: false, msg: 'No answer from the console server'}); } }, 5000);
+      });
+    },
+    subscribe(mtype, subtype, criteria, callback) {
+      return new Promise(resolve => {
+        regWaiters.push(id => { regHandlers[id] = callback; tabRegs.push(id); resolve(id); });
+        wsSend({action: 'register', mtype, subtype, channel: 0, match_tlvs: (criteria || []).map(opSpec),
+                desc: `agents page: ${agent.name}`, dont_send_self: false});
+      });
+    },
+    generic(into, header = false) { genericPanel(Object.assign({}, ctx, {el: into}), header); },
+    result(target, r) {                     // show a send's result in an element
+      target.className = 'res ' + (r.ok ? 'ok' : 'err'); target.textContent = r.ok ? '✓ ' + r.msg : r.msg;
+    },
+  };
+  return ctx;
+}
+function select(agent) {
+  endTab();
+  selected = agent; drawList();
+  const el = $('content'); el.innerHTML = '';
+  const ctx = makeCtx(agent, el);
+  const panel = panelFor(ctx.cap);
+  try { (panel ? panel.render : genericPanel)(ctx); }
+  catch (e) { console.error(e); el.appendChild(h(`<div class="empty">This panel failed: ${esc(e.message)}</div>`)); }
+}
+
+// ── the generic panel, built from the capability ────────────────────────────
+
+const TYPE_HINT = {Int: 'whole number', UInt: 'whole number', Float: 'number', Bool: 'true or false',
+                   Char: 'text', UTime: 'seconds, or a time: 21:00', Msg: 'mtype,subtype fields'};
+const FIELD_TYPES = {2: 'Int', 3: 'UInt', 4: 'Short', 5: 'UShort', 6: 'Float', 7: 'Bool', 8: 'Char', 9: 'UTime',
+                     11: 'Msg', 16: 'MsgRef', 17: 'RouterId', 18: 'JSON', 1: 'Raw', 20: 'Bits'};
+
+function fieldValue(type, raw) {
+  const v = raw.trim();
+  if (type === 'Char' || type === 'JSON') return '"' + v.replace(/"/g, "'") + '"';
+  if (type === 'Msg') return `Msg{${v}}`;
+  if (type === 'UTime' && /\s/.test(v)) return `"${v}"`;      // tomorrow 21:00
+  return v;
+}
+
+function genericPanel(ctx, header = true) {
+  const {el, agent, cap} = ctx;
+  if (header) {
+    el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
+      <p class="sub">${cap ? esc(cap.description) : 'This agent has not described its messages, so there is no form for them: write a message below.'}
+      <br><code>mtype ${agent.mtype}</code>${cap && cap.what ? ` · ${esc(cap.what)}` : ''}${cap && cap.version ? ` ${esc(cap.version)}` : ''}</p></div>`));
+  }
+  const cards = h('<div class="cards"></div>'); el.appendChild(cards);
+  const subs = cap ? cap.subtypes || [] : [];
+  // the standard housekeeping every agent answers (the console's business, and
+  // a Shutdown button on every tab would be a trap)
+  const HOUSEKEEPING = new Set(['GetCapability', 'GetVersion', 'SetDebug', 'Shutdown']);
+  for (const st of subs.filter(s => s.direction === 'in' && s.subtype > 0 && !HOUSEKEEPING.has(s.name)))
+    cards.appendChild(subtypeForm(ctx, st));
+
+  // any message, as the send tool writes it
+  const any = h(`<div class="card wide"><h3>Send a message</h3>
+    <p class="d">Written as for the send tool: <code>mtype,subtype</code> then its fields, such as
+    <code>${agent.mtype},101 Int[index] 0 Bool true</code>. Names work too.</p>
+    <div class="field"><input class="mono" aria-label="message" value="${agent.mtype},"></div>
+    <div class="br"><button class="btn p">Send</button><span class="res"></span></div></div>`);
+  const anyIn = any.querySelector('input');
+  const anyGo = async () => ctx.result(any.querySelector('.res'), await ctx.send(anyIn.value));
+  any.querySelector('button').onclick = anyGo;
+  anyIn.onkeydown = e => { if (e.key === 'Enter') anyGo(); };
+  cards.appendChild(any);
+
+  const outs = subs.filter(s => s.direction === 'out');
+  const logCard = h(`<div class="card wide"><h3>Its messages <span class="st">mtype ${agent.mtype}, as they pass</span></h3>
+    ${outs.length ? `<p class="d">It sends: ${outs.map(s => `<code>${esc(s.name)}</code> (${s.subtype})`).join(', ')}.</p>` : ''}
+    <div class="log" aria-live="polite"><div class="t">Nothing yet.</div></div></div>`);
+  cards.appendChild(logCard);
+  const log = logCard.querySelector('.log');
+  const names = Object.fromEntries(subs.map(s => [s.subtype, s.name]));
+  ctx.subscribe(agent.mtype, 0, [], msg => {
+    if (log.firstChild && log.firstChild.classList.contains('t') && log.children.length === 1) log.innerHTML = '';
+    log.appendChild(h(`<div><span class="t">${esc(msg.ts)}</span><span class="n">${esc(names[msg.subtype] || msg.subtype_name || msg.subtype)}</span>${esc(msg.fields.map(fieldText).join('  '))}</div>`));
+    while (log.children.length > 200) log.firstChild.remove();
+    log.scrollTop = log.scrollHeight;
+  });
+}
+
+function subtypeForm(ctx, st) {
+  const {agent} = ctx;
+  const card = h(`<div class="card"><h3>${esc(st.name)} <span class="st">${agent.mtype},${st.subtype}</span></h3>
+    ${st.description ? `<p class="d">${esc(st.description)}</p>` : ''}</div>`);
+  const inputs = [];
+  (st.input_tlvs || []).forEach((t, i) => {
+    const type = FIELD_TYPES[t.type_id] || t.name;
+    const metaName = t.meta ? ((metaNames[t.type_id] || {})[t.meta] || t.meta) : '';
+    const label = `${type}${t.meta ? `[${metaName}]` : ''}`;
+    const id = `f-${agent.attach_id}-${st.subtype}-${i}`;
+    const f = h(`<div class="field"><label for="${id}"><code>${esc(label)}</code> ${esc(t.description || t.name)}${t.required ? '' : ' (optional)'}${t.unit ? ` [${esc(t.unit)}]` : ''}</label></div>`);
+    let input;
+    if (t.choices && t.choices.length) {
+      input = h(`<select id="${id}">${t.required ? '' : '<option value=""></option>'}${t.choices.map(c => `<option${c === t.default ? ' selected' : ''}>${esc(c)}</option>`).join('')}</select>`);
+    } else if (type === 'Bool') {
+      input = h(`<select id="${id}">${t.required ? '' : '<option value=""></option>'}<option>true</option><option>false</option></select>`);
+    } else if (type === 'Msg') {
+      input = h(`<textarea id="${id}" rows="2" placeholder="${esc(TYPE_HINT.Msg)}"></textarea>`);
+    } else {
+      input = h(`<input id="${id}" class="mono" placeholder="${esc(TYPE_HINT[type] || '')}">`);
+      if (t.default != null) input.value = t.default;
+      if (t.minimum != null) input.dataset.min = t.minimum;
+      if (t.maximum != null) input.dataset.max = t.maximum;
+    }
+    f.appendChild(input); card.appendChild(f);
+    inputs.push({t, type, label, input});
+  });
+  const line = h('<div class="line" hidden></div>');
+  const row = h('<div class="br"><button class="btn p">Send</button><span class="res"></span></div>');
+  card.appendChild(row); card.appendChild(line);
+  row.querySelector('button').onclick = async () => {
+    const res = row.querySelector('.res');
+    const parts = [`${agent.mtype},${st.subtype}`];
+    for (const {t, type, label, input} of inputs) {
+      const v = input.value;
+      if (!v.trim()) {
+        if (t.required) return ctx.result(res, {ok: false, msg: `${t.description || label} is needed`});
+        continue;
+      }
+      const n = Number(v);
+      if (input.dataset.min && n < Number(input.dataset.min)) return ctx.result(res, {ok: false, msg: `${label} is at least ${input.dataset.min}`});
+      if (input.dataset.max && n > Number(input.dataset.max)) return ctx.result(res, {ok: false, msg: `${label} is at most ${input.dataset.max}`});
+      parts.push(`${label} ${fieldValue(type, v)}`);
+    }
+    const text = parts.join(' ');
+    line.hidden = false; line.textContent = text;
+    ctx.result(res, await ctx.send(text));
+  };
+  return card;
+}
+
+// ── start: load the panels, then connect ────────────────────────────────────
+
+(async () => {
+  try {
+    const names = await (await fetch('/panels/index.json')).json();
+    for (const n of names) {
+      await new Promise(resolve => {
+        const s = document.createElement('script'); s.src = `/panels/${n}.js`;
+        s.onload = s.onerror = resolve; document.head.appendChild(s);
+      });
+    }
+  } catch (e) { console.warn('no panels', e); }
+  connect();
+  setInterval(() => { if (connected) listAgents(); }, 15000);
+})();
+</script>
+</body>
+</html>

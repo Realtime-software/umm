@@ -26,7 +26,9 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 .dot{width:8px;height:8px;border-radius:50%;background:var(--border2);flex-shrink:0}
 .dot.on{background:var(--accent)}.dot.off{background:var(--danger)}
 .cl{font-size:11px;color:var(--text3);font-family:var(--mono)}
-.mt{margin-left:auto;font-size:11px;color:var(--text3);font-family:var(--mono)}
+.pg{margin-left:auto;display:flex;gap:12px;font-size:12px}
+.pg a{color:var(--info);text-decoration:none}.pg a:hover{text-decoration:underline}
+.mt{margin-left:14px;font-size:11px;color:var(--text3);font-family:var(--mono)}
 .mt b{color:var(--accent);font-weight:500}
 .main{flex:1;display:flex;flex-direction:row;overflow:hidden}
 .panel{background:var(--surface);border-right:0.5px solid var(--border);display:flex;flex-direction:column;overflow:hidden;min-width:180px}
@@ -131,6 +133,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
     <button class="btn sm" id="btnL" style="white-space:nowrap">Log in</button>
   </div>
   <span class="cl" id="note" style="max-width:340px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap"></span>
+  <nav class="pg" aria-label="Other pages"><a href="/agents" title="A tab for each running agent, with forms for its messages">Agents</a><a href="/feed">Feeds</a><a href="/capabilities">Capabilities</a></nav>
   <div class="mt">messages: <b id="mc">0</b></div>
 </header>
 
@@ -232,7 +235,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
     </div>
 
     <div class="tb" id="tab-tmr">
-      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">Asks the timer agent to fire a message on a schedule.</p>
+      <p style="font-size:11px;color:var(--text3);margin-bottom:10px;line-height:1.5">Asks the timer agent to fire a message on a schedule. For sequences, times on the clock (21:00), every day, and from … until …, use the timer's tab on the <a href="/agents">Agents page</a>.</p>
       <div class="field">
         <label>timer mtype <span style="font-weight:400;color:var(--text3)">(which timer agent to use)</span></label>
         <div style="display:flex;gap:6px;align-items:center">

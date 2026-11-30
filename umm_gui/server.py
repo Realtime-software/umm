@@ -75,6 +75,40 @@ _default_project = Path(__file__).resolve().parents[1] / 'project.conf'
 if _default_project.exists():
     from umm.project import load_project as _load_project
     _load_project(_default_project, names=_names)
+# The supplied examples' names and field names (radio.conf, chess.conf, ...),
+# so the agents page shows and sends their fields by name - Int[index],
+# Char[word] - without the user naming a project file.
+for _example_conf in sorted((Path(__file__).resolve().parents[1] / 'examples').glob('*/*.conf')):
+    try:
+        from umm.project import load_project as _load_project
+        _load_project(_example_conf, names=_names)
+    except Exception as _exc:
+        logger.debug("names in %s not loaded: %s", _example_conf, _exc)
+
+
+def parse_message_line(line: str):
+    """(mtype, subtype, channel, tlvs) from a message written as for the send
+    tool: 'Timer,Request UTime[start] 21:00 Int 1 Msg{Relay,RelayRequest ...}'.
+    Names come from the same files as the send tool's, and the examples'.
+    ValueError if it is not a message."""
+    import contextlib, io
+    from umm.tools import send as _send
+    if _send._NAMES is None:
+        projects = [str(c) for c in sorted(
+            (Path(__file__).resolve().parents[1] / 'examples').glob('*/*.conf'))]
+        with contextlib.redirect_stdout(io.StringIO()):
+            _send._setup_names(None, (), projects)
+    tokens = _send._split_line(line.strip())
+    if not tokens:
+        raise ValueError("empty message")
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):              # send prints as it parses
+        mtype, subtype, channel = _send._msg_head(tokens[0])
+        tlvs = _send.parse_tlv_args(tokens[1:])
+    warnings = [l.strip() for l in out.getvalue().splitlines() if 'WARNING' in l]
+    if warnings:
+        raise ValueError(warnings[0].replace('WARNING: ', ''))
+    return mtype, subtype, channel, tlvs
 
 def _same_origin(origin: Optional[str], host: Optional[str]) -> bool:
     """True if a WebSocket request comes from one of this console's own pages.
@@ -115,6 +149,9 @@ def _subtype_name(mtype: int, subtype: int, channel: int = 0) -> str:
             return ch_name
     n = _names.subtype_name(mtype, subtype)
     return n if n is not None else str(subtype)
+
+RAW_SHOWN = 256      # a Raw field longer than this is shown as its size
+
 
 def format_tlv(tlv: TLV) -> Dict[str, Any]:
     handler   = registry.get_by_id(tlv.type_id)
@@ -160,7 +197,11 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
                             "op":op_text,"value":"","children":children}
             except Exception:
                 pass
-        if handler:
+        if tlv.type_id == 1 and len(tlv.value) > RAW_SHOWN:
+            # a large Raw field (audio, an image): its size, not its bytes, so a
+            # browser is not sent hundreds of kilobytes of hex for every message
+            value_text = f"({len(tlv.value):,} bytes)"
+        elif handler:
             try:
                 value_text = handler.to_text(handler.unpack(tlv.value))
             except Exception:
@@ -562,6 +603,9 @@ class GUIServer:
             "router":        f"{self.umm_host}:{self.umm_port}",
             "attach_id":     str(session.agent.attach_id.id) if session.connected else "—",
             "types":         registry.directory_entries(),
+            # meta word names by type id, so pages can show Int[index], not Int[4]
+            "metas":         {str(t): {str(m): n for m, n in meta_registry.entries_for_type(t)}
+                              for t in sorted({t for t, _, _ in meta_registry.all_entries()})},
             "registrations": [],
             "msg_count":     0,
             **self._who(session),
@@ -585,7 +629,7 @@ class GUIServer:
     # Commands that act on the bus.  From another machine they need a login;
     # "connect" (which moves the whole console server to another router) is
     # never taken from another machine.
-    ACTING = {"send", "timer", "system_shutdown", "set_debug", "set_log_level",
+    ACTING = {"send", "send_text", "timer", "system_shutdown", "set_debug", "set_log_level",
               "connect", "disconnect"}
 
     def _who(self, session: 'ClientSession') -> dict:
@@ -685,6 +729,26 @@ class GUIServer:
                 None, lambda: agent.send(mtype=mtype, subtype=subtype, tlvs=tlv_list,
                                          flags=flags, channel=channel))
             await ws.send(json.dumps({"type":"sent","mtype":mtype,"subtype":subtype}))
+
+        elif action == "send_text":
+            # A message written as for the send tool (the agents page's panels)
+            if not session.connected:
+                await ws.send(json.dumps({"type":"error","msg":"Not connected"}))
+                return
+            line = str(cmd.get("line", ""))
+            try:
+                mtype, subtype, channel, tlvs = parse_message_line(line)
+            except (ValueError, SystemExit) as exc:
+                await ws.send(json.dumps({"type": "send_text_result", "ok": False,
+                                          "id": cmd.get("id"), "line": line,
+                                          "msg": f"Not sent: {exc}"}))
+                return
+            await asyncio.get_event_loop().run_in_executor(
+                None, lambda: agent.send(mtype=mtype, subtype=subtype, tlvs=tlvs or None,
+                                         channel=channel if channel else -1))
+            await ws.send(json.dumps({"type": "send_text_result", "ok": True,
+                                      "id": cmd.get("id"), "line": line,
+                                      "mtype": mtype, "subtype": subtype}))
 
         elif action == "register":
             if not session.connected:
@@ -1234,6 +1298,26 @@ class GUIServer:
                 if chess_path.exists():
                     return html_response(chess_path.read_bytes())
                 return html_response(b'<h1>chess.html not found</h1>', 404)
+
+            elif path in ('/agents', '/agents.html'):
+                page = Path(__file__).parent / 'agents.html'
+                if page.exists():
+                    return html_response(page.read_bytes())
+                return html_response(b'<h1>agents.html not found</h1>', 404)
+
+            elif path == '/panels/index.json':
+                # the agents page's panels: one .js file each in umm_gui/panels
+                pdir = Path(__file__).parent / 'panels'
+                names = sorted(f.stem for f in pdir.glob('*.js')) if pdir.is_dir() else []
+                return json_response(json.dumps(names).encode())
+
+            elif path.startswith('/panels/') and path.endswith('.js'):
+                pdir = (Path(__file__).parent / 'panels').resolve()
+                candidate = (pdir / path[len('/panels/'):]).resolve()
+                if candidate.parent == pdir and candidate.exists():
+                    return respond(candidate.read_bytes(), 200,
+                                   'application/javascript; charset=utf-8')
+                return html_response(b'<h1>Not found</h1>', 404)
 
             elif path in ('/capabilities', '/capability_viewer.html'):
                 if cap_viewer_path.exists():

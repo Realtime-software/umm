@@ -10,6 +10,48 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## Not yet released
+
+### New
+
+- **Internet radio example** (`./runumm start radio`, examples/radio):
+  capture a station as 10-second AudioChunk messages, play it back as one
+  unbroken stream on a web page, transcribe each chunk with Whisper, and
+  ask for the audio around a word ("send me Australia, from 30 seconds
+  before to a minute after"), with the router finding the word.
+- **The agents page** (http://localhost:8765/agents, linked from the
+  console): a tab for each running agent, with a form for each message it
+  takes, built from its capability, and its messages as they pass. The
+  timer, switch, relay, bridge, radio and feed agents have tabs of their own:
+  the timer's sends a message later, as a sequence, every day, or from one
+  time until another (a relay rule from 21:00 until 23:00). A new agent
+  needs only a capability to get a tab, and one JavaScript file in
+  umm_gui/panels for a tab of its own design (Volume 3, section 2.3).
+- **Times on the clock**: a UTime can be written `21:00` (the next 21:00),
+  `"tomorrow 21:00"` or `"2026-12-01 21:00"`, in the send tool, the console
+  and init.conf.
+- **Every day at the same time**: the timer's `Int[days] N` repeats a
+  message every N days at the same clock time, unmoved by the clocks
+  changing.
+- **Capabilities for forms**: a field can give its meta word, a default,
+  the values it may take and its range; unused, they are left out, so
+  older tools see the capability as before.
+- **An agent's own Python**: `python = ...` in an agent's umm.conf section
+  runs that agent with another interpreter, for packages the rest of UMM
+  does not need.
+
+### Changed
+
+- The console shows a Raw field over 256 bytes as its size, not its bytes.
+
+### Fixed
+
+- The send tool's `--project` now loads the project's `[meta]` names, so
+  fields such as `Char[word]` are sent with their meta. Before, loading
+  project.conf failed on its `[colors]` section and stopped every project
+  file after it from loading.
+
+
 ## 1.1.0 - 30 November 2026
 
 ### New
