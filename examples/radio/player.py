@@ -64,8 +64,11 @@ PAGE = """<!doctype html>
 <audio id="a" controls preload="none" src="/stream"></audio>
 <div id="title"></div><div id="log"><i>Transcripts appear here.</i></div>
 <script>
-let seen=0;
+let seen=0, codec=null;
 async function poll(){try{const s=await (await fetch('/status')).json();
+ const a=document.getElementById('a');
+ if(codec&&s.codec&&s.codec!==codec&&!a.paused){a.src='/stream?'+Date.now();a.play();}
+ if(s.codec)codec=s.codec;
  document.getElementById('what').textContent=s.what+' \\u00b7 '+s.chunks+' chunks received';
  document.getElementById('title').textContent=s.title?('Now playing: '+s.title):'';
  const log=document.getElementById('log');
@@ -101,12 +104,18 @@ class Player:
         c = chunk_from(fields(msg))
         if c is None:
             return
-        self.codec = self.codec or c['codec']
         if c['title']:
             self.title = c['title']
         self.chunks += 1
         audio = c['audio']
         with self.lock:
+            if self.codec and c['codec'] != self.codec:
+                # a new source in another format: end each listener's stream, so
+                # its page starts a new one (with the new format) from here
+                self.recent.clear()
+                for q in list(self.listeners):
+                    q.put(None)
+            self.codec = c['codec']
             self.recent.append(audio)
             for q in list(self.listeners):
                 q.put(audio)
@@ -156,6 +165,7 @@ class Player:
                     self.wfile.write(body)
                 elif path == '/status':
                     body = json.dumps({'what': player.what(), 'title': player.title,
+                                       'codec': player.codec,
                                        'chunks': player.chunks,
                                        'texts': list(player.texts)}).encode()
                     self.send_response(200)
@@ -182,7 +192,10 @@ class Player:
                 self.end_headers()
                 try:
                     while True:
-                        self.wfile.write(q.get())
+                        audio = q.get()
+                        if audio is None:            # the format changed: start again
+                            break
+                        self.wfile.write(audio)
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError, OSError):
                     pass

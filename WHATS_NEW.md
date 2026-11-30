@@ -20,6 +20,13 @@ Startup Guide, section 1.6, has the details.
   gives the transcriber that Python in umm.local.conf. `./runumm setup`
   shows whether it is installed.
 
+- **Change station while the radio runs.** The capture agent is set by
+  messages instead of command-line options: Radio,Listen with a URL starts
+  listening to it (stopping the old one), Radio,Stop stops, and
+  CaptureState says what it is doing. Its tab on the agents page has a URL
+  box with Listen and Stop. Its start-up station is a startup_msg line in
+  umm.conf. `--source`, `--chunk`, `--loop` and `--fast` are gone; local
+  files are played only from a folder given with `--files`.
 - **A clip can wait for several words.** Each ClipRequest adds a word to
   its clip number, and the clip is sent when any of them is said; each word
   has its own times before and after. ClipCancel with a Char[word] removes

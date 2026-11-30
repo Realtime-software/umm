@@ -3,7 +3,8 @@
    numbered as in examples/radio/radio.conf. */
 (() => {
   const META = {index: 4, seq: 1100, duration: 1101, bitrate: 1102, codec: 1103, title: 1104,
-                text: 1106, word: 1107, before: 1108, after: 1109, station: 1110};
+                text: 1106, word: 1107, before: 1108, after: 1109, station: 1110,
+                state: 1112, stationName: 1113};
   // the message's sender is its origin (attach_id is the page's own attach)
   const fromThis = (ctx, msg) => String(msg.origin).split('.').pop() === String(ctx.agent.attach_id);
   const header = (ctx, extra = '') => ctx.h(`<div><h1>${ctx.esc(ctx.agent.name)}</h1>
@@ -18,14 +19,61 @@
   UMM.panel({
     name: 'radiocapture', what: ['RadioCapture'],
     render(ctx) {
-      const {el, h, esc} = ctx;
-      el.appendChild(header(ctx, ctx.cap && ctx.cap.instance ? `<br>Source: <code>${esc(ctx.cap.instance)}</code>` : ''));
+      const {el, h, esc, agent} = ctx;
+      const M = agent.mtype;
+      el.appendChild(header(ctx));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
+      let station = null, current = '';
+
+      const src = h(`<div class="card wide"><h3>Source</h3>
+        <p class="d">An internet radio stream or playlist (MP3 or AAC). Listening to a new one stops the old;
+        the player, transcriber and clips carry on with the new station.</p>
+        <div class="fr"><div class="field" style="flex:5"><label for="cu">Stream or playlist URL</label>
+          <input id="cu" class="mono" list="cu-recent" placeholder="https://stream.example.com/live.mp3"></div>
+          <div class="field"><label for="cc">Chunk (seconds)</label><input id="cc" class="mono" value="10"></div></div>
+        <datalist id="cu-recent"></datalist>
+        <div class="br"><button class="btn p go">Listen</button><button class="btn d stop">Stop</button>
+          <span class="res"></span></div>
+        <div class="line keep" hidden></div>
+        <p class="hint keephint" hidden>That lasts until the agent restarts. To make it the agent's source every time it
+        starts, put the line above in its section of umm.local.conf.</p></div>`);
+      cards.appendChild(src);
+      const url = src.querySelector('#cu'), res = src.querySelector('.res');
+      const RECENT = 'umm-radio-recent';
+      const recent = () => { try { return JSON.parse(localStorage.getItem(RECENT) || '[]'); } catch { return []; } };
+      const remember = u => { try { localStorage.setItem(RECENT, JSON.stringify([u, ...recent().filter(x => x !== u)].slice(0, 10))); } catch {} drawRecent(); };
+      const drawRecent = () => { src.querySelector('#cu-recent').innerHTML = recent().map(u => `<option value="${esc(u)}"></option>`).join(''); };
+      drawRecent();
+      const q = v => '"' + String(v).replace(/"/g, '%22') + '"';
+      src.querySelector('.go').onclick = async () => {
+        const u = url.value.trim();
+        if (!u) return ctx.result(res, {ok: false, msg: 'Give the stream or playlist URL'});
+        if (station == null) return ctx.result(res, {ok: false, msg: 'The agent has not said which station it is yet'});
+        const secs = Number(src.querySelector('#cc').value) || 10;
+        const line = `${M},102 Int[index] ${station} Char[url] ${q(u)}` + (secs !== 10 ? ` Int[duration-ms] ${Math.round(secs * 1000)}` : '');
+        const r = await ctx.send(line);
+        ctx.result(res, r);
+        if (r.ok) {
+          remember(u);
+          const keep = src.querySelector('.keep'); keep.hidden = false;
+          keep.textContent = `[agent.radio-capture]\nstartup_msg = Radio,Listen Int[index] ${station} Char[url] ${q(u)}`;
+          keep.style.whiteSpace = 'pre-wrap';
+          src.querySelector('.keephint').hidden = false;
+        }
+      };
+      url.onkeydown = e => { if (e.key === 'Enter') src.querySelector('.go').click(); };
+      src.querySelector('.stop').onclick = async () => {
+        if (station == null) return;
+        ctx.result(res, await ctx.send(`${M},103 Int[index] ${station}`));
+      };
+
       const now = h(`<div class="card wide"><h3>On air</h3>
         <table class="tbl"><tbody>
+          <tr><th>State</th><td class="state">asking…</td></tr>
+          <tr><th>Source</th><td class="mono url">-</td></tr>
+          <tr><th>Station</th><td class="name">-</td></tr>
           <tr><th>Now playing</th><td class="title">-</td></tr>
-          <tr><th>Station</th><td class="mono st">-</td></tr>
-          <tr><th>Last chunk</th><td class="mono last">waiting for the next chunk…</td></tr>
+          <tr><th>Last chunk</th><td class="mono last">-</td></tr>
           <tr><th>Format</th><td class="mono fmt">-</td></tr>
         </tbody></table>
         <div class="br listen"></div></div>`);
@@ -35,16 +83,26 @@
       listen.innerHTML = ps.length
         ? ps.map(p => p.cap.instance ? `<a class="btn" href="${esc(p.cap.instance)}" target="_blank" rel="noopener">Listen: ${esc(p.a.name)}</a>` : '').join('')
         : '<span class="hint">No player is running: <code>./runumm start radio-player</code></span>';
+      const set = (cls, v) => { now.querySelector('.' + cls).textContent = v; };
+      ctx.subscribe(M, 105, [], msg => {
+        if (!fromThis(ctx, msg)) return;
+        station = msg.get('Int', META.index);
+        const state = msg.get('Char', META.state) || '';
+        current = msg.get('Char', 2) || '';
+        now.querySelector('.state').innerHTML = `<span class="pill${state === 'listening' ? ' on' : (/^failed/.test(state) ? ' warn' : '')}">${esc(state)}</span>`;
+        set('url', current || '-');
+        set('name', msg.get('Char', META.stationName) || '-');
+        if (msg.get('Char', META.title)) set('title', msg.get('Char', META.title));
+        if (!url.value && current) url.value = current;
+      }).then(() => ctx.send(`${M},104`));
       let count = 0;
-      ctx.subscribe(5500, 101, [], msg => {
+      ctx.subscribe(M, 101, [], msg => {
         if (!fromThis(ctx, msg)) return;
         count++;
         const g = (t, m) => msg.get(t, m);
-        now.querySelector('.title').textContent = g('Char', META.title) || '(the station sends no title)';
-        now.querySelector('.st').textContent = g('Int', META.index);
-        now.querySelector('.last').textContent =
-          `chunk ${g('Int', META.seq)} at ${msg.ts}, ${(g('Int', META.duration) / 1000).toFixed(1)} s · ${count} since this page opened`;
-        now.querySelector('.fmt').textContent = `${g('Char', META.codec)} ${g('Int', META.bitrate)} kbit/s`;
+        set('title', g('Char', META.title) || '(the station sends no title)');
+        set('last', `chunk ${g('Int', META.seq)} at ${msg.ts}, ${(g('Int', META.duration) / 1000).toFixed(1)} s · ${count} since this page opened`);
+        set('fmt', `${g('Char', META.codec)} ${g('Int', META.bitrate)} kbit/s`);
       });
       more(ctx);
     },

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -204,6 +205,69 @@ class ClipperTest(unittest.TestCase):
         self.assertEqual(self.clipper.clips, {})
 
 
+class CaptureTest(unittest.TestCase):
+    """The capture agent: what it plays is set by Listen and Stop messages."""
+
+    def setUp(self):
+        from examples.radio.capture import Capture
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.files = Path(self.tmp.name).resolve()
+        # 1.5 s of AAC: 65 frames of 1024 samples at 44.1 kHz
+        (self.files / 'talk.aac').write_bytes(b''.join(adts_frame() for _ in range(65)))
+        self.agent = FakeAgent()
+        self.cap = Capture(self.agent, common.MT_RADIO, 3, files=self.files, quiet=True)
+
+    def states(self):
+        return [f[('Char', common.META_STATE)] for mt, st, f in self.agent.sent
+                if st == common.CAPTURE_STATE]
+
+    def chunks(self):
+        return [f for mt, st, f in self.agent.sent if st == common.AUDIO_CHUNK]
+
+    def wait_for(self, state, seconds=5):
+        end = time.time() + seconds
+        while time.time() < end and state not in self.states():
+            time.sleep(0.05)
+        self.assertIn(state, self.states())
+
+    def test_a_file_in_its_folder_plays_then_ends(self):
+        self.cap.listen('talk.aac', chunk=1.0)
+        self.wait_for('ended')
+        chunks = self.chunks()
+        self.assertEqual([c[('Int', common.META_SEQ)] for c in chunks], [1, 2])
+        self.assertTrue(all(c[('Int', INT_META_INDEX)] == 3 for c in chunks))
+        self.assertEqual(self.states()[0], 'connecting')
+
+    def failed(self, seconds=3):
+        end = time.time() + seconds
+        while time.time() < end:
+            bad = [x for x in self.states() if x.startswith('failed')]
+            if bad:
+                return bad[-1]
+            time.sleep(0.05)
+        self.fail(f'no failure reported: {self.states()}')
+
+    def test_files_outside_its_folder_are_refused(self):
+        for path in ('/etc/passwd', '../talk.aac', 'nothing.aac'):
+            self.agent.sent.clear()
+            self.cap.listen(path)
+            self.assertIn('file', self.failed(), path)
+            self.assertEqual(self.chunks(), [], path)
+
+    def test_no_files_at_all_without_a_folder(self):
+        from examples.radio.capture import Capture
+        cap = Capture(self.agent, common.MT_RADIO, 3, files=None, quiet=True)
+        cap.listen(str(self.files / 'talk.aac'))
+        self.assertIn('--files', self.failed())
+
+    def test_stop_stops_and_says_so(self):
+        self.cap.listen('talk.aac', chunk=1.0)
+        self.cap.stop()
+        time.sleep(1.8)
+        self.assertEqual(self.chunks(), [])
+        self.assertEqual(self.states()[-1], 'stopped')
+
 class SendProjectMetaTest(unittest.TestCase):
 
     def test_send_tool_knows_a_projects_meta_names(self):
@@ -236,8 +300,10 @@ class RadioConfigTest(unittest.TestCase):
         cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
         self.assertIn('Layout,LayoutStatus',
                       [m.raw_line for m in cfg.groups['railway'].startup_messages])
-        for name in ('radio-capture', 'radio-player', 'radio-transcriber', 'radio-clipper'):
+        for name in ('radio-player', 'radio-transcriber', 'radio-clipper'):
             self.assertEqual(cfg.agents[name].startup_messages, [], name)
+        (listen,) = cfg.agents['radio-capture'].startup_messages
+        self.assertTrue(listen.startswith('Radio,Listen Int[index] 1 Char[url] "https://'), listen)
 
     def test_setup_whisper_points_the_transcriber_at_its_python(self):
         with tempfile.TemporaryDirectory() as tmp:

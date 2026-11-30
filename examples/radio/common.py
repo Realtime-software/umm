@@ -11,6 +11,13 @@ subscribers can match any of them by name wherever it is):
   5500 Radio      101 AudioChunk   Int[index] station  Int[seq]  UTime[start]
                                    Int[duration-ms]  Int[bitrate]  Char[codec]
                                    Char[title]  Raw[audio]
+                  102 Listen       Int[index] station  Char[url]  [Int[duration-ms]]
+                                   [Bool[loop]]
+                  103 Stop         Int[index] station
+                  104 CaptureStatus [Int[index] station]
+                  105 CaptureState Int[index] station  Char[state]  Char[url]
+                                   Char[title]  Char[station-name]  Int[seq]
+                                   Int[duration-ms]
   5501 Transcript 101 Transcript   Int[index] station  Int[seq]  UTime[start]
                                    Int[duration-ms]  Char[text]
   5502 Clip       101 ClipRequest  Int[index] clip  Char[word]  Int[before]
@@ -42,6 +49,10 @@ MT_TRANSCRIPT = 5501
 MT_CLIP       = 5502
 
 AUDIO_CHUNK   = 101
+LISTEN        = 102     # to the capture agent: listen to this source
+STOP          = 103     # to the capture agent: stop listening
+CAPTURE_STATUS = 104    # to the capture agent: say what you are doing
+CAPTURE_STATE = 105     # from the capture agent: what it is doing
 TRANSCRIPT    = 101
 CLIP_REQUEST  = 101
 CLIP_CANCEL   = 102
@@ -63,6 +74,9 @@ META_WORD      = 1107   # Char: the word or phrase a clip waits for
 META_BEFORE    = 1108   # Int: seconds of audio to send from before the match
 META_AFTER     = 1109   # Int: seconds to keep sending after the match
 META_STATION   = 1110   # Int: the station, where Int[index] is a clip
+META_LOOP      = 1111   # Bool: play a file again when it ends
+META_STATE     = 1112   # Char: what the capture agent is doing
+META_STATION_NAME = 1113  # Char: the station's own name for itself
 
 INT, CHAR, RAW, UTIME = IntType(), StringType(), RawType(), UTimeType()
 
@@ -244,9 +258,39 @@ def _caps():
         'capture': lambda mtype, source: make_capability(
             what='RadioCapture', instance=source, mtype=mtype,
             description='Listens to an internet radio station and publishes it as '
-                        'AudioChunk messages, each a whole number of the stream\'s frames.',
-            subtypes=[SubtypeSpec(AUDIO_CHUNK, 'AudioChunk', 'A few seconds of the station.',
-                                  'out', output_tlvs=chunk)]),
+                        'AudioChunk messages, each a whole number of the stream\'s frames. '
+                        'Listen and Stop change what it listens to while it runs.',
+            subtypes=[
+                SubtypeSpec(LISTEN, 'Listen', 'Stop the current source and listen to this one.',
+                            'in', input_tlvs=[
+                                T(2, 'Int', 'Which station agent: its --station.',
+                                  meta=INT_META_INDEX, default='1'),
+                                T(8, 'Char', 'Stream or playlist URL (http or https), or a '
+                                             'file in the agent\'s --files folder.', meta=2),
+                                T(2, 'Int', 'Chunk length.', unit='ms', meta=META_DURATION,
+                                  required=False, default='10000', minimum=1000, maximum=60000),
+                                T(7, 'Bool', 'Play a file again when it ends.', meta=META_LOOP,
+                                  required=False)]),
+                SubtypeSpec(STOP, 'Stop', 'Stop listening; the agent stays attached.', 'in',
+                            input_tlvs=[T(2, 'Int', 'Which station agent.',
+                                          meta=INT_META_INDEX, default='1')]),
+                SubtypeSpec(CAPTURE_STATUS, 'CaptureStatus', 'Ask what it is doing.', 'in',
+                            response_subtype=CAPTURE_STATE,
+                            input_tlvs=[T(2, 'Int', 'Which station agent (empty: all).',
+                                          meta=INT_META_INDEX, required=False)]),
+                SubtypeSpec(CAPTURE_STATE, 'CaptureState', 'What it is doing: on every change, '
+                            'and for CaptureStatus.', 'out', output_tlvs=[
+                                chunk[0],
+                                T(8, 'Char', 'connecting, listening, reconnecting, stopped, '
+                                             'ended, or failed: why.', meta=META_STATE),
+                                T(8, 'Char', 'The source.', meta=2),
+                                T(8, 'Char', 'Now playing.', meta=META_TITLE),
+                                T(8, 'Char', 'The station\'s name for itself.',
+                                  meta=META_STATION_NAME),
+                                T(2, 'Int', 'The last chunk sent.', meta=META_SEQ),
+                                T(2, 'Int', 'Chunk length.', unit='ms', meta=META_DURATION)]),
+                SubtypeSpec(AUDIO_CHUNK, 'AudioChunk', 'A few seconds of the station.',
+                            'out', output_tlvs=chunk)]),
         'player': lambda mtype, url: make_capability(
             what='RadioPlayer', instance=url, mtype=mtype,
             description='Puts AudioChunk messages back together as one unbroken stream, '

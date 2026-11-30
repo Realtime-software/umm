@@ -48,15 +48,30 @@ Watch the messages with the parser:
 
     ./runumm start parser -- --project examples/radio/radio.conf
 
-To use another station, set the capture's options in umm.local.conf:
+To listen to another station while it runs, send the capture agent a Listen
+(or use its tab on the agents page, which has Listen and Stop buttons):
+
+    ./runumm start send -- 'Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"'
+    ./runumm start send -- 'Radio,Stop Int[index] 1'
+
+The player, transcriber and clip agent carry on with the new station.  The
+station it starts with is the Listen in its startup_msg line, sent each time
+it attaches; put your own in umm.local.conf to change it:
 
     [agent.radio-capture]
-    options = --station 1 --source http://host/stream.mp3 --quiet
+    startup_msg = Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
 
-The source can be an Icecast or Shoutcast URL, a .m3u or .pls playlist, or a
-local MP3 or AAC file (`--loop` to repeat it).  HLS streams (.m3u8) are not
-handled by this prototype.  More stations are more capture agents, each with
-its own `--station` number; the transcriber and clipper take them all.
+The source can be an Icecast or Shoutcast URL, or a .m3u or .pls playlist.
+HLS streams (.m3u8) are not handled.  A local MP3 or AAC file is played only
+from a folder given with --files (Listen is a message anyone may send):
+
+    [agent.radio-capture]
+    options = --station 1 --quiet --files /path/to/audio
+
+then Char[url] "talk.aac", and Bool[loop] true to repeat it.  More stations
+are more capture agents, each with its own --station number and startup_msg;
+the transcriber and clipper take them all.  For a station not in English,
+give the transcriber --model base: base.en understands English only.
 
 
 ## Whisper
@@ -86,6 +101,9 @@ Every field after the first has a meta word, so a subscription can match any
 of them by name, wherever it is.  radio.conf names them for the parser and the
 send tool.
 
+    5500,102 Listen       Int[index] station  Char[url]  [Int[duration-ms]]  [Bool[loop]]
+    5500,103 Stop         Int[index] station
+    5500,104 CaptureStatus [Int[index] station]   (the answer is 105 CaptureState)
     5500,101 AudioChunk   Int[index] station  Int[seq]  UTime[start]  Int[duration-ms]
                           Int[bitrate]  Char[codec]  Char[title]  Raw[audio]
     5501,101 Transcript   Int[index] station  Int[seq]  UTime[start]  Int[duration-ms]
