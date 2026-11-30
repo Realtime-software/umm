@@ -1,0 +1,298 @@
+"""
+examples/radio/common.py
+========================
+What the radio agents share: their message types, the meta words that name
+their fields, helpers to build and read those fields, and the frame splitter
+that cuts an MP3 or AAC stream into chunks that join up again seamlessly.
+
+Messages (field order as sent; every field but the first carries a meta, so
+subscribers can match any of them by name wherever it is):
+
+  5500 Radio      101 AudioChunk   Int[index] station  Int[seq]  UTime[start]
+                                   Int[duration-ms]  Int[bitrate]  Char[codec]
+                                   Char[title]  Raw[audio]
+  5501 Transcript 101 Transcript   Int[index] station  Int[seq]  UTime[start]
+                                   Int[duration-ms]  Char[text]
+  5502 Clip       101 ClipRequest  Int[index] clip  Char[word]  Int[before]
+                                   Int[after]  [Int[station]]
+                  102 ClipCancel   Int[index] clip
+                  103 ClipStatus   -
+                  104 ClipList     JSON
+                  105 ClipAudio    Int[index] clip  Int[station] + AudioChunk's fields
+                  106 ClipText     Int[index] clip  Int[station] + Transcript's fields
+                  107 ClipMatch    Int[index] clip  Int[station]  Int[seq]
+                                   Char[word]  Char[text]
+
+A chunk is a whole number of the stream's own frames, so chunks played one
+after another sound exactly like the stream: nothing is decoded or encoded.
+"""
+
+from __future__ import annotations
+
+import struct
+from typing import Dict, Iterator, List, Optional, Tuple
+
+from umm.core.registry import registry
+from umm.core.tlv import decode_all
+from umm.core.meta import INT_META_INDEX, UTIME_META_START
+from umm.types.builtin import IntType, StringType, RawType, UTimeType
+
+MT_RADIO      = 5500
+MT_TRANSCRIPT = 5501
+MT_CLIP       = 5502
+
+AUDIO_CHUNK   = 101
+TRANSCRIPT    = 101
+CLIP_REQUEST  = 101
+CLIP_CANCEL   = 102
+CLIP_STATUS   = 103
+CLIP_LIST     = 104
+CLIP_AUDIO    = 105
+CLIP_TEXT     = 106
+CLIP_MATCH    = 107
+
+# Application meta words (named in examples/radio/radio.conf [meta])
+META_SEQ       = 1100   # Int: chunk number, from 1, per capture run
+META_DURATION  = 1101   # Int: chunk length in milliseconds
+META_BITRATE   = 1102   # Int: kbit/s
+META_CODEC     = 1103   # Char: mp3 or aac
+META_TITLE     = 1104   # Char: the station's "now playing" title
+META_AUDIO     = 1105   # Raw: the chunk's frames
+META_TEXT      = 1106   # Char: what was said in the chunk
+META_WORD      = 1107   # Char: the word or phrase a clip waits for
+META_BEFORE    = 1108   # Int: seconds of audio to send from before the match
+META_AFTER     = 1109   # Int: seconds to keep sending after the match
+META_STATION   = 1110   # Int: the station, where Int[index] is a clip
+
+INT, CHAR, RAW, UTIME = IntType(), StringType(), RawType(), UTimeType()
+
+
+# ── fields ─────────────────────────────────────────────────────────────────────
+
+def fields(msg) -> Dict[Tuple[str, int], object]:
+    """A message's fields keyed by (type name, meta): the first of each wins."""
+    out: Dict[Tuple[str, int], object] = {}
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        h = registry.get_by_id(t.type_id)
+        if h is None:
+            continue
+        key = (h.TYPE_NAME, t.meta)
+        if key not in out:
+            try:
+                out[key] = h.unpack(t.value)
+            except Exception:
+                pass
+    return out
+
+
+def chunk_tlvs(station: int, seq: int, start: float, duration_ms: int,
+               bitrate: int, codec: str, title: str, audio: bytes) -> list:
+    return [INT.make_tlv(station, meta=INT_META_INDEX),
+            INT.make_tlv(seq, meta=META_SEQ),
+            UTIME.make_tlv(start, meta=UTIME_META_START),
+            INT.make_tlv(duration_ms, meta=META_DURATION),
+            INT.make_tlv(bitrate, meta=META_BITRATE),
+            CHAR.make_tlv(codec, meta=META_CODEC),
+            CHAR.make_tlv(title, meta=META_TITLE),
+            RAW.make_tlv(audio, meta=META_AUDIO)]
+
+
+def text_tlvs(station: int, seq: int, start: float, duration_ms: int, text: str) -> list:
+    return [INT.make_tlv(station, meta=INT_META_INDEX),
+            INT.make_tlv(seq, meta=META_SEQ),
+            UTIME.make_tlv(start, meta=UTIME_META_START),
+            INT.make_tlv(duration_ms, meta=META_DURATION),
+            CHAR.make_tlv(text, meta=META_TEXT)]
+
+
+def chunk_from(f: dict) -> Optional[dict]:
+    """The chunk in an AudioChunk's or a ClipAudio's fields, or None."""
+    audio = f.get(('Raw', META_AUDIO))
+    seq = f.get(('Int', META_SEQ))
+    if audio is None or seq is None:
+        return None
+    return {'station': f.get(('Int', META_STATION), f.get(('Int', INT_META_INDEX), 0)),
+            'seq': seq, 'start': f.get(('UTime', UTIME_META_START), 0.0),
+            'duration_ms': f.get(('Int', META_DURATION), 0),
+            'bitrate': f.get(('Int', META_BITRATE), 0),
+            'codec': f.get(('Char', META_CODEC), ''),
+            'title': f.get(('Char', META_TITLE), ''), 'audio': audio}
+
+
+# ── frames ─────────────────────────────────────────────────────────────────────
+
+_MP3_BITRATES = {   # (MPEG-1?, layer) -> kbit/s by index
+    (True, 3):  [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+    (True, 2):  [0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+    (False, 3): [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+    (False, 2): [0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+}
+_MP3_RATES = {3: [44100, 48000, 32000], 2: [22050, 24000, 16000], 0: [11025, 12000, 8000]}
+_AAC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050,
+              16000, 12000, 11025, 8000, 7350]
+
+
+def frame_at(buf: bytes, i: int) -> Optional[Tuple[int, float, str]]:
+    """(length in bytes, duration in seconds, codec) of a frame at buf[i], or None."""
+    if i + 7 > len(buf) or buf[i] != 0xFF or (buf[i + 1] & 0xE0) != 0xE0:
+        return None
+    b1, b2 = buf[i + 1], buf[i + 2]
+    if (b1 & 0xF6) == 0xF0:                                # AAC in ADTS
+        sr = (b2 >> 2) & 0x0F
+        if sr >= len(_AAC_RATES):
+            return None
+        length = ((buf[i + 3] & 3) << 11) | (buf[i + 4] << 3) | (buf[i + 5] >> 5)
+        if length < 7:
+            return None
+        blocks = (buf[i + 6] & 3) + 1
+        return length, 1024 * blocks / _AAC_RATES[sr], 'aac'
+    version, layer = (b1 >> 3) & 3, 4 - ((b1 >> 1) & 3)   # layer bits 01 = III, 10 = II
+    if version == 1 or layer not in (2, 3):                # reserved, or layer I
+        return None
+    mpeg1 = version == 3
+    bi, si, pad = b2 >> 4, (b2 >> 2) & 3, (b2 >> 1) & 1
+    if bi in (0, 15) or si == 3:
+        return None
+    kbps, rate = _MP3_BITRATES[(mpeg1, layer)][bi], _MP3_RATES[version][si]
+    if layer == 3 and not mpeg1:
+        length, samples = 72 * kbps * 1000 // rate + pad, 576
+    else:
+        length, samples = 144 * kbps * 1000 // rate + pad, 1152
+    return length, samples / rate, 'mp3'
+
+
+class FrameSplitter:
+    """Feed it stream bytes; it gives back whole frames, resyncing past junk.
+
+    A frame is accepted only when another frame header follows it, so a stray
+    0xFF in the data or a broken frame after a dropout is skipped, not passed on.
+    """
+
+    def __init__(self) -> None:
+        self.buf = b''
+        self.skipped = 0
+        self._started = False
+
+    def feed(self, data: bytes) -> Iterator[Tuple[bytes, float, str]]:
+        self.buf += data
+        if not self._started:
+            if len(self.buf) < 10:
+                return
+            if self.buf[:3] == b'ID3':                     # tag at the start of a file
+                size = 10 + ((self.buf[6] & 0x7F) << 21 | (self.buf[7] & 0x7F) << 14
+                             | (self.buf[8] & 0x7F) << 7 | (self.buf[9] & 0x7F))
+                if len(self.buf) < size:
+                    return
+                self.buf = self.buf[size:]
+            self._started = True
+        i, buf = 0, self.buf
+        while True:
+            f = frame_at(buf, i)
+            if f is None:
+                if i + 7 > len(buf):
+                    break
+                i += 1
+                self.skipped += 1
+                continue
+            length, dur, codec = f
+            end = i + length
+            if end + 7 > len(buf):
+                break                                      # wait for the next header
+            if frame_at(buf, end) is None or frame_at(buf, end)[2] != codec:
+                i += 1
+                self.skipped += 1
+                continue
+            yield buf[i:end], dur, codec
+            i = end
+        self.buf = buf[i:]
+
+
+def frames_of(data: bytes) -> List[Tuple[bytes, float, str]]:
+    """Every whole frame in a chunk's audio, which holds nothing but frames."""
+    out, i = [], 0
+    while i < len(data):
+        f = frame_at(data, i)
+        if f is None or i + f[0] > len(data):
+            i += 1
+            continue
+        out.append((data[i:i + f[0]], f[1], f[2]))
+        i += f[0]
+    return out
+
+
+# ── capabilities: what each agent tells the console and anyone who asks ──────
+
+MT_PLAYER = 5503        # the player sends nothing: its mtype only names it
+
+
+def _caps():
+    from umm.capability import make_capability, SubtypeSpec, TLVSpec
+    T = TLVSpec
+    chunk = [T(2, 'Int', 'Station.', meta=INT_META_INDEX),
+             T(2, 'Int', 'Chunk number, from 1.', meta=META_SEQ),
+             T(9, 'UTime', 'When its first sound went out.', meta=UTIME_META_START),
+             T(2, 'Int', 'Length.', unit='ms', meta=META_DURATION),
+             T(2, 'Int', 'Bitrate.', unit='kbit/s', meta=META_BITRATE),
+             T(8, 'Char', 'mp3 or aac.', meta=META_CODEC),
+             T(8, 'Char', 'The station\'s now-playing title.', meta=META_TITLE),
+             T(1, 'Raw', 'The chunk: whole frames of the stream.', meta=META_AUDIO)]
+    text = chunk[:4] + [T(8, 'Char', 'What was said.', meta=META_TEXT)]
+    clip_id = T(2, 'Int', 'Clip number: whoever listens for it gets the clip.',
+                meta=INT_META_INDEX, default='7')
+    station = T(2, 'Int', 'The station.', meta=META_STATION)
+    return {
+        'capture': lambda mtype, source: make_capability(
+            what='RadioCapture', instance=source, mtype=mtype,
+            description='Listens to an internet radio station and publishes it as '
+                        'AudioChunk messages, each a whole number of the stream\'s frames.',
+            subtypes=[SubtypeSpec(AUDIO_CHUNK, 'AudioChunk', 'A few seconds of the station.',
+                                  'out', output_tlvs=chunk)]),
+        'player': lambda mtype, url: make_capability(
+            what='RadioPlayer', instance=url, mtype=mtype,
+            description='Puts AudioChunk messages back together as one unbroken stream, '
+                        'and plays it on a web page.' + (f' Listen at {url}' if url else ''),
+            subtypes=[]),
+        'transcriber': lambda mtype, model: make_capability(
+            what='RadioTranscriber', instance=model, mtype=mtype,
+            description='Writes down what was said in each AudioChunk, with Whisper on '
+                        'this machine.',
+            subtypes=[SubtypeSpec(TRANSCRIPT, 'Transcript', 'What was said in one chunk: '
+                                  'the same station, seq and start as its AudioChunk.',
+                                  'out', output_tlvs=text)]),
+        'clipper': lambda mtype: make_capability(
+            what='RadioClipper', mtype=mtype,
+            description='Keeps the last few minutes of every station; when the router finds '
+                        'a word in a transcript, sends the audio and transcripts around it.',
+            subtypes=[
+                SubtypeSpec(CLIP_REQUEST, 'ClipRequest', 'Wait for a word, and send the audio '
+                            'around it each time it is said.', 'in', input_tlvs=[
+                                clip_id,
+                                T(8, 'Char', 'The word or words (case is ignored).', meta=META_WORD),
+                                T(2, 'Int', 'Seconds of audio from before it.', unit='s',
+                                  meta=META_BEFORE, default='30', minimum=0),
+                                T(2, 'Int', 'Seconds to keep sending after it.', unit='s',
+                                  meta=META_AFTER, default='60', minimum=0),
+                                T(2, 'Int', 'Only this station.', meta=META_STATION,
+                                  required=False)]),
+                SubtypeSpec(CLIP_CANCEL, 'ClipCancel', 'Stop waiting for a clip\'s word.', 'in',
+                            input_tlvs=[clip_id]),
+                SubtypeSpec(CLIP_STATUS, 'ClipStatus', 'Ask for the clips.', 'in',
+                            response_subtype=CLIP_LIST),
+                SubtypeSpec(CLIP_LIST, 'ClipList', 'The clips asked for, as JSON.', 'out',
+                            output_tlvs=[T(18, 'JSON', 'clip, word, before, after, station, '
+                                                       'matches, sending.')]),
+                SubtypeSpec(CLIP_AUDIO, 'ClipAudio', 'Audio of a clip.', 'out',
+                            output_tlvs=[clip_id, station] + chunk[1:]),
+                SubtypeSpec(CLIP_TEXT, 'ClipText', 'A transcript in a clip.', 'out',
+                            output_tlvs=[clip_id, station] + text[1:]),
+                SubtypeSpec(CLIP_MATCH, 'ClipMatch', 'The word was said.', 'out',
+                            output_tlvs=[clip_id, station, chunk[1],
+                                         T(8, 'Char', 'The word.', meta=META_WORD),
+                                         T(8, 'Char', 'What was said.', meta=META_TEXT)]),
+            ]),
+    }
+
+
+def capability(kind: str, *args):
+    """The capability of one of the radio agents: capture, player, transcriber, clipper."""
+    return _caps()[kind](*args)
