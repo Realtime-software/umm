@@ -8,7 +8,7 @@ supervisor, parser, database, feed, inter-router bridge), a web console, two wor
 demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
 C implementation of the router and client library.
 
-This is release 1.2.1 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
+This is release 1.2.2 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
 what each release changes.
 
 The manuals are a separate download, **Manuals.zip**, alongside this project:

@@ -10,6 +10,20 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.2.2 - 30 November 2026
+
+### Changed
+
+- `./runumm setup all` offers to install Whisper for the radio transcriber
+  too, in its own section (it asks separately, as it is large and has a
+  Python of its own); `./runumm setup whisper` still does it alone.
+- Whisper's environment is made in `~/.umm/whisper`, outside the project,
+  so every copy of UMM shares it and a new release finds it: `setup
+  whisper` then only points that copy's transcriber at it.
+  (`UMM_WHISPER_HOME` puts it elsewhere.) In 1.2.1 it was `.venv-whisper`
+  in the project, which an upgrade left behind.
+
+
 ## 1.2.1 - 30 November 2026
 
 ### New
