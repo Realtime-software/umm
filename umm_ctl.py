@@ -481,6 +481,7 @@ class AgentDef:
     is_router:     bool          = False  # True → this agent IS the router (gets --port/--id/--host instead of --router/--port)
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
+    python:        Optional[str] = None   # this agent's own interpreter (else [settings] python)
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
     # Runtime state
@@ -971,6 +972,9 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         # is_router: explicit in config, or auto-detected for the built-in Python router
         is_router    = s.get('router',     'false').lower() in ('true','1','yes')
         identity     = s.get('identity', '').strip() or None
+        agent_python = s.get('python', '').strip() or None
+        if agent_python and not Path(agent_python).is_absolute() and os.sep in agent_python:
+            agent_python = str(Path(__file__).parent / agent_python)
         if module == 'umm.router':
             is_router = True
 
@@ -993,6 +997,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             is_router     = is_router,
             pid_file      = pid_file,
             identity      = identity,
+            python        = agent_python,
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
             startup_messages = [v.strip() for k, v in s.items()
@@ -1311,8 +1316,8 @@ class ProcessManager:
                 cmd += extra_args
             return cmd
 
-        # Standard: python3 -m module
-        cmd = [cfg.python, '-m', mod]
+        # Standard: python3 -m module (with the agent's own python, if it has one)
+        cmd = [agent.python or cfg.python, '-m', mod]
 
         # Router gets --port, --id, and optionally --host
         if agent.is_router:
@@ -2765,7 +2770,7 @@ def cmd_version(cfg: Config) -> None:
     for agent in cfg.agents.values():
         if agent.status() != 'running':
             continue
-        cmd = [cfg.python, '-m', agent.module, '--version']
+        cmd = [agent.python or cfg.python, '-m', agent.module, '--version']
         try:
             result = __import__('subprocess').run(
                 cmd, capture_output=True, text=True, timeout=5)
