@@ -80,13 +80,18 @@ The transcriber needs faster-whisper. It is large (about 100 MB, and the
 model is downloaded the first time: base.en about 150 MB) and is made only for
 Python 3.9 to 3.14, so it gets a Python of its own:
 
-    ./runumm setup whisper
+    ./runumm setup whisper        (setup all offers it too)
 
-finds a Python it can use, makes .venv-whisper with it, installs
-faster-whisper there, and sets the transcriber's python in umm.local.conf:
+finds a Python it can use, makes a virtual environment with it in
+~/.umm/whisper (outside the project, so every copy and every new release
+uses the same one), installs faster-whisper there, and sets the
+transcriber's python in umm.local.conf:
 
     [agent.radio-transcriber]
-    python = .venv-whisper/bin/python3
+    python = /Users/you/.umm/whisper/bin/python3
+
+In a new release, setup whisper finds it and only adds that line.
+UMM_WHISPER_HOME puts it somewhere else.
 
 Without Whisper the transcriber says so and stops; the other agents run.
 

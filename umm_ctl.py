@@ -2450,8 +2450,17 @@ def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
 # faster-whisper (the radio transcriber) is large, and its packages are built
 # for a range of Pythons that lags the newest; so it gets a Python of its own.
 WHISPER_AGENT  = 'radio-transcriber'
-WHISPER_VENV   = '.venv-whisper'
 WHISPER_PYTHON = ((3, 9), (3, 14))          # versions with every package it needs
+
+
+def _whisper_home() -> Path:
+    """Where the Whisper environment lives: outside any one copy of UMM, so a
+    new release finds it there (~/.umm/whisper; UMM_WHISPER_HOME to move it)."""
+    return Path(os.environ.get('UMM_WHISPER_HOME') or Path.home() / '.umm' / 'whisper')
+
+
+def _whisper_venv_python() -> Path:
+    return _whisper_home() / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
 
 
 def _whisper_python(cfg: Config) -> str:
@@ -2459,9 +2468,21 @@ def _whisper_python(cfg: Config) -> str:
     return (agent.python if agent and agent.python else cfg.python)
 
 
+WHISPER_DECLINED = 2      # _setup_whisper: the user said no (not a failure)
+
+
+def _use_whisper(cfg: Config, vpy: Path) -> None:
+    local = _set_local_python(cfg, str(vpy), section=f'agent.{WHISPER_AGENT}')
+    ok(f"The transcriber will run with {vpy}")
+    info(f"(python = ... under [agent.{WHISPER_AGENT}] in {local.name}; start it with "
+         f"./runumm start {WHISPER_AGENT}, or ./runumm start radio)")
+
+
 def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
-    """runumm setup whisper: faster-whisper for the radio transcriber, in a
-    virtual environment of its own, which the transcriber is told to use."""
+    """runumm setup whisper (and setup all): faster-whisper for the radio
+    transcriber, in a virtual environment of its own outside the project,
+    shared by every copy of UMM, which the transcriber is told to use.
+    0 done (or already there), 1 failed, WHISPER_DECLINED."""
     head("Whisper, for the radio transcriber")
     lo, hi = WHISPER_PYTHON
     span = f"{lo[0]}.{lo[1]} to {hi[0]}.{hi[1]}"
@@ -2469,9 +2490,19 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     if _has_module(current, 'faster_whisper'):
         ok(f"faster-whisper is installed for the transcriber's Python ({current})")
         return 0
+    venv, vpy = _whisper_home(), _whisper_venv_python()
+    if vpy.exists() and _has_module(str(vpy), 'faster_whisper'):
+        # set up already, by this copy or another: this copy need only use it
+        print(f"  The Whisper environment is already set up, in {venv}.")
+        if check:
+            print("  (runumm setup whisper points this copy's transcriber at it)")
+            return 1
+        _use_whisper(cfg, vpy)
+        return 0
     print(f"  faster-whisper is not installed for the transcriber's Python ({current}).")
     print(f"  It needs Python {span}, and is about 100 MB; its model (base.en, about")
     print(f"  150 MB) is downloaded the first time the transcriber starts.")
+    print(f"  It goes in {venv}, outside the project, so new releases use it too.")
     if check:
         return 1
     # a Python it can be installed for: the transcriber's own, or one on the PATH
@@ -2492,12 +2523,11 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
             info(f"Install Python {hi[0]}.{hi[1]} (or any from {span}), then run this again")
         return 1
     path, v = base
-    venv = UMM_ROOT / WHISPER_VENV
-    vpy = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
-    if not _ask(f"Make {WHISPER_VENV}/ with Python {'.'.join(map(str, v))} and install "
+    if not _ask(f"Make {venv} with Python {'.'.join(map(str, v))} and install "
                 f"faster-whisper into it (about 100 MB)?", True, yes):
-        return 1
+        return WHISPER_DECLINED
     if not vpy.exists():
+        venv.parent.mkdir(parents=True, exist_ok=True)
         r = subprocess.run([path, '-m', 'venv', str(venv)])
         if r.returncode != 0 or not vpy.exists():
             err("Could not make the virtual environment")
@@ -2506,11 +2536,7 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     if r.returncode != 0 or not _has_module(str(vpy), 'faster_whisper'):
         err("pip could not install faster-whisper")
         return 1
-    rel = os.path.relpath(str(vpy), str(UMM_ROOT))
-    local = _set_local_python(cfg, rel, section=f'agent.{WHISPER_AGENT}')
-    ok(f"The transcriber will run with {rel} (python = {rel} under "
-       f"[agent.{WHISPER_AGENT}] in {local.name})")
-    info(f"Start it with:  ./runumm restart {WHISPER_AGENT}   (or ./runumm start radio)")
+    _use_whisper(cfg, vpy)
     return 0
 
 
@@ -2518,7 +2544,8 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
     if target == 'whisper':
-        return _setup_whisper(cfg, yes, '--check' in extra)
+        r = _setup_whisper(cfg, yes, '--check' in extra)
+        return 0 if r == WHISPER_DECLINED else r
     every = target == 'all'
     if check:
         yes = False
@@ -2594,10 +2621,15 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
                 problems += 1
     if not every:
         print("  (runumm setup all installs the optional ones too)")
-    whisper = _has_module(_whisper_python(cfg), 'faster_whisper')
-    print(f"  {'faster-whisper':<24} {GREEN if whisper else ''}"
-          f"{'installed' if whisper else 'not installed':<14}{RESET}  for the radio transcriber"
-          + ('' if whisper else ': runumm setup whisper (large: it has a Python of its own)'))
+    if every:
+        # Whisper is in setup all too: its own section, as it has its own Python
+        if _setup_whisper(cfg, yes, check) == 1 and not check:
+            problems += 1
+    else:
+        whisper = _has_module(_whisper_python(cfg), 'faster_whisper')
+        print(f"  {'faster-whisper':<24} {GREEN if whisper else ''}"
+              f"{'installed' if whisper else 'not installed':<14}{RESET}  for the radio transcriber"
+              + ('' if whisper else ': runumm setup all, or setup whisper'))
 
     # 4  Compiled parts
     head("Compiled parts")
@@ -3412,6 +3444,7 @@ Commands:
                       ones too; --yes answers yes), build the C, Rust and COBOL
                       parts whose tools are installed; check = report only
   setup whisper       Whisper for the radio transcriber, in a Python of its own
+                      (setup all offers it too)
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start

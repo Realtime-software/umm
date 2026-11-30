@@ -26,8 +26,9 @@ versions, so it gets a Python of its own:
 
     ./runumm setup whisper
 
-makes .venv-whisper with a suitable Python, installs faster-whisper there,
-and sets python = ... for this agent in umm.local.conf.  The model is
+makes a virtual environment with a suitable Python in ~/.umm/whisper,
+outside the project so new releases use it too, installs faster-whisper
+there, and sets python = ... for this agent in umm.local.conf.  The model is
 downloaded the first time (base.en about 150 MB).
 
 --engine script reads the text for each chunk, one line per chunk, from
