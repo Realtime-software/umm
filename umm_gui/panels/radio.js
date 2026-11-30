@@ -106,13 +106,14 @@
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
 
       const add = h(`<div class="card"><h3>Wait for a word</h3>
-        <p class="d">Each time it is said, the audio from before it to after it goes to whoever listens for the clip's number.</p>
+        <p class="d">Each time it is said, the audio from before it to after it goes to whoever listens for the clip's number.
+        A clip can wait for several words: add each one with the same number.</p>
         <div class="fr"><div class="field" style="flex:3"><label for="cw">Word or words</label><input id="cw" placeholder="Australia"></div>
           <div class="field"><label for="cn">Clip number</label><input id="cn" class="mono" value="7"></div></div>
         <div class="fr"><div class="field"><label for="cb">Seconds before</label><input id="cb" class="mono" value="30"></div>
           <div class="field"><label for="ca">Seconds after</label><input id="ca" class="mono" value="60"></div>
           <div class="field"><label for="cs">Station (empty = all)</label><input id="cs" class="mono"></div></div>
-        <div class="br"><button class="btn p">Wait for it</button><span class="res"></span></div>
+        <div class="br"><button class="btn p">Add the word</button><span class="res"></span></div>
         <p class="hint" style="margin-top:8px">To hear a clip:<br><code class="cmd">python3 -m examples.radio.player --clip 7 --http 8901</code><br>then open http://localhost:8901/</p></div>`);
       cards.appendChild(add);
       const v = id => add.querySelector(id).value.trim();
@@ -122,11 +123,14 @@
         if (!v('#cw')) return ctx.result(res, {ok: false, msg: 'Write the word to wait for'});
         let line = `${C},101 Int[index] ${v('#cn')} Char[1107] "${v('#cw').replace(/"/g, "'")}" Int[1108] ${v('#cb') || 0} Int[1109] ${v('#ca') || 0}`;
         if (v('#cs')) line += ` Int[1110] ${v('#cs')}`;
-        ctx.result(res, await ctx.send(line));
+        const r = await ctx.send(line);
+        ctx.result(res, r);
+        if (r.ok) add.querySelector('#cw').value = '';
         setTimeout(ask, 400);
       };
+      add.querySelector('#cw').onkeydown = e => { if (e.key === 'Enter') add.querySelector('button').click(); };
 
-      const list = h(`<div class="card"><h3>Words waited for</h3>
+      const list = h(`<div class="card"><h3>Clips and their words</h3>
         <table class="tbl"><thead><tr><th>Clip</th><th>Word</th><th>Before / after</th><th>Matches</th><th></th></tr></thead>
         <tbody><tr><td colspan="5" class="hint">Asking…</td></tr></tbody></table>
         <div class="br"><button class="btn sm">Ask again</button></div></div>`);
@@ -137,12 +141,25 @@
       ctx.subscribe(C, 104, [], msg => {
         let clips = []; try { clips = JSON.parse(msg.get('JSON') || '[]'); } catch {}
         body.innerHTML = clips.length ? '' : '<tr><td colspan="5" class="hint">None.</td></tr>';
+        const q = w => '"' + String(w).replace(/"/g, "'") + '"';
+        let last = null;
         for (const c of clips) {
-          const tr = h(`<tr><td class="mono">${esc(c.clip)}</td><td>${esc(c.word)}${c.station != null ? ` <span class="pill">station ${esc(c.station)}</span>` : ''}</td>
+          if (c.clip !== last) {                     // a clip's heading row: stop all its words
+            last = c.clip;
+            const n = clips.filter(x => x.clip === c.clip).length;
+            const head = h(`<tr><td class="mono"><b>${esc(c.clip)}</b></td>
+              <td colspan="2" class="hint">${n} word${n === 1 ? '' : 's'}${c.sending && c.sending.length ? ' <span class="pill on">sending</span>' : ''}</td>
+              <td></td><td><button class="btn sm d">Stop clip</button></td></tr>`);
+            head.querySelector('button').onclick = async () => { await ctx.send(`${C},102 Int[index] ${c.clip}`); setTimeout(ask, 300); };
+            body.appendChild(head);
+          }
+          const tr = h(`<tr><td></td><td>${esc(c.word)}${c.station != null ? ` <span class="pill">station ${esc(c.station)}</span>` : ''}</td>
             <td class="mono">${esc(c.before)} s / ${esc(c.after)} s</td>
-            <td>${esc(c.matches)}${c.sending && c.sending.length ? ' <span class="pill on">sending</span>' : ''}</td>
-            <td><button class="btn sm d">Stop</button></td></tr>`);
-          tr.querySelector('button').onclick = async () => { await ctx.send(`${C},102 Int[index] ${c.clip}`); setTimeout(ask, 300); };
+            <td>${esc(c.matches)}</td>
+            <td><button class="btn sm">Remove</button></td></tr>`);
+          tr.querySelector('button').onclick = async () => {
+            await ctx.send(`${C},102 Int[index] ${c.clip} Char[1107] ${q(c.word)}`); setTimeout(ask, 300);
+          };
           body.appendChild(tr);
         }
       }).then(ask);

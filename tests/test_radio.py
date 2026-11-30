@@ -164,6 +164,39 @@ class ClipperTest(unittest.TestCase):
                  if st == common.CLIP_TEXT]
         self.assertEqual(texts, ['in Australia'])
 
+    def word(self, word, before=0, after=0, cancel=False):
+        tlvs = [INT.make_tlv(7, meta=INT_META_INDEX), CHAR.make_tlv(word, meta=common.META_WORD)]
+        if cancel:
+            return self.clipper.on_cancel(msg(tlvs))
+        self.clipper.on_request(msg(tlvs + [INT.make_tlv(before, meta=common.META_BEFORE),
+                                            INT.make_tlv(after, meta=common.META_AFTER)]))
+
+    def test_a_clip_waits_for_any_of_its_words(self):
+        self.word('Australia')
+        self.word('cricket')
+        words = {c[3][0].value for c in self.agent.regs.values()}
+        self.assertEqual(words, {b'Australia\x00', b'cricket\x00'})
+        by_word = {c[3][0].value: c[2] for c in self.agent.regs.values()}
+        by_word[b'cricket\x00'](self.transcript(3, 'the cricket'))
+        by_word[b'Australia\x00'](self.transcript(5, 'in Australia'))
+        self.assertEqual(self.audio_sent(), [3, 5])          # one clip, both words
+
+    def test_words_are_removed_one_at_a_time(self):
+        self.word('Australia')
+        self.word('cricket')
+        self.word('Australia', cancel=True)
+        self.assertEqual([c[3][0].value for c in self.agent.regs.values()], [b'cricket\x00'])
+        self.assertIn(7, self.clipper.clips)
+        self.word('cricket', cancel=True)
+        self.assertEqual(self.clipper.clips, {})
+
+    def test_the_same_word_again_changes_its_times(self):
+        self.word('Australia', 5, 5)
+        self.word('australia', 20, 40)
+        self.assertEqual(len(self.agent.regs), 1)
+        (req,) = self.clipper.clips[7].values()
+        self.assertEqual((req['before'], req['after']), (20, 40))
+
     def test_cancel_drops_the_subscription(self):
         self.request(0, 0)
         self.clipper.on_cancel(msg([INT.make_tlv(7, meta=INT_META_INDEX)]))

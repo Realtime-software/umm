@@ -32,7 +32,11 @@ before it is mentioned to a minute after:
     ./runumm start send -- --project examples/radio/radio.conf \
         Clip,ClipRequest Int[index] 7 Char[word] "Australia" Int[before] 30 Int[after] 60
 
-and listen to clip 7 (its own page on another port, and a file):
+To wait for more words on the same clip, send a ClipRequest for each with
+the same Int[index]: the clip is sent when any of them is said.  ClipCancel
+with a Char[word] removes that word, without one the whole clip.
+
+Listen to clip 7 (its own page on another port, and a file):
 
     python3 -m examples.radio.player --clip 7 --http 8901 --out australia.mp3
 
@@ -87,7 +91,7 @@ send tool.
     5501,101 Transcript   Int[index] station  Int[seq]  UTime[start]  Int[duration-ms]
                           Char[text]
     5502,101 ClipRequest  Int[index] clip  Char[word]  Int[before]  Int[after]  [Int[station]]
-    5502,102 ClipCancel   Int[index] clip
+    5502,102 ClipCancel   Int[index] clip  [Char[word]]   (no word: all the clip's words)
     5502,103 ClipStatus   (the answer is 104 ClipList, JSON)
     5502,105 ClipAudio    Int[index] clip  Int[station]  then AudioChunk's fields
     5502,106 ClipText     Int[index] clip  Int[station]  then Transcript's fields

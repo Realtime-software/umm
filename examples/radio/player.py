@@ -190,7 +190,14 @@ class Player:
                     with player.lock:
                         player.listeners.discard(q)
 
-        server = ThreadingHTTPServer((self.args.http_host, self.args.http), Handler)
+        try:
+            server = ThreadingHTTPServer((self.args.http_host, self.args.http), Handler)
+        except OSError as exc:
+            # exit 0: restarting would meet the same port, so runumm leaves it stopped
+            print(f"[PLAYER] cannot open the web page on port {self.args.http}: {exc.strerror}. "
+                  f"Another player may be using it: give this one --http with another port "
+                  f"(--http 0 for no page)", flush=True)
+            sys.exit(0)
         server.daemon_threads = True
         threading.Thread(target=server.serve_forever, daemon=True).start()
         print(f"[PLAYER] listen at http://{self.args.http_host}:{self.args.http}/", flush=True)

@@ -15,7 +15,7 @@ subscribers can match any of them by name wherever it is):
                                    Int[duration-ms]  Char[text]
   5502 Clip       101 ClipRequest  Int[index] clip  Char[word]  Int[before]
                                    Int[after]  [Int[station]]
-                  102 ClipCancel   Int[index] clip
+                  102 ClipCancel   Int[index] clip  [Char[word]]
                   103 ClipStatus   -
                   104 ClipList     JSON
                   105 ClipAudio    Int[index] clip  Int[station] + AudioChunk's fields
@@ -264,8 +264,10 @@ def _caps():
             description='Keeps the last few minutes of every station; when the router finds '
                         'a word in a transcript, sends the audio and transcripts around it.',
             subtypes=[
-                SubtypeSpec(CLIP_REQUEST, 'ClipRequest', 'Wait for a word, and send the audio '
-                            'around it each time it is said.', 'in', input_tlvs=[
+                SubtypeSpec(CLIP_REQUEST, 'ClipRequest', 'Add a word to a clip: the audio '
+                            'around it is sent each time it is said. A clip can wait for '
+                            'several words; the same word again changes its times.', 'in',
+                            input_tlvs=[
                                 clip_id,
                                 T(8, 'Char', 'The word or words (case is ignored).', meta=META_WORD),
                                 T(2, 'Int', 'Seconds of audio from before it.', unit='s',
@@ -274,8 +276,11 @@ def _caps():
                                   meta=META_AFTER, default='60', minimum=0),
                                 T(2, 'Int', 'Only this station.', meta=META_STATION,
                                   required=False)]),
-                SubtypeSpec(CLIP_CANCEL, 'ClipCancel', 'Stop waiting for a clip\'s word.', 'in',
-                            input_tlvs=[clip_id]),
+                SubtypeSpec(CLIP_CANCEL, 'ClipCancel', 'Stop waiting for one of a clip\'s '
+                            'words, or (with no word) for all of them.', 'in',
+                            input_tlvs=[clip_id, T(8, 'Char', 'The word to stop waiting for '
+                                                   '(empty: every word of the clip).',
+                                                   meta=META_WORD, required=False)]),
                 SubtypeSpec(CLIP_STATUS, 'ClipStatus', 'Ask for the clips.', 'in',
                             response_subtype=CLIP_LIST),
                 SubtypeSpec(CLIP_LIST, 'ClipList', 'The clips asked for, as JSON.', 'out',

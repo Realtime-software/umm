@@ -20,8 +20,16 @@ Startup Guide, section 1.6, has the details.
   gives the transcriber that Python in umm.local.conf. `./runumm setup`
   shows whether it is installed.
 
+- **A clip can wait for several words.** Each ClipRequest adds a word to
+  its clip number, and the clip is sent when any of them is said; each word
+  has its own times before and after. ClipCancel with a Char[word] removes
+  just that word. The clip agent's tab lists the words under their clip.
+
 ### Fixed
 
+- The radio player says plainly when its web page's port is taken (by
+  another player, say) and how to choose another, instead of failing with
+  a traceback and being restarted.
 - The railway group's last start-up message (Layout,LayoutStatus) had
   ended up under [agent.radio-clipper] in umm.conf, so it was sent when the
   clip agent attached (with a warning in the log) and not when the railway
