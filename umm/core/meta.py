@@ -91,6 +91,7 @@ INT_META_SUBTYPE     = 10  # a subtype
 INT_META_TO_CHANNEL  = 11  # the channel to send on
 INT_META_TO_MTYPE    = 12  # the message type to send as
 INT_META_TO_SUBTYPE  = 13  # the subtype to send as
+INT_META_DAYS        = 14  # every N days at the same time on the clock (the timer)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
@@ -181,6 +182,7 @@ class MetaRegistry:
             self.register(tid, INT_META_TO_CHANNEL, "to-channel")
             self.register(tid, INT_META_TO_MTYPE,   "to-mtype")
             self.register(tid, INT_META_TO_SUBTYPE, "to-subtype")
+            self.register(tid, INT_META_DAYS, "days")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME

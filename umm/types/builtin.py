@@ -407,14 +407,39 @@ class UTimeType(BaseUMMType):
                 value).isoformat(timespec='milliseconds')
 
     def from_text(self, text: str) -> float:
+        """Seconds (a relative time: "5", "0.5s"), or an absolute time on
+        this machine's clock: "2026-11-30T21:00:00", "2026-11-30 21:00",
+        "today 21:00", "tomorrow 21:00", or a time of day alone, "21:00" or
+        "21:00:30", which is the next time the clock shows it."""
         import datetime
+        text = text.strip().strip('"\'')
         # Accept plain number as seconds
         try:
             return float(text.rstrip('s'))
         except ValueError:
             pass
-        dt = datetime.datetime.fromisoformat(text)
+        words = text.lower().split()
+        if words and words[0] in ('today', 'tomorrow') and len(words) == 2:
+            day = datetime.date.today() + datetime.timedelta(days=words[0] == 'tomorrow')
+            return datetime.datetime.combine(day, self._clock(words[1])).timestamp()
+        if ':' in text and '-' not in text and len(words) == 1:
+            now = datetime.datetime.now()
+            at = datetime.datetime.combine(now.date(), self._clock(text))
+            if at <= now:                        # gone today: the same time tomorrow
+                at = datetime.datetime.combine(now.date() + datetime.timedelta(days=1),
+                                               self._clock(text))
+            return at.timestamp()
+        dt = datetime.datetime.fromisoformat(text.replace(' ', 'T', 1) if ' ' in text else text)
         return dt.timestamp()
+
+    @staticmethod
+    def _clock(text: str):
+        """A time of day: "21:00" or "21:00:30"."""
+        import datetime
+        parts = text.split(':')
+        if len(parts) not in (2, 3) or not all(p.isdigit() for p in parts):
+            raise ValueError(f"not a time of day: {text!r} (use 21:00 or 21:00:30)")
+        return datetime.time(*map(int, parts))
 
 
 # ── Metadata ──────────────────────────────────────────────────────────────────

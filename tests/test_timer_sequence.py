@@ -95,6 +95,24 @@ class TimerSequenceTest(unittest.TestCase):
         self.request('UTime[start] 0.5 UTime 0.2 Int 3 Msg{20,1}')
         self.assertTimes(self.collect(1.3), [(1, 0.5), (1, 0.7), (1, 0.9)])
 
+    # -- every day at the same time (Int[days]) --------------------------------
+
+    def test_days_fires_at_its_start_and_is_confirmed(self):
+        self.request('UTime[start] 0.3 Int[days] 1 Msg{20,1}')
+        self.assertTimes(self.collect(0.8), [(1, 0.3)])          # the next one is tomorrow
+        self.assertEqual(len(self.refs), 1)
+        self.assertEqual(self.errors, [])
+        send_cancel = send.parse_message(f'Timer,Cancel Int {self.refs[0]}')
+        self.agent.send(mtype=send_cancel[0], subtype=send_cancel[1], tlvs=send_cancel[2])
+
+    def test_days_needs_a_start_and_one_message(self):
+        self.request('Int[days] 1 Msg{20,1}')
+        self.request('UTime[start] 1 Int[days] 1 Msg{20,1} Msg{20,2}')
+        time.sleep(0.5)
+        self.assertEqual(len(self.errors), 2, self.errors)
+        self.assertIn('UTime[start]', self.errors[0])
+        self.assertIn('one Msg', self.errors[1])
+
     # -- sequences -----------------------------------------------------------
 
     def test_sequence_with_its_own_gaps(self):

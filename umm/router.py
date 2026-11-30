@@ -575,7 +575,8 @@ def router_subtypes() -> List[dict]:
                        T(INT, 'observers', 'Receivers attached with MONITOR.')],
           responds_to=120),
     ]
-    return [asdict(s) for s in specs]
+    from .capability import compact
+    return compact([asdict(s) for s in specs])
 
 
 def router_notes(max_queue: int, write_timeout: float, max_msg_size: int,

@@ -91,7 +91,7 @@ from __future__ import annotations
 import json
 import threading
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field, fields, asdict
 from typing import Callable, Dict, List, Optional
 
 # ── subtype constants ─────────────────────────────────────────────────────────
@@ -142,6 +142,24 @@ def mtype_range_description(mtype: int) -> str:
 
 # ── descriptor dataclasses ────────────────────────────────────────────────────
 
+# Keys added for forms (2026-11-30), left out of a capability's JSON while they
+# hold their defaults: so a capability that does not use them is exactly what
+# it was before, and what the C router and older agents send.
+_OPTIONAL_EMPTY = {'meta': 0, 'default': None, 'choices': [], 'minimum': None,
+                   'maximum': None, 'gui_panel': ''}
+
+
+def compact(value):
+    """A capability's dict (or a list of them) without the optional keys that
+    hold their defaults."""
+    if isinstance(value, list):
+        return [compact(v) for v in value]
+    if isinstance(value, dict):
+        return {k: compact(v) for k, v in value.items()
+                if not (k in _OPTIONAL_EMPTY and v == _OPTIONAL_EMPTY[k])}
+    return value
+
+
 @dataclass
 class TLVSpec:
     """Describes one TLV field in a message."""
@@ -153,6 +171,14 @@ class TLVSpec:
     unit:        str       = ""
     operators:   List[str] = field(default_factory=list)
     notes:       str       = ""
+    # For forms that build the message (the console's agents page): the
+    # field's meta word, a value to start with, the values it may take,
+    # and its range.  All optional; a form falls back to a plain field.
+    meta:        int       = 0
+    default:     Optional[str] = None
+    choices:     List[str] = field(default_factory=list)
+    minimum:     Optional[float] = None
+    maximum:     Optional[float] = None
 
 
 @dataclass
@@ -201,22 +227,30 @@ class AgentCapability:
     author:      str               = ""
     notes:       str               = ""
     attach_id:   str               = ""   # stamped at response time
+    gui_panel:   str               = ""   # the agents page's panel for it ("" = its what)
 
     def to_json(self, indent: int = 2) -> str:
-        return json.dumps(asdict(self), indent=indent)
+        return json.dumps(compact(asdict(self)), indent=indent)
 
     @classmethod
     def from_json(cls, text: str) -> "AgentCapability":
         d = json.loads(text)
+
+        def known(kind, values):
+            # keys this version knows: a capability from a newer agent (one
+            # across a bridge, say) may carry fields this one has not heard of
+            names = {f.name for f in fields(kind)}
+            return {k: v for k, v in values.items() if k in names}
+
         subtypes = []
         for s in d.get("subtypes", []):
-            in_tlvs  = [TLVSpec(**t) for t in s.pop("input_tlvs",  [])]
-            out_tlvs = [TLVSpec(**t) for t in s.pop("output_tlvs", [])]
-            subtypes.append(SubtypeSpec(**s,
+            in_tlvs  = [TLVSpec(**known(TLVSpec, t)) for t in s.pop("input_tlvs",  [])]
+            out_tlvs = [TLVSpec(**known(TLVSpec, t)) for t in s.pop("output_tlvs", [])]
+            subtypes.append(SubtypeSpec(**known(SubtypeSpec, s),
                                         input_tlvs=in_tlvs,
                                         output_tlvs=out_tlvs))
         d.pop("subtypes", None)
-        return cls(**d, subtypes=subtypes)
+        return cls(**known(cls, d), subtypes=subtypes)
 
     def subtype_spec(self, subtype: int) -> Optional[SubtypeSpec]:
         for s in self.subtypes:
@@ -236,7 +270,8 @@ def make_capability(what: str, mtype: int, description: str,
                     instance: str = "",
                     version:  str = "1.0",
                     author:   str = "",
-                    notes:    str = "") -> AgentCapability:
+                    notes:    str = "",
+                    gui_panel: str = "") -> AgentCapability:
     """
     Build an AgentCapability.
 
@@ -253,6 +288,7 @@ def make_capability(what: str, mtype: int, description: str,
         version     = version,
         author      = author,
         notes       = notes,
+        gui_panel   = gui_panel,
     )
 
 
@@ -658,17 +694,22 @@ TIMER_CAPABILITY = make_capability(
             response_subtype = 103,     # timer responds on subtype=103 (Confirmed)
             description      = "Schedule a message to fire at a future time or repeatedly.",
             input_tlvs  = [
-                TLVSpec(type_id=9,  name="UTime", required=True,  unit="seconds",
-                        description="Fire interval or absolute start time. "
-                                    "Values < 1,000,000,000 = relative seconds from now."),
-                TLVSpec(type_id=2,  name="Int",   required=True,
-                        description="Repeat count. 0 = forever, 1 = once, N = N times."),
+                TLVSpec(type_id=9,  name="UTime", required=False, unit="seconds", meta=1,
+                        description="UTime[start]: when to start - seconds from now, or a "
+                                    "time on the clock (21:00, tomorrow 21:00, "
+                                    "2026-12-01 21:00). Without it the first message goes "
+                                    "one interval from now (a sequence starts at once)."),
                 TLVSpec(type_id=9,  name="UTime", required=False, unit="seconds",
-                        description="UTime[start] (meta 1): start delay, or an absolute "
-                                    "start time. Without it the first message goes one "
-                                    "interval from now (a sequence starts at once)."),
+                        description="Repeat interval in seconds. Values < 1,000,000,000 "
+                                    "are relative; an absolute time here is the start."),
+                TLVSpec(type_id=2,  name="Int",   required=False, default="1",
+                        description="Repeat count. 0 = forever, 1 = once, N = N times."),
+                TLVSpec(type_id=2,  name="Int",   required=False, meta=14, minimum=1,
+                        description="Int[days]: repeat every N days at the time of day "
+                                    "UTime[start] gives, on this machine's clock (so a "
+                                    "change of the clocks does not move it)."),
                 TLVSpec(type_id=11, name="Msg",   required=True,
-                        description="Message to fire: mtype(4 bytes NBO) + subtype(4 bytes NBO) + TLV payload.",
+                        description="Message to fire: mtype,subtype then its fields.",
                         notes="The entire inner message is re-sent unchanged each time. "
                               "Several Msg fields make a sequence: a UTime after each "
                               "is the gap before the next (the interval if none); "

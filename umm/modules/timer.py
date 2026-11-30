@@ -27,6 +27,13 @@ unless a UTime[start] is given.  A flashing light, from send:
 Each message is due a fixed time after the previous one was *due*, so the
 delays in sending never add up, and one Int(ref) cancels the lot.
 
+Every day at the same time: Int[days] N (meta "days") repeats a message every
+N days at the time on this machine's clock that UTime[start] gives, so the
+clocks going forward or back an hour do not move it.  Int(count) is still the
+number of times (0 or none = until cancelled):
+
+    Timer,Request UTime[start] 21:00 Int[days] 1 Msg{Relay,RelayRequest ...}
+
 The timer service responds with the timer reference number (Int) on
 mtype=MT_TIMER, subtype=ST_CONFIRMED (103), or an error on subtype=ST_ERROR (104).
 
@@ -86,7 +93,7 @@ from ..capability import CapabilityMixin, TIMER_CAPABILITY
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_MSGREF
 from ..core.messages import MType, SType, UMMMsg, UTime, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
-from ..core.meta import UTIME_META_START
+from ..core.meta import UTIME_META_START, INT_META_DAYS
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
 
 logger = logging.getLogger(__name__)
@@ -106,6 +113,18 @@ RELATIVE_TIME = 1_000_000_000   # ~ year 2001; anything before this = relative
 
 MAX_TIMERS    = 256
 MAX_STEPS     = 64     # messages in one sequence
+
+
+def _next_day(due: float, days: int, now: float) -> float:
+    """The same time on this machine's clock, *days* days after *due*, and
+    after *now*: a day is not always 24 hours when the clocks change."""
+    import datetime
+    at = datetime.datetime.fromtimestamp(due)
+    while True:
+        at += datetime.timedelta(days=days)
+        t = at.timestamp()
+        if t > now:
+            return t
 
 
 # ── timer entry ───────────────────────────────────────────────────────────────
@@ -131,6 +150,7 @@ class TimerEntry:
     req_msg_id:   int = 0        # original request msg_id for cancel-by-msgref
     req_origin_router: int = 0   # router id of the agent that requested the timer
     req_origin_id:     int = 0   # agent id of the agent that requested the timer
+    days:         int = 0        # Int[days]: every N days at the same clock time
 
     @property
     def interval(self) -> float:
@@ -234,6 +254,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         got_start    = False
         got_interval = False
         got_count    = False
+        days         = 0
 
         if not msg.tdata.value:
             self._send_error("Empty timer request", msg)
@@ -260,6 +281,9 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     interval     = ts
                     got_interval = True
 
+            elif int_handler and tlv.type_id == TLV_INT and tlv.meta == INT_META_DAYS:
+                days = struct.unpack('!i', tlv.value)[0]
+
             elif int_handler and tlv.type_id == TLV_INT:
                 count     = struct.unpack('!i', tlv.value)[0]
                 got_count = True
@@ -284,7 +308,21 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._send_error(f"Invalid count {count} - use 0 for continuous, positive integer for fixed repeat", msg)
             return
 
-        if len(steps) == 1:
+        if days:
+            if days < 0:
+                self._send_error(f"Invalid Int[days] {days}: every how many days, 1 or more", msg)
+                return
+            if len(steps) != 1:
+                self._send_error("Int[days] repeats one message: give one Msg", msg)
+                return
+            if not got_start:
+                self._send_error("Int[days] needs UTime[start], the time of day "
+                                 "(such as 21:00)", msg)
+                return
+            steps[0].gap = days * 86400.0      # nominal: the clock decides (_next_day)
+            if not got_count:
+                count = 0
+        elif len(steps) == 1:
             # One message - as it has always been: a UTime written after it is
             # the interval too, and without a start the first goes one interval on
             if gaps[0] is not None:
@@ -332,6 +370,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 req_msg_id  = msg.msg_id,
                 req_origin_router = msg.origin.router,
                 req_origin_id     = msg.origin.id,
+                days        = days,
             )
         self._wake.set()
         now = time.time()
@@ -466,6 +505,9 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                             continue
                         if entry.count > 1:
                             entry.count -= 1
+                    if entry.days:                          # same clock time, N days on
+                        entry.next_fire = _next_day(entry.next_fire, entry.days, now)
+                        continue
                     entry.next_fire += step.gap
                     if now - entry.next_fire > step.gap:    # far behind: start afresh
                         entry.next_fire = now + step.gap
