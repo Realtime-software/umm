@@ -534,13 +534,18 @@ def _setup_names(agent: Optional[UMMAgent] = None, extra_files=(), projects=()) 
     for f in (root / 'umm_names.conf', _P('umm_names.conf'), *map(_P, extra_files)):
         if f.exists():
             _NAMES.load_file(str(f))
-    try:
-        from ..project import load_project
-        for pf in [root / 'project.conf', *map(_P, projects)]:
-            if pf.exists():
-                load_project(str(pf), _NAMES, {})
-    except Exception as exc:
-        logger.debug("send: project names not loaded: %s", exc)
+    from ..project import load_project
+    for pf in [root / 'project.conf', *map(_P, projects)]:
+        if not pf.exists():
+            if pf.name != 'project.conf':
+                print(f"  WARNING: project file not found: {pf}")
+            continue
+        try:
+            # its own colour table (None): the send tool shows no colours,
+            # and a bare {} is not one, so [colors] lines would fail
+            load_project(str(pf), _NAMES)
+        except Exception as exc:
+            print(f"  WARNING: names in {pf} not loaded: {exc}")
     if agent is not None:
         _LEARN = lambda: _learn_names(agent)            # noqa: E731
 
