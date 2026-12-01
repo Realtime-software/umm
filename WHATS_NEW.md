@@ -46,6 +46,10 @@ Startup Guide, section 1.6, has the details.
   Listen button on each result.
 - The radio's transcripts use the built-in `Char[text]` (meta 11) instead
   of meta 1106, so a relayed ClipMatch is read by Notify as it is.
+- The clip tab lists the latest matches, including those made before the
+  page was opened.
+- On the agents page, each message is offered once: a message an agent's
+  own panel sends is no longer repeated in its generic list below.
 
 
 ## 1.2.2 - 30 November 2026
