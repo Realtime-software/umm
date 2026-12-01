@@ -17,7 +17,7 @@
   };
 
   UMM.panel({
-    name: 'radiocapture', what: ['RadioCapture'], handles: [102, 103, 104],
+    name: 'radiocapture', what: ['RadioCapture'], handles: [102, 103, 104, 106],
     render(ctx) {
       const {el, h, esc, agent} = ctx;
       const M = agent.mtype;
@@ -49,6 +49,48 @@
         <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to it every time it starts,
         put the line above in its section of umm.local.conf (startup_msg_2, _3 … for more stations).</p></div>`);
       list.appendChild(add);
+
+      const find = h(`<div style="border-top:.5px solid var(--border);padding-top:10px;margin-top:10px">
+        <h3 style="font-size:12px">Find a station</h3>
+        <p class="hint" style="margin-bottom:6px">Searches the Radio Browser directory (radio-browser.info) by name, through the
+        capture agent, and lists only stations it can play: MP3 or AAC streams, not HLS.</p>
+        <div class="fr"><div class="field" style="flex:5;margin:0"><input id="sq" aria-label="Station name" placeholder="BBC World Service, Radio Paradise, Jazz FM…"></div>
+          <div class="br" style="margin:0"><button class="btn">Search</button></div></div>
+        <div class="found" style="margin-top:6px"></div></div>`);
+      list.appendChild(find);
+      const found = find.querySelector('.found'), sq = find.querySelector('#sq');
+      let asked = '';
+      const doSearch = async () => {
+        asked = sq.value.trim();
+        if (!asked) return;
+        found.innerHTML = '<span class="hint">Searching…</span>';
+        const r = await ctx.send(`${M},106 Char[text] ${q(asked)}`);
+        if (!r.ok) ctx.result(found, r);
+      };
+      find.querySelector('button').onclick = doSearch;
+      sq.onkeydown = e => { if (e.key === 'Enter') doSearch(); };
+      ctx.subscribe(M, 107, [], msg => {
+        if (!fromThis(ctx, msg)) return;
+        let doc = {}; try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
+        if (doc.query !== asked) return;                     // an older search
+        if (doc.error) { found.innerHTML = `<span class="res err">${esc(doc.error)}</span>`; return; }
+        const st = doc.stations || [];
+        if (!st.length) { found.innerHTML = '<span class="hint">No playable station by that name. Try part of the name, or another spelling.</span>'; return; }
+        found.innerHTML = '';
+        const t = h(`<table class="tbl"><thead><tr><th>Station</th><th>Where</th><th>Format</th><th></th></tr></thead><tbody></tbody></table>`);
+        for (const x of st) {
+          const tr = h(`<tr><td>${esc(x.name)}${x.homepage ? ` <a href="${esc(x.homepage)}" target="_blank" rel="noopener" class="hint">site</a>` : ''}</td>
+            <td>${esc(x.country || x.countrycode || '')}${x.language ? ` <span class="hint">${esc(x.language)}</span>` : ''}</td>
+            <td class="mono">${esc(x.codec)}${x.bitrate ? ' ' + esc(x.bitrate) : ''}</td>
+            <td><button class="btn sm p">Listen</button></td></tr>`);
+          tr.querySelector('button').onclick = async () => {
+            const n = Number(add.querySelector('#nn').value.trim()) || nextFree();
+            await listen(n, x.url, 10, add.querySelector('.res'));
+          };
+          t.querySelector('tbody').appendChild(tr);
+        }
+        found.appendChild(t);
+      });
       const nextFree = () => { let n = 1; while (stations.has(n) && stations.get(n).state !== 'stopped') n++; return n; };
 
       async function listen(station, url, secs, res) {

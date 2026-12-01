@@ -34,6 +34,10 @@ Startup Guide, section 1.6, has the details.
   The capture tab has a row per station and Add a station. `--station` is
   gone from the capture agent and the player (the player's `--only N`
   plays one station); keep several with startup_msg, startup_msg_2, ...
+- **Find a station by name.** Radio,Search asks the Radio Browser directory
+  (radio-browser.info) and answers with the stations the capture agent can
+  play (MP3 or AAC, not HLS); the capture tab has Find a station, with a
+  Listen button on each result.
 - The radio's transcripts use the built-in `Char[text]` (meta 11) instead
   of meta 1106, so a relayed ClipMatch is read by Notify as it is.
 

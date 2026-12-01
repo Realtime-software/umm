@@ -18,6 +18,8 @@ subscribers can match any of them by name wherever it is):
                   105 CaptureState Int[index] station  Char[state]  Char[url]
                                    Char[title]  Char[station-name]  Int[seq]
                                    Int[duration-ms]
+                  106 Search       Char[text] a station's name (or part of it)
+                  107 SearchResults JSON: the stations found that can be played
   5501 Transcript 101 Transcript   Int[index] station  Int[seq]  UTime[start]
                                    Int[duration-ms]  Char[text]
   5502 Clip       101 ClipRequest  Int[index] clip  Char[word]  Int[before]
@@ -53,6 +55,8 @@ LISTEN        = 102     # to the capture agent: listen to this source
 STOP          = 103     # to the capture agent: stop listening
 CAPTURE_STATUS = 104    # to the capture agent: say what you are doing
 CAPTURE_STATE = 105     # from the capture agent: what it is doing
+SEARCH        = 106     # to the capture agent: find stations by name
+SEARCH_RESULTS = 107    # from the capture agent: the stations found, JSON
 TRANSCRIPT    = 101
 CLIP_REQUEST  = 101
 CLIP_CANCEL   = 102
@@ -291,6 +295,15 @@ def _caps():
                                   meta=META_STATION_NAME),
                                 T(2, 'Int', 'The last chunk sent.', meta=META_SEQ),
                                 T(2, 'Int', 'Chunk length.', unit='ms', meta=META_DURATION)]),
+                SubtypeSpec(SEARCH, 'Search', 'Find stations by name in the Radio Browser '
+                            'directory (radio-browser.info): only those it can play, MP3 or '
+                            'AAC and not HLS.', 'in', response_subtype=SEARCH_RESULTS,
+                            input_tlvs=[T(8, 'Char', 'The station\'s name, or part of it.',
+                                          meta=CHAR_META_TEXT)]),
+                SubtypeSpec(SEARCH_RESULTS, 'SearchResults', 'JSON: query, and stations: name, '
+                            'url, codec, bitrate, country, language, homepage (or error).',
+                            'out', responds_to=SEARCH,
+                            output_tlvs=[T(18, 'JSON', 'The results.')]),
                 SubtypeSpec(AUDIO_CHUNK, 'AudioChunk', 'A few seconds of the station.',
                             'out', output_tlvs=chunk)]),
         'player': lambda mtype, url: make_capability(

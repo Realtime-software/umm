@@ -9,8 +9,10 @@ two things the example needed elsewhere: the send tool reading a project's
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -284,6 +286,60 @@ class CaptureTest(unittest.TestCase):
         time.sleep(1.8)
         self.assertEqual(self.chunks(), [])
         self.assertEqual(self.states()[-1], 'stopped')
+
+class SearchTest(unittest.TestCase):
+    """Search: stations from a directory, only those the capture agent can play."""
+
+    STATIONS = [
+        {'name': 'Good MP3', 'url_resolved': 'http://a/one.mp3', 'codec': 'MP3', 'bitrate': 128, 'hls': 0},
+        {'name': 'HLS one', 'url_resolved': 'http://a/live.m3u8', 'codec': 'AAC', 'bitrate': 96, 'hls': 1},
+        {'name': 'Flac', 'url_resolved': 'http://a/x.flac', 'codec': 'FLAC', 'bitrate': 900, 'hls': 0},
+        {'name': 'Good AAC', 'url_resolved': 'https://a/two', 'codec': 'AAC+', 'bitrate': 64, 'hls': 0},
+        {'name': 'Same again', 'url_resolved': 'http://a/one.mp3', 'codec': 'MP3', 'bitrate': 128, 'hls': 0},
+    ]
+
+    def setUp(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        test = self
+        self.asked = []
+
+        class H(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                test.asked.append(self.path)
+                body = json.dumps(test.STATIONS).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/json')
+                self.end_headers()
+                self.wfile.write(body)
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), H)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def test_only_playable_stations_once_each(self):
+        from examples.radio.capture import search
+        got = search(self.url, 'radio one')
+        self.assertEqual([(x['name'], x['codec']) for x in got], [('Good MP3', 'MP3'), ('Good AAC', 'AAC+')])
+        self.assertIn('name=radio+one', self.asked[0])
+
+    def test_search_message_answers_with_json(self):
+        from examples.radio.capture import Capture
+        agent = FakeAgent()
+        cap = Capture(agent, common.MT_RADIO, directory=self.url)
+        cap.on_search(msg([CHAR.make_tlv('one', meta=common.META_TEXT)]))
+        end = time.time() + 5
+        while time.time() < end and not agent.sent:
+            time.sleep(0.05)
+        (mt, st, f), = agent.sent
+        self.assertEqual(st, common.SEARCH_RESULTS)
+        doc = json.loads(f[('JSON', 0)])
+        self.assertEqual(doc['query'], 'one')
+        self.assertEqual(len(doc['stations']), 2)
+
 
 class SendProjectMetaTest(unittest.TestCase):
 

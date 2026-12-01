@@ -61,6 +61,12 @@ it attaches; put your own in umm.local.conf to change it:
     [agent.radio-capture]
     startup_msg = Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
 
+To find a station's stream address, use Find a station on the capture
+agent's tab, or send it a Search (it asks the Radio Browser directory,
+radio-browser.info, and lists only stations it can play):
+
+    ./runumm start send -- 'Radio,Search Char[text] "Radio Paradise"'
+
 The source can be an Icecast or Shoutcast URL, or a .m3u or .pls playlist.
 HLS streams (.m3u8) are not handled.  A local MP3 or AAC file is played only
 from a folder given with --files (Listen is a message anyone may send):

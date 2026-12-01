@@ -14,12 +14,14 @@ Receives:
                         [Bool[loop] - play a file again when it ends]
     103  Stop           Int[index] station
     104  CaptureStatus  [Int[index] station] - the answer is CaptureState
+    106  Search         Char[text] a station's name - the answer is SearchResults
 Sends:
     101  AudioChunk     Int[index] station, Int[seq], UTime[start], Int[duration-ms],
                         Int[bitrate], Char[codec], Char[title], Raw[audio]
     105  CaptureState   Int[index] station, Char[state], Char[url], Char[title],
                         Char[station-name], Int[seq] last chunk, Int[duration-ms]
                         - on every change, and in answer to CaptureStatus
+    107  SearchResults  JSON: the stations found that it can play
 
     python3 -m examples.radio.capture
     Send: Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
@@ -31,6 +33,11 @@ The source is an MP3 or AAC (ADTS) stream: an Icecast or Shoutcast URL, or a
 speed, is taken only from the folder given with --files: Listen is a message
 anyone may send, so the agent must not read whatever file it is told to.
 HLS streams (.m3u8) are not handled.
+
+Search looks a name up in the Radio Browser directory (radio-browser.info, a
+free, community-run list of stations) and answers with the ones it can play:
+MP3 or AAC, not HLS, and working when the directory last checked.  The
+search words go to that service; --directory names another server.
 
 One agent captures any number of stations at once, each on a thread of its
 own: Int[index] is the station number its chunks carry.  A Listen for a new
@@ -58,19 +65,50 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
-from umm.agent import UMMAgent
+import json
+
+from umm.agent import UMMAgent, reply_channel
 from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
-from umm.core.meta import INT_META_INDEX, CHAR_META_URL
-from umm.types.builtin import BoolType
+from umm.core.meta import INT_META_INDEX, CHAR_META_URL, CHAR_META_TEXT
+from umm.types.builtin import BoolType, JsonType
 from examples.radio.common import (MT_RADIO, AUDIO_CHUNK, LISTEN, STOP, CAPTURE_STATUS,
-                                   CAPTURE_STATE, META_DURATION, META_LOOP, META_SEQ,
+                                   CAPTURE_STATE, SEARCH, SEARCH_RESULTS, META_DURATION, META_LOOP, META_SEQ,
                                    META_STATE, META_TITLE, META_STATION_NAME, INT, CHAR,
                                    FrameSplitter, chunk_tlvs, capability, fields)
 
 USER_AGENT = 'UMM-radio-example/1.0'
 DEFAULT_CHUNK = 10.0
-BOOL = BoolType()
+DIRECTORY = 'https://all.api.radio-browser.info'
+PLAYABLE = {'MP3', 'AAC', 'AAC+'}
+BOOL, JSON = BoolType(), JsonType()
+
+
+def search(directory: str, name: str, limit: int = 20) -> list:
+    """Stations whose name contains *name*, from a Radio Browser server: only
+    those the capture agent can play, most listened-to first."""
+    import urllib.parse
+    query = urllib.parse.urlencode({'name': name, 'limit': 100, 'hidebroken': 'true',
+                                    'order': 'clickcount', 'reverse': 'true'})
+    req = urllib.request.Request(f"{directory.rstrip('/')}/json/stations/search?{query}",
+                                 headers={'User-Agent': USER_AGENT})
+    with urllib.request.urlopen(req, timeout=20) as resp:
+        found = json.loads(resp.read().decode('utf-8', 'replace'))
+    out, seen = [], set()
+    for s in found:
+        url = (s.get('url_resolved') or s.get('url') or '').strip()
+        codec = (s.get('codec') or '').upper()
+        if (s.get('hls') or codec not in PLAYABLE or not url.startswith(('http://', 'https://'))
+                or url.lower().split('?')[0].endswith('.m3u8') or url in seen):
+            continue
+        seen.add(url)
+        out.append({'name': (s.get('name') or '').strip(), 'url': url, 'codec': codec,
+                    'bitrate': s.get('bitrate') or 0, 'country': s.get('country') or '',
+                    'countrycode': s.get('countrycode') or '',
+                    'language': s.get('language') or '', 'homepage': s.get('homepage') or ''})
+        if len(out) >= limit:
+            break
+    return out
 
 
 class SourceError(Exception):
@@ -240,9 +278,9 @@ class Capture:
     """The agent: any number of stations, each with the source Listen gave it."""
 
     def __init__(self, agent: UMMAgent, mtype: int, files: Path = None,
-                 quiet: bool = False) -> None:
+                 quiet: bool = False, directory: str = DIRECTORY) -> None:
         self.agent, self.mtype = agent, mtype
-        self.files, self.quiet = files, quiet
+        self.files, self.quiet, self.directory = files, quiet, directory
         self.sessions = {}            # station -> Session (None once stopped)
         self.states = {}              # station -> its last state
         self.lock = threading.Lock()
@@ -328,6 +366,28 @@ class Capture:
     def on_stop(self, msg) -> None:
         self.stop(fields(msg).get(('Int', INT_META_INDEX)))
 
+    def on_search(self, msg) -> None:
+        name = (fields(msg).get(('Char', CHAR_META_TEXT)) or '').strip()
+        channel = reply_channel(msg, 1)
+        threading.Thread(target=self.do_search, args=(name, channel), daemon=True).start()
+
+    def do_search(self, name: str, channel: int) -> None:
+        doc = {'query': name}
+        if not name:
+            doc['error'] = 'Search needs Char[text]: a station\'s name, or part of it'
+        else:
+            try:
+                doc['stations'] = search(self.directory, name)
+            except Exception as exc:
+                doc['error'] = f'the station directory did not answer: {exc}'
+        print(f"[CAPTURE] search {name!r}: "
+              f"{doc.get('error') or str(len(doc['stations'])) + ' found'}", flush=True)
+        try:
+            self.agent.send(mtype=self.mtype, subtype=SEARCH_RESULTS, channel=channel,
+                            tlvs=[JSON.make_tlv(json.dumps(doc))])
+        except Exception as exc:
+            print(f"[CAPTURE] send failed: {exc}", flush=True)
+
     def on_status(self, msg) -> None:
         asked = fields(msg).get(('Int', INT_META_INDEX))
         stations = [asked] if asked is not None else sorted(self.states)
@@ -343,6 +403,8 @@ def main() -> None:
     p.add_argument('--files', metavar='DIR',
                    help='a folder Listen may play local files from (default: none)')
     p.add_argument('--quiet', action='store_true', help='don\'t print each chunk')
+    p.add_argument('--directory', default=DIRECTORY, metavar='URL',
+                   help=f'the Radio Browser server Search asks (default {DIRECTORY})')
     args = parse_standard(p)
     files = Path(args.files).resolve() if args.files else None
     if files is not None and not files.is_dir():
@@ -351,7 +413,7 @@ def main() -> None:
     agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                      agent_mtype=args.type)
     apply_permanent(agent, args)
-    cap = Capture(agent, args.type, files, args.quiet)
+    cap = Capture(agent, args.type, files, args.quiet, args.directory)
 
     def stop(*_):
         cap.stop(None, quiet=True)
@@ -366,6 +428,7 @@ def main() -> None:
     agent.register(mtype=args.type, subtype=LISTEN, callback=cap.on_listen)
     agent.register(mtype=args.type, subtype=STOP, callback=cap.on_stop)
     agent.register(mtype=args.type, subtype=CAPTURE_STATUS, callback=cap.on_status)
+    agent.register(mtype=args.type, subtype=SEARCH, callback=cap.on_search)
     print(f"[CAPTURE] {args.name} (mtype {args.type}): ready, waiting for "
           f"Radio,Listen Int[index] N Char[url] ...", flush=True)
     try:
