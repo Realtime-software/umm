@@ -56,6 +56,11 @@ CHAR_META_JSON       = 5   # a JSON-encoded string (informational; use TLV_JSON 
 CHAR_META_MIME_TYPE  = 6   # a MIME type string (e.g. "image/png")
 CHAR_META_COMMAND    = 7   # a shell or system command string
 CHAR_META_IDENTIFIER = 8   # a generic identifier / key
+# The notify agent's (umm_notify), and anyone's: who a message is for, and what it says
+CHAR_META_TO         = 9   # who it is for: a name
+CHAR_META_SUBJECT    = 10  # a subject or title
+CHAR_META_TEXT       = 11  # the words of a message
+CHAR_META_VIA        = 12  # how to send it: email, ntfy, sms, call
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -149,6 +154,10 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_MIME_TYPE,   "mime-type")
         self.register(TLV_STRING, CHAR_META_COMMAND,     "command")
         self.register(TLV_STRING, CHAR_META_IDENTIFIER,  "identifier")
+        self.register(TLV_STRING, CHAR_META_TO,          "to")
+        self.register(TLV_STRING, CHAR_META_SUBJECT,     "subject")
+        self.register(TLV_STRING, CHAR_META_TEXT,        "text")
+        self.register(TLV_STRING, CHAR_META_VIA,         "via")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")

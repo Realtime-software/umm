@@ -41,7 +41,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 from umm.core.registry import registry
 from umm.core.tlv import decode_all
-from umm.core.meta import INT_META_INDEX, UTIME_META_START
+from umm.core.meta import INT_META_INDEX, UTIME_META_START, CHAR_META_TEXT
 from umm.types.builtin import IntType, StringType, RawType, UTimeType
 
 MT_RADIO      = 5500
@@ -69,7 +69,7 @@ META_BITRATE   = 1102   # Int: kbit/s
 META_CODEC     = 1103   # Char: mp3 or aac
 META_TITLE     = 1104   # Char: the station's "now playing" title
 META_AUDIO     = 1105   # Raw: the chunk's frames
-META_TEXT      = 1106   # Char: what was said in the chunk
+META_TEXT      = CHAR_META_TEXT   # Char: what was said (the built-in text, 11)
 META_WORD      = 1107   # Char: the word or phrase a clip waits for
 META_BEFORE    = 1108   # Int: seconds of audio to send from before the match
 META_AFTER     = 1109   # Int: seconds to keep sending after the match

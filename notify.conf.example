@@ -1,0 +1,42 @@
+# notify.conf.example - settings for umm_notify (runumm start notify)
+# =====================================================================
+# Copy this file to notify.local.conf and fill it in.  notify.local.conf is
+# this machine's own: it is never in a release, and because it holds
+# passwords, keep it private:   chmod 600 notify.local.conf
+#
+# Who can be notified, and how to reach them, is set here and only here: a
+# Notify message (anyone on the bus may send one) can reach only the names
+# below, and each at most per_hour times an hour.  Leave out a service you do
+# not use.
+
+# Email, through your own mail account.  For Gmail, make an "app password"
+# (Google Account, Security, App passwords) and use it below, not your own.
+[email]
+smtp     = smtp.gmail.com:587
+user     = you@gmail.com
+password = your-app-password
+from     = UMM <you@gmail.com>
+
+# Phone notifications with ntfy (https://ntfy.sh): install the ntfy app on
+# your phone and subscribe to a topic.  Anyone who knows a topic's name can
+# read it, so make the name long and hard to guess.  No account is needed.
+[ntfy]
+server   = https://ntfy.sh
+# token  = only for a protected topic on your own ntfy server
+
+# Text messages and phone calls with Twilio (https://www.twilio.com): a paid
+# account, a few pence a text or call; it reads the message aloud on a call.
+# [twilio]
+# account  = ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+# token    = your-auth-token
+# from     = +441234567890
+
+# One section per person.  "via" is how a Notify reaches them unless it says
+# otherwise (a call only if it is listed); per_hour is the most they get in an
+# hour, whatever sends them.
+[recipient.me]
+email    = you@example.com
+ntfy     = umm-me-change-this-to-something-long
+# phone  = +447700900123
+via      = email, ntfy
+per_hour = 10

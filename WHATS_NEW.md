@@ -10,6 +10,27 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## Not yet released
+
+### New
+
+- **umm_notify** (`./runumm start notify`, mtype 22) sends UMM messages
+  on to people: email through your own mail account, phone notifications
+  with ntfy, and texts and phone calls with Twilio. A Notify message names
+  who to tell; without Char[text], its other fields are the text, so a
+  relay rule turns any message into a notification (the radio's ClipMatch,
+  a checkmate, a timer's reminder). Who can be notified, their addresses
+  and the passwords are in notify.local.conf (see notify.conf.example), not
+  set by message; each person gets at most per_hour an hour. It has a tab
+  on the agents page.
+- Built-in Char metas `to`, `subject`, `text` and `via` (9 to 12).
+
+### Changed
+
+- The radio's transcripts use the built-in `Char[text]` (meta 11) instead
+  of meta 1106, so a relayed ClipMatch is read by Notify as it is.
+
+
 ## 1.2.2 - 30 November 2026
 
 ### Changed

@@ -3,7 +3,7 @@
    numbered as in examples/radio/radio.conf. */
 (() => {
   const META = {index: 4, seq: 1100, duration: 1101, bitrate: 1102, codec: 1103, title: 1104,
-                text: 1106, word: 1107, before: 1108, after: 1109, station: 1110,
+                text: 11, word: 1107, before: 1108, after: 1109, station: 1110,
                 state: 1112, stationName: 1113};
   // the message's sender is its origin (attach_id is the page's own attach)
   const fromThis = (ctx, msg) => String(msg.origin).split('.').pop() === String(ctx.agent.attach_id);

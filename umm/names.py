@@ -69,6 +69,7 @@ BUILTIN_MTYPE_NAMES: Dict[int, str] = {
     18:  'Link',
     19:  'Keys',
     21:  'Relay',
+    22:  'Notify',
     100: 'Sensor',
     101: 'Actuator',
     102: 'Alarm',

@@ -234,6 +234,7 @@ class MType(IntEnum):
     KEYS        = 19   # umm_keys — hands proven identities their sealing keys
     UTILITY     = 20   # Miscellaneous utility / information messages
     RELAY       = 21   # umm_relay — passes messages on under another mtype/channel
+    NOTIFY      = 22   # umm_notify — messages out as email, phone notifications, texts, calls
 
     # Manufacturing block
     SENSOR      = 100
