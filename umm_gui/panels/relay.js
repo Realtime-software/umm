@@ -3,6 +3,7 @@
 UMM.panel({
   name: 'relay',
   what: ['Relay'],
+  handles: [101, 103, 104],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const R = agent.mtype;
@@ -67,7 +68,7 @@ UMM.panel({
     ctx.subscribe(R, 106, [], msg => ctx.toast('Relay refused it: ' + (msg.get('Char') || ''), true));
     ctx.subscribe(R, 102, [], () => setTimeout(ask, 200));
 
-    const more = h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     el.appendChild(more); ctx.generic(more);
   },
 });

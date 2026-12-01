@@ -5,6 +5,7 @@
 UMM.panel({
   name: 'notify',
   what: ['Notify'],
+  handles: [101, 103],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const N = agent.mtype;
@@ -82,7 +83,7 @@ UMM.panel({
       setTimeout(ask, 300);
     });
 
-    const more = h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     el.appendChild(more); ctx.generic(more);
   },
 });

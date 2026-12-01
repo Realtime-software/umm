@@ -12,12 +12,12 @@
   const players = ctx => ctx.agents().map(a => ({a, cap: ctx.capOf(a)}))
                              .filter(p => p.cap && p.cap.what === 'RadioPlayer');
   const more = ctx => {
-    const d = ctx.h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const d = ctx.h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     ctx.el.appendChild(d); ctx.generic(d);
   };
 
   UMM.panel({
-    name: 'radiocapture', what: ['RadioCapture'],
+    name: 'radiocapture', what: ['RadioCapture'], handles: [102, 103, 104],
     render(ctx) {
       const {el, h, esc, agent} = ctx;
       const M = agent.mtype;
@@ -31,13 +31,15 @@
 
       const list = h(`<div class="card wide"><h3>Stations</h3>
         <p class="d">One agent captures every station. Each has a number: its chunks carry it, and the player,
-        transcriber and clips go by it. Listen changes a station's source; Stop ends it; the others carry on.</p>
+        transcriber and clips go by it. Listen changes a station's source, Stop ends it, and the others carry on;
+        add another at the foot.</p>
         <datalist id="cu-recent"></datalist>
         <div class="rows"><p class="hint">Asking the agent…</p></div></div>`);
       cards.appendChild(list);
       const rows = list.querySelector('.rows');
 
-      const add = h(`<div class="card wide"><h3>Add a station</h3>
+      const add = h(`<div style="border-top:.5px solid var(--border);padding-top:10px;margin-top:2px">
+        <h3 style="font-size:12px">Add a station</h3>
         <div class="fr"><div class="field" style="flex:5"><label for="nu">Stream or playlist URL (MP3 or AAC)</label>
           <input id="nu" class="mono" list="cu-recent" placeholder="https://stream.example.com/live.mp3"></div>
           <div class="field"><label for="nn">Station number</label><input id="nn" class="mono"></div>
@@ -46,7 +48,7 @@
         <div class="line keep" hidden style="white-space:pre-wrap"></div>
         <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to it every time it starts,
         put the line above in its section of umm.local.conf (startup_msg_2, _3 … for more stations).</p></div>`);
-      cards.appendChild(add);
+      list.appendChild(add);
       const nextFree = () => { let n = 1; while (stations.has(n) && stations.get(n).state !== 'stopped') n++; return n; };
 
       async function listen(station, url, secs, res) {
@@ -187,7 +189,7 @@
   });
 
   UMM.panel({
-    name: 'radioclipper', what: ['RadioClipper'],
+    name: 'radioclipper', what: ['RadioClipper'], handles: [101, 102, 103],
     render(ctx) {
       const {el, h, esc, agent} = ctx;
       const C = agent.mtype;

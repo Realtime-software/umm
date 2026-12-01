@@ -135,6 +135,8 @@ mark{background:var(--warn-bg);color:var(--text);border-radius:3px;padding:0 2px
      UMM.panel({
        name:  'switch',                   // its file name
        what:  ['Switch', 'EspSwitch'],    // the capabilities it draws
+       handles: [101, 104],               // subtypes it has its own controls for:
+                                          // generic() leaves out their forms
        render(ctx) { ... }                // draw into ctx.el
      });
 
@@ -325,6 +327,7 @@ function select(agent) {
   const el = $('content'); el.innerHTML = '';
   const ctx = makeCtx(agent, el);
   const panel = panelFor(ctx.cap);
+  ctx.handles = panel ? panel.handles || [] : [];
   try { (panel ? panel.render : genericPanel)(ctx); }
   catch (e) { console.error(e); el.appendChild(h(`<div class="empty">This panel failed: ${esc(e.message)}</div>`)); }
 }
@@ -356,7 +359,10 @@ function genericPanel(ctx, header = true) {
   // the standard housekeeping every agent answers (the console's business, and
   // a Shutdown button on every tab would be a trap)
   const HOUSEKEEPING = new Set(['GetCapability', 'GetVersion', 'SetDebug', 'Shutdown']);
-  for (const st of subs.filter(s => s.direction === 'in' && s.subtype > 0 && !HOUSEKEEPING.has(s.name)))
+  // and the messages the agent's own panel already has controls for (its handles)
+  const handled = new Set(ctx.handles || []);
+  for (const st of subs.filter(s => s.direction === 'in' && s.subtype > 0 && !HOUSEKEEPING.has(s.name)
+                                    && !handled.has(s.subtype)))
     cards.appendChild(subtypeForm(ctx, st));
 
   // any message, as the send tool writes it

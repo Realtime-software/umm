@@ -3,6 +3,7 @@
 UMM.panel({
   name: 'timer',
   what: ['Timer'],
+  handles: [101, 102],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const T = agent.mtype;
@@ -154,7 +155,7 @@ UMM.panel({
     });
     ctx.subscribe(T, 104, [], msg => { sentLines.shift(); ctx.toast('Timer: ' + (msg.get('Char') || 'refused'), true); });
 
-    const more = h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     el.appendChild(more); ctx.generic(more);
   },
 });

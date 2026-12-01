@@ -4,6 +4,7 @@
 UMM.panel({
   name: 'switch',
   what: ['Switch', 'EspSwitch'],
+  handles: [101, 103, 104],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const M = agent.mtype;
@@ -57,7 +58,7 @@ UMM.panel({
         `${M},104 Int[index] ${v('#fs')} Int ${v('#fon')} Int ${v('#foff')}` + (count && count !== '0' ? ` Int ${count}` : '')));
     };
 
-    const more = h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     el.appendChild(more); ctx.generic(more);
   },
 });

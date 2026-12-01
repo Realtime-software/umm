@@ -5,6 +5,7 @@
 UMM.panel({
   name: 'bridge',
   what: ['Bridge'],
+  handles: [101, 103, 108],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const M = agent.mtype;
@@ -101,7 +102,7 @@ UMM.panel({
     for (const sub of [102, 106, 107]) ctx.subscribe(M, sub, [], () => setTimeout(ask, 300));
     const timer = setInterval(() => { if (document.body.contains(el) && el.querySelector('.cards') === cards) ask(); else clearInterval(timer); }, 10000);
 
-    const more = h('<details class="raw"><summary>Every message it takes, and its log</summary></details>');
+    const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
     el.appendChild(more); ctx.generic(more);
   },
 });
