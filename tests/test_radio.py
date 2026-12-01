@@ -216,7 +216,7 @@ class CaptureTest(unittest.TestCase):
         # 1.5 s of AAC: 65 frames of 1024 samples at 44.1 kHz
         (self.files / 'talk.aac').write_bytes(b''.join(adts_frame() for _ in range(65)))
         self.agent = FakeAgent()
-        self.cap = Capture(self.agent, common.MT_RADIO, 3, files=self.files, quiet=True)
+        self.cap = Capture(self.agent, common.MT_RADIO, files=self.files, quiet=True)
 
     def states(self):
         return [f[('Char', common.META_STATE)] for mt, st, f in self.agent.sent
@@ -232,7 +232,7 @@ class CaptureTest(unittest.TestCase):
         self.assertIn(state, self.states())
 
     def test_a_file_in_its_folder_plays_then_ends(self):
-        self.cap.listen('talk.aac', chunk=1.0)
+        self.cap.listen(3, 'talk.aac', chunk=1.0)
         self.wait_for('ended')
         chunks = self.chunks()
         self.assertEqual([c[('Int', common.META_SEQ)] for c in chunks], [1, 2])
@@ -251,19 +251,36 @@ class CaptureTest(unittest.TestCase):
     def test_files_outside_its_folder_are_refused(self):
         for path in ('/etc/passwd', '../talk.aac', 'nothing.aac'):
             self.agent.sent.clear()
-            self.cap.listen(path)
+            self.cap.listen(3, path)
             self.assertIn('file', self.failed(), path)
             self.assertEqual(self.chunks(), [], path)
 
     def test_no_files_at_all_without_a_folder(self):
         from examples.radio.capture import Capture
-        cap = Capture(self.agent, common.MT_RADIO, 3, files=None, quiet=True)
-        cap.listen(str(self.files / 'talk.aac'))
+        cap = Capture(self.agent, common.MT_RADIO, files=None, quiet=True)
+        cap.listen(3, str(self.files / 'talk.aac'))
         self.assertIn('--files', self.failed())
 
+    def test_several_stations_at_once(self):
+        self.cap.listen(1, 'talk.aac', chunk=1.0)
+        self.cap.listen(2, 'talk.aac', chunk=1.0)
+        self.cap.stop(1)
+        end = time.time() + 5
+        while time.time() < end and 'ended' not in self.states():
+            time.sleep(0.05)
+        stations = {c[('Int', INT_META_INDEX)] for c in self.chunks()}
+        self.assertEqual(stations, {2})                  # 1 was stopped, 2 played on
+        self.assertEqual(self.cap.playing(), [2])
+        self.agent.sent.clear()
+        self.cap.on_status(msg([]))                      # a CaptureState per station
+        told = {f[('Int', INT_META_INDEX)]: f[('Char', common.META_STATE)]
+                for mt, st, f in self.agent.sent if st == common.CAPTURE_STATE}
+        self.assertEqual(told[1], 'stopped')
+        self.assertIn(2, told)
+
     def test_stop_stops_and_says_so(self):
-        self.cap.listen('talk.aac', chunk=1.0)
-        self.cap.stop()
+        self.cap.listen(3, 'talk.aac', chunk=1.0)
+        self.cap.stop(3)
         time.sleep(1.8)
         self.assertEqual(self.chunks(), [])
         self.assertEqual(self.states()[-1], 'stopped')

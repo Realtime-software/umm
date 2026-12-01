@@ -66,12 +66,21 @@ HLS streams (.m3u8) are not handled.  A local MP3 or AAC file is played only
 from a folder given with --files (Listen is a message anyone may send):
 
     [agent.radio-capture]
-    options = --station 1 --quiet --files /path/to/audio
+    options = --quiet --files /path/to/audio
 
-then Char[url] "talk.aac", and Bool[loop] true to repeat it.  More stations
-are more capture agents, each with its own --station number and startup_msg;
-the transcriber and clipper take them all.  For a station not in English,
-give the transcriber --model base: base.en understands English only.
+then Char[url] "talk.aac", and Bool[loop] true to repeat it.
+
+More stations are more Listen messages: one capture agent captures any
+number at once, each with its own Int[index].
+
+    ./runumm start send -- 'Radio,Listen Int[index] 2 Char[url] "http://other/stream.mp3"'
+    ./runumm start send -- 'Radio,Stop Int[index] 2'
+
+The player plays them all, with a station chooser on its page
+(http://localhost:8900/?station=2), and the transcriber and clipper take
+them all.  To have several every time, give the capture agent a Listen line
+each: startup_msg, startup_msg_2, ...  For a station not in English, give
+the transcriber --model base: base.en understands English only.
 
 
 ## Whisper

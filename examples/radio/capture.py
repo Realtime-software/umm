@@ -8,7 +8,7 @@ agents page, the send tool, or a startup_msg line in umm.conf.
 
 mtype = 5500  (Radio)
 
-Receives (for its own station: Int[index] = --station):
+Receives:
     102  Listen         Int[index] station, Char[url] source,
                         [Int[duration-ms] chunk length, default 10000],
                         [Bool[loop] - play a file again when it ends]
@@ -21,9 +21,10 @@ Sends:
                         Char[station-name], Int[seq] last chunk, Int[duration-ms]
                         - on every change, and in answer to CaptureStatus
 
-    python3 -m examples.radio.capture --station 1
+    python3 -m examples.radio.capture
     Send: Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
-    Send: Radio,Stop Int[index] 1
+    Send: Radio,Listen Int[index] 2 Char[url] "http://other/stream.mp3"
+    Send: Radio,Stop Int[index] 2
 
 The source is an MP3 or AAC (ADTS) stream: an Icecast or Shoutcast URL, or a
 .m3u or .pls playlist that points to one.  A local file, played at its own
@@ -31,9 +32,11 @@ speed, is taken only from the folder given with --files: Listen is a message
 anyone may send, so the agent must not read whatever file it is told to.
 HLS streams (.m3u8) are not handled.
 
---station is which station this agent is (its Int[index]), as --train is for a
-train controller: it says who the agent is, and so stays on the command line.
-Everything about what it listens to comes in messages.
+One agent captures any number of stations at once, each on a thread of its
+own: Int[index] is the station number its chunks carry.  A Listen for a new
+number starts another station beside the others, one for a number already
+playing changes that station, and Stop ends one (or, without Int[index],
+all of them).  CaptureStatus is answered with a CaptureState per station.
 
 Each chunk is a whole number of the stream's own frames, cut where one frame
 ends and the next begins, so the chunks played in order are the stream itself:
@@ -59,7 +62,6 @@ from umm.agent import UMMAgent
 from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, CHAR_META_URL
-from umm.types._base import MatchOp
 from umm.types.builtin import BoolType
 from examples.radio.common import (MT_RADIO, AUDIO_CHUNK, LISTEN, STOP, CAPTURE_STATUS,
                                    CAPTURE_STATE, META_DURATION, META_LOOP, META_SEQ,
@@ -97,8 +99,9 @@ def resolve(url: str) -> str:
 class Session:
     """One Listen: a source, read on a thread of its own until it is stopped."""
 
-    def __init__(self, cap: 'Capture', url: str, chunk: float, loop: bool) -> None:
-        self.cap, self.url, self.chunk, self.loop = cap, url, chunk, loop
+    def __init__(self, cap: 'Capture', station: int, url: str, chunk: float, loop: bool) -> None:
+        self.cap, self.station = cap, station
+        self.url, self.chunk, self.loop = url, chunk, loop
         self.stopping = threading.Event()
         self.seq = 0
         self.title = ''
@@ -109,7 +112,7 @@ class Session:
         self.thread = threading.Thread(target=self.run, daemon=True)
 
     def say(self, text: str) -> None:
-        print(f"[CAPTURE {self.cap.station}] {text}", flush=True)
+        print(f"[CAPTURE {self.station}] {text}", flush=True)
 
     # ── reading ───────────────────────────────────────────────────────────────
 
@@ -169,7 +172,7 @@ class Session:
         kbps = int(round(len(audio) * 8 / duration / 1000)) if duration else 0
         try:
             self.cap.agent.send(mtype=self.cap.mtype, subtype=AUDIO_CHUNK, tlvs=chunk_tlvs(
-                self.cap.station, self.seq, start, int(round(duration * 1000)),
+                self.station, self.seq, start, int(round(duration * 1000)),
                 kbps, codec, self.title, audio))
         except Exception as exc:
             self.say(f"send failed: {exc}")
@@ -234,15 +237,15 @@ class Session:
 
 
 class Capture:
-    """The agent: one station, whose source Listen and Stop change."""
+    """The agent: any number of stations, each with the source Listen gave it."""
 
-    def __init__(self, agent: UMMAgent, mtype: int, station: int,
-                 files: Path = None, quiet: bool = False) -> None:
-        self.agent, self.mtype, self.station = agent, mtype, station
+    def __init__(self, agent: UMMAgent, mtype: int, files: Path = None,
+                 quiet: bool = False) -> None:
+        self.agent, self.mtype = agent, mtype
         self.files, self.quiet = files, quiet
-        self.session = None
+        self.sessions = {}            # station -> Session (None once stopped)
+        self.states = {}              # station -> its last state
         self.lock = threading.Lock()
-        self.last_state = 'stopped'
 
     def file_path(self, url: str) -> Path:
         """A local file Listen may play: only inside --files."""
@@ -257,17 +260,17 @@ class Capture:
         return path
 
     def state(self, session, text: str) -> None:
-        """Publish CaptureState: the current session's, or 'stopped'."""
+        """Publish a station's CaptureState: from its current session only."""
         with self.lock:
-            if session is not self.session:
+            if self.sessions.get(session.station) is not session:
                 return                       # an old session, already replaced
-            self.last_state = text
-        self.send_state()
+            self.states[session.station] = text
+        self.send_state(session.station)
 
-    def send_state(self) -> None:
-        s = self.session
-        tlvs = [INT.make_tlv(self.station, meta=INT_META_INDEX),
-                CHAR.make_tlv(self.last_state, meta=META_STATE),
+    def send_state(self, station: int) -> None:
+        s = self.sessions.get(station)
+        tlvs = [INT.make_tlv(station, meta=INT_META_INDEX),
+                CHAR.make_tlv(self.states.get(station, 'stopped'), meta=META_STATE),
                 CHAR.make_tlv(s.url if s else '', meta=CHAR_META_URL),
                 CHAR.make_tlv(s.title if s else '', meta=META_TITLE),
                 CHAR.make_tlv(s.name if s else '', meta=META_STATION_NAME),
@@ -276,56 +279,67 @@ class Capture:
         try:
             self.agent.send(mtype=self.mtype, subtype=CAPTURE_STATE, tlvs=tlvs)
         except Exception as exc:
-            print(f"[CAPTURE {self.station}] send failed: {exc}", flush=True)
+            print(f"[CAPTURE {station}] send failed: {exc}", flush=True)
 
-    def listen(self, url: str, chunk: float = DEFAULT_CHUNK, loop: bool = False) -> None:
-        self.stop(quiet=True)
-        session = Session(self, url.strip(), max(1.0, min(chunk, 60.0)), loop)
+    def listen(self, station: int, url: str, chunk: float = DEFAULT_CHUNK,
+               loop: bool = False) -> None:
+        self.stop(station, quiet=True)
+        session = Session(self, station, url.strip(), max(1.0, min(chunk, 60.0)), loop)
         with self.lock:
-            self.session = session
-            self.last_state = 'connecting'
-        print(f"[CAPTURE {self.station}] listening to {session.url}, "
+            self.sessions[station] = session
+            self.states[station] = 'connecting'
+        print(f"[CAPTURE {station}] listening to {session.url}, "
               f"{session.chunk:g} s chunks", flush=True)
-        self.send_state()
+        self.send_state(station)
         session.thread.start()
 
-    def stop(self, quiet: bool = False) -> None:
+    def stop(self, station: int = None, quiet: bool = False) -> None:
+        """Stop one station, or (station None) every one."""
         with self.lock:
-            old, self.session = self.session, None
-            self.last_state = 'stopped'
-        if old is None:
-            return
-        old.stopping.set()
-        if not quiet:
-            print(f"[CAPTURE {self.station}] stopped", flush=True)
-            self.send_state()
+            which = list(self.sessions) if station is None else [station]
+            old = []
+            for st in which:
+                if self.sessions.get(st) is not None:
+                    old.append(self.sessions[st])
+                    self.sessions[st] = None
+                    self.states[st] = 'stopped'
+        for session in old:
+            session.stopping.set()
+            if not quiet:
+                print(f"[CAPTURE {session.station}] stopped", flush=True)
+                self.send_state(session.station)
+
+    def playing(self):
+        return sorted(st for st, s in self.sessions.items() if s is not None)
 
     # ── messages ──────────────────────────────────────────────────────────────
 
     def on_listen(self, msg) -> None:
         f = fields(msg)
         url = f.get(('Char', CHAR_META_URL)) or ''
+        station = f.get(('Int', INT_META_INDEX), 1)
         if not url.strip():
-            print(f"[CAPTURE {self.station}] Listen needs Char[url]", flush=True)
+            print(f"[CAPTURE {station}] Listen needs Char[url]", flush=True)
             return
         chunk = f.get(('Int', META_DURATION))
-        self.listen(url, chunk / 1000 if chunk else DEFAULT_CHUNK,
+        self.listen(station, url, chunk / 1000 if chunk else DEFAULT_CHUNK,
                     bool(f.get(('Bool', META_LOOP), False)))
 
     def on_stop(self, msg) -> None:
-        self.stop()
+        self.stop(fields(msg).get(('Int', INT_META_INDEX)))
 
     def on_status(self, msg) -> None:
         asked = fields(msg).get(('Int', INT_META_INDEX))
-        if asked is None or asked == self.station:
-            self.send_state()
+        stations = [asked] if asked is not None else sorted(self.states)
+        for station in stations:
+            self.send_state(station)
+        if not stations:                 # nothing yet: say so, as station 0
+            self.send_state(0)
 
 
 def main() -> None:
     p = standard_parser('UMM Radio Capture Agent: an internet radio stream as messages',
                         default_type=MT_RADIO, default_name='RadioCapture')
-    p.add_argument('--station', type=int, default=1,
-                   help='which station this agent is, its Int[index] (default 1)')
     p.add_argument('--files', metavar='DIR',
                    help='a folder Listen may play local files from (default: none)')
     p.add_argument('--quiet', action='store_true', help='don\'t print each chunk')
@@ -337,10 +351,10 @@ def main() -> None:
     agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                      agent_mtype=args.type)
     apply_permanent(agent, args)
-    cap = Capture(agent, args.type, args.station, files, args.quiet)
+    cap = Capture(agent, args.type, files, args.quiet)
 
     def stop(*_):
-        cap.stop(quiet=True)
+        cap.stop(None, quiet=True)
         try:
             agent.disconnect()
         finally:
@@ -348,19 +362,17 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
-    register_capability_handler(agent, capability('capture', args.type, f'station {args.station}'))
-    mine = [INT.make_subscription_tlv(args.station, MatchOp.EQ, meta=INT_META_INDEX)]
-    agent.register(mtype=args.type, subtype=LISTEN, callback=cap.on_listen, match_tlvs=mine)
-    agent.register(mtype=args.type, subtype=STOP, callback=cap.on_stop, match_tlvs=mine)
+    register_capability_handler(agent, capability('capture', args.type, args.name))
+    agent.register(mtype=args.type, subtype=LISTEN, callback=cap.on_listen)
+    agent.register(mtype=args.type, subtype=STOP, callback=cap.on_stop)
     agent.register(mtype=args.type, subtype=CAPTURE_STATUS, callback=cap.on_status)
-    print(f"[CAPTURE {args.station}] {args.name} (mtype {args.type}): ready, waiting for "
-          f"Radio,Listen Int[index] {args.station} Char[url] ...", flush=True)
-    cap.send_state()
+    print(f"[CAPTURE] {args.name} (mtype {args.type}): ready, waiting for "
+          f"Radio,Listen Int[index] N Char[url] ...", flush=True)
     try:
         agent.run()
     except KeyboardInterrupt:
         pass
-    cap.stop(quiet=True)
+    cap.stop(None, quiet=True)
 
 
 if __name__ == '__main__':

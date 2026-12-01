@@ -257,13 +257,14 @@ def _caps():
     return {
         'capture': lambda mtype, source: make_capability(
             what='RadioCapture', instance=source, mtype=mtype,
-            description='Listens to an internet radio station and publishes it as '
-                        'AudioChunk messages, each a whole number of the stream\'s frames. '
-                        'Listen and Stop change what it listens to while it runs.',
+            description='Listens to internet radio stations, any number at once, and publishes '
+                        'them as AudioChunk messages, each a whole number of the stream\'s '
+                        'frames. Listen starts or changes a station, Stop ends one.',
             subtypes=[
                 SubtypeSpec(LISTEN, 'Listen', 'Stop the current source and listen to this one.',
                             'in', input_tlvs=[
-                                T(2, 'Int', 'Which station agent: its --station.',
+                                T(2, 'Int', 'The station number: a new one starts another '
+                                            'station, one in use changes it.',
                                   meta=INT_META_INDEX, default='1'),
                                 T(8, 'Char', 'Stream or playlist URL (http or https), or a '
                                              'file in the agent\'s --files folder.', meta=2),
@@ -271,12 +272,13 @@ def _caps():
                                   required=False, default='10000', minimum=1000, maximum=60000),
                                 T(7, 'Bool', 'Play a file again when it ends.', meta=META_LOOP,
                                   required=False)]),
-                SubtypeSpec(STOP, 'Stop', 'Stop listening; the agent stays attached.', 'in',
-                            input_tlvs=[T(2, 'Int', 'Which station agent.',
-                                          meta=INT_META_INDEX, default='1')]),
+                SubtypeSpec(STOP, 'Stop', 'Stop a station (or, with no number, all of them); '
+                            'the agent stays attached.', 'in',
+                            input_tlvs=[T(2, 'Int', 'The station (empty: all).',
+                                          meta=INT_META_INDEX, required=False)]),
                 SubtypeSpec(CAPTURE_STATUS, 'CaptureStatus', 'Ask what it is doing.', 'in',
                             response_subtype=CAPTURE_STATE,
-                            input_tlvs=[T(2, 'Int', 'Which station agent (empty: all).',
+                            input_tlvs=[T(2, 'Int', 'The station (empty: every one).',
                                           meta=INT_META_INDEX, required=False)]),
                 SubtypeSpec(CAPTURE_STATE, 'CaptureState', 'What it is doing: on every change, '
                             'and for CaptureStatus.', 'out', output_tlvs=[

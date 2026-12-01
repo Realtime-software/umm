@@ -27,6 +27,13 @@ Startup Guide, section 1.6, has the details.
 
 ### Changed
 
+- **Several radio stations by message.** One capture agent now captures any
+  number of stations at once: a Listen with a new Int[index] starts another
+  beside the others, and Stop ends one (or, with no number, all). One
+  player plays them all, with a station chooser on its page (`?station=2`).
+  The capture tab has a row per station and Add a station. `--station` is
+  gone from the capture agent and the player (the player's `--only N`
+  plays one station); keep several with startup_msg, startup_msg_2, ...
 - The radio's transcripts use the built-in `Char[text]` (meta 11) instead
   of meta 1106, so a relayed ClipMatch is read by Notify as it is.
 
