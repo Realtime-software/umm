@@ -25,6 +25,12 @@ Startup Guide, section 1.6, has the details.
   on the agents page.
 - Built-in Char metas `to`, `subject`, `text` and `via` (9 to 12).
 
+### Fixed
+
+- An `options` line in umm.conf can hold a value with spaces in quotes,
+  such as `--files "/Volumes/My Disk/audio"`: runumm used to split it at
+  every space.
+
 ### Changed
 
 - **Several radio stations by message.** One capture agent now captures any

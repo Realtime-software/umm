@@ -885,6 +885,19 @@ def _auto_bind() -> str:
     return _primary_ip() or ''
 
 
+def split_options(text: str) -> List[str]:
+    """An options line as a shell would split it: quotes keep a value with
+    spaces together (--files "/Volumes/My Disk/audio").  On Windows a
+    backslash is part of a path, not an escape."""
+    import shlex
+    if not text or not text.strip():
+        return []
+    if os.name == 'nt':
+        return [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in '"\'' else w
+                for w in shlex.split(text, posix=False)]
+    return shlex.split(text)
+
+
 def default_local_conf(path: Path) -> Path:
     """The overlay that goes with a config file: umm.conf -> umm.local.conf,
     umm-plant-b.conf -> umm-plant-b.local.conf."""
@@ -966,7 +979,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         type_str     = s.get('type', '').strip()
         agent_type   = int(type_str) if type_str else None
         options_str  = s.get('options', '').strip()
-        options      = options_str.split() if options_str else []
+        options      = split_options(options_str)
         foreground   = s.get('foreground', 'false').lower() in ('true','1','yes')
         binary       = s.get('binary',     'false').lower() in ('true','1','yes')
         # is_router: explicit in config, or auto-detected for the built-in Python router

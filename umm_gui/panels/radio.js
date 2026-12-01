@@ -44,7 +44,7 @@
           <input id="nu" class="mono" list="cu-recent" placeholder="https://stream.example.com/live.mp3"></div>
           <div class="field"><label for="nn">Station number</label><input id="nn" class="mono"></div>
           <div class="field"><label for="nc">Chunk (s)</label><input id="nc" class="mono" value="10"></div></div>
-        <div class="br"><button class="btn p">Listen</button><span class="res"></span></div>
+        <div class="br"><button class="btn p" id="add-go">Listen</button><span class="res"></span></div>
         <div class="line keep" hidden style="white-space:pre-wrap"></div>
         <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to it every time it starts,
         put the line above in its section of umm.local.conf (startup_msg_2, _3 … for more stations).</p></div>`);
@@ -246,7 +246,7 @@
         <div class="fr"><div class="field"><label for="cb">Seconds before</label><input id="cb" class="mono" value="30"></div>
           <div class="field"><label for="ca">Seconds after</label><input id="ca" class="mono" value="60"></div>
           <div class="field"><label for="cs">Station (empty = all)</label><input id="cs" class="mono"></div></div>
-        <div class="br"><button class="btn p">Add the word</button><span class="res"></span></div>
+        <div class="br"><button class="btn p" id="cw-go">Add the word</button><span class="res"></span></div>
         <p class="hint" style="margin-top:8px">To hear a clip:<br><code class="cmd">python3 -m examples.radio.player --clip 7 --http 8901</code><br>then open http://localhost:8901/</p></div>`);
       cards.appendChild(add);
       const v = id => add.querySelector(id).value.trim();
@@ -272,7 +272,12 @@
       const ask = () => ctx.send(`${C},103`);
       list.querySelector('.br button').onclick = ask;
       ctx.subscribe(C, 104, [], msg => {
-        let clips = []; try { clips = JSON.parse(msg.get('JSON') || '[]'); } catch {}
+        let doc = {}; try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch {}
+        const clips = Array.isArray(doc) ? doc : (doc.clips || []);
+        if (first && (doc.recent || []).length) {       // matches from before the tab opened
+          log.innerHTML = ''; first = false;
+          for (const m of doc.recent) addMatch(m.time, m.clip, m.station, m.word, m.text);
+        }
         body.innerHTML = clips.length ? '' : '<tr><td colspan="5" class="hint">None.</td></tr>';
         const q = w => '"' + String(w).replace(/"/g, "'") + '"';
         let last = null;
@@ -302,11 +307,14 @@
       cards.appendChild(matches);
       const log = matches.querySelector('.log');
       let first = true;
+      function addMatch(time, clip, station, word, text) {
+        log.appendChild(h(`<div><span class="t">${esc(time)}</span><span class="n">clip ${esc(clip)} · station ${esc(station)}</span>
+          <b>${esc(word)}</b>: ${esc(text)}</div>`));
+        log.scrollTop = log.scrollHeight;
+      }
       ctx.subscribe(C, 107, [], msg => {
         if (first) { log.innerHTML = ''; first = false; }
-        log.appendChild(h(`<div><span class="t">${esc(msg.ts)}</span><span class="n">clip ${esc(msg.get('Int', META.index))}</span>
-          <b>${esc(msg.get('Char', META.word))}</b>: ${esc(msg.get('Char', META.text))}</div>`));
-        log.scrollTop = log.scrollHeight;
+        addMatch(msg.ts, msg.get('Int', META.index), msg.get('Int', META.station), msg.get('Char', META.word), msg.get('Char', META.text));
         setTimeout(ask, 300);
       });
       more(ctx);

@@ -15,7 +15,8 @@ Receives:
     103  ClipStatus   -            - the answer is ClipList
     5500,101 AudioChunk, 5501,101 Transcript   - every station's
 Sends:
-    104  ClipList     JSON         - the clips asked for, and how many matches
+    104  ClipList     JSON         - {"clips": the words asked for and how many matches,
+                                      "recent": the latest matches}
     105  ClipAudio    Int[index] clip, Int[station], then the AudioChunk's fields
     106  ClipText     Int[index] clip, Int[station], then the Transcript's fields
     107  ClipMatch    Int[index] clip, Int[station], Int[seq], Char[word], Char[text]
@@ -49,6 +50,7 @@ from __future__ import annotations
 import collections
 import json
 import signal
+import time
 import sys
 from pathlib import Path
 
@@ -75,6 +77,7 @@ class Clipper:
         self.texts = {}                                           # (station, seq) -> fields
         self.clips = {}       # clip id -> {(word, station): request}
         self.windows = {}     # (clip id, station) -> {'until': t, 'sent': set, 'texts': set}
+        self.recent = collections.deque(maxlen=20)   # the latest matches, for ClipList
 
     # ── what comes in from the stations ───────────────────────────────────────
 
@@ -140,6 +143,8 @@ class Clipper:
         end = start + f.get(('Int', META_DURATION), 0) / 1000
         text = f.get(('Char', META_TEXT), '')
         req['matches'] += 1
+        self.recent.append({'time': time.strftime('%H:%M:%S'), 'clip': clip, 'station': station,
+                            'seq': seq, 'word': req['word'], 'text': text})
         print(f"[CLIP] clip {clip}: \u201c{req['word']}\u201d on station {station}, "
               f"chunk {seq}: {text}", flush=True)
         self.agent.send(mtype=self.args.type, subtype=CLIP_MATCH, tlvs=[
@@ -208,7 +213,8 @@ class Clipper:
                    for k, words in sorted(self.clips.items())
                    for _, r in sorted(words.items(), key=lambda kv: kv[1]['word'].lower())]
         self.agent.send(mtype=self.args.type, subtype=CLIP_LIST,
-                        tlvs=[_json.make_tlv(json.dumps(listing))])
+                        tlvs=[_json.make_tlv(json.dumps({'clips': listing,
+                                                         'recent': list(self.recent)}))])
 
 
 def main() -> None:

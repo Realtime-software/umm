@@ -342,9 +342,11 @@ def _caps():
                                                    meta=META_WORD, required=False)]),
                 SubtypeSpec(CLIP_STATUS, 'ClipStatus', 'Ask for the clips.', 'in',
                             response_subtype=CLIP_LIST),
-                SubtypeSpec(CLIP_LIST, 'ClipList', 'The clips asked for, as JSON.', 'out',
-                            output_tlvs=[T(18, 'JSON', 'clip, word, before, after, station, '
-                                                       'matches, sending.')]),
+                SubtypeSpec(CLIP_LIST, 'ClipList', 'The clips asked for, and the latest '
+                            'matches, as JSON.', 'out',
+                            output_tlvs=[T(18, 'JSON', '{"clips": [clip, word, before, after, '
+                                                       'station, matches, sending], "recent": '
+                                                       '[time, clip, station, seq, word, text]}')]),
                 SubtypeSpec(CLIP_AUDIO, 'ClipAudio', 'Audio of a clip.', 'out',
                             output_tlvs=[clip_id, station] + chunk[1:]),
                 SubtypeSpec(CLIP_TEXT, 'ClipText', 'A transcript in a clip.', 'out',

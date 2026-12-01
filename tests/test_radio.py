@@ -200,6 +200,14 @@ class ClipperTest(unittest.TestCase):
         (req,) = self.clipper.clips[7].values()
         self.assertEqual((req['before'], req['after']), (20, 40))
 
+    def test_status_lists_the_clips_and_the_latest_matches(self):
+        self.request(15, 20)
+        self.agent.regs[1][2](self.transcript(4, 'the team from Australia won'))
+        self.clipper.on_status(msg([]))
+        (doc,) = [json.loads(f[('JSON', 0)]) for mt, st, f in self.agent.sent if st == common.CLIP_LIST]
+        self.assertEqual([(c['clip'], c['word'], c['matches']) for c in doc['clips']], [(7, 'Australia', 1)])
+        self.assertEqual([(m['station'], m['seq'], m['word']) for m in doc['recent']], [(1, 4, 'Australia')])
+
     def test_cancel_drops_the_subscription(self):
         self.request(0, 0)
         self.clipper.on_cancel(msg([INT.make_tlv(7, meta=INT_META_INDEX)]))
@@ -351,6 +359,12 @@ class SendProjectMetaTest(unittest.TestCase):
 
 
 class AgentPythonTest(unittest.TestCase):
+
+    def test_options_keep_quoted_paths_together(self):
+        self.assertEqual(umm_ctl.split_options('--quiet --files "/Volumes/My Disk/audio"'),
+                         ['--quiet', '--files', '/Volumes/My Disk/audio'])
+        self.assertEqual(umm_ctl.split_options('--station 1  --quiet'), ['--station', '1', '--quiet'])
+        self.assertEqual(umm_ctl.split_options(''), [])
 
     def test_an_agent_can_have_its_own_python(self):
         with tempfile.TemporaryDirectory() as tmp:
