@@ -52,6 +52,23 @@ class NamesTest(unittest.TestCase):
             S._parse_mtype_subtype('Nowhere,1')
 
 
+class ChannelNamesTest(unittest.TestCase):
+    """The parser's names: a message on another channel keeps its subtype name."""
+
+    def test_bridged_messages_keep_their_names(self):
+        import tempfile
+        from umm.names import NameRegistry
+        with tempfile.NamedTemporaryFile('w', suffix='.conf', delete=False) as f:
+            f.write('[names]\n9300 PiCmd\n9300 102 Started\n')
+        self.addCleanup(os.unlink, f.name)
+        n = NameRegistry()
+        n.load_file(f.name)
+        self.assertEqual(n.full_name(9300, 102), 'PiCmd,Started')
+        self.assertEqual(n.full_name(9300, 102, channel=7), 'PiCmd,Started')
+        self.assertEqual(n.full_name(9300, 77, channel=7), 'PiCmd,77')
+        self.assertEqual(n.full_name(9300, 1, channel=4), 'PiCmd,Ping')    # control tables first
+
+
 class LiveNamesTest(unittest.TestCase):
 
     def setUp(self):

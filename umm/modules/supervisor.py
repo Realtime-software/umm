@@ -116,6 +116,8 @@ ST_STOP_AGENT    = 102   # C→Sup: Char(name)
 ST_RESTART_AGENT = 103   # C→Sup: Char(name)
 ST_AGENT_STATUS  = 104   # C→Sup: request status
 ST_AGENT_STATUS_RESPONSE = 105  # Sup→C: JSON(agent_list) response to ST_AGENT_STATUS
+ST_RELOAD        = 106   # C→Sup: read umm.conf and umm.local.conf again
+ST_RELOADED      = 107   # Sup→C: Int(lines) Char(what changed) - answer to ST_RELOAD
 
 ST_AGENT_STARTED = -101  # Sup→*: Char(name) Int(pid)
 ST_AGENT_STOPPED = -102  # Sup→*: Char(name) Int(pid) Int(exit_code)
@@ -492,6 +494,8 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._client.register(int(MType.UMM), int(UMMSubType.AGENT_DETACHED),
                               self._on_agent_detached,
                               dont_send_self=True)
+
+        self._client.register(MT_SUPERVISOR, ST_RELOAD, self._on_reload, channel=0)
 
         # Each agent's startup messages, every time it attaches.  The
         # supervisor's own AgentAttached handler passes attaches on (one
@@ -919,6 +923,58 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._stop_agent_by_name(name)
         self._schedule_restart(agent)
 
+    # ── settings read again ──────────────────────────────────────────────────
+
+    def _settings_lines(self) -> Dict[str, List[str]]:
+        """Each agent's startup_msg lines, from umm.conf and umm.local.conf
+        as they are now (the files runumm started the supervisor with)."""
+        conf = Path(getattr(self, '_umm_conf', None) or
+                    Path(self.config_path).resolve().parent / 'umm.conf')
+        root = str(conf.resolve().parent)
+        if root not in sys.path:
+            sys.path.insert(0, root)
+        import umm_ctl
+        local = getattr(self, '_local_conf', None)
+        local = Path(local) if local else umm_ctl.default_local_conf(conf)
+        cfg = umm_ctl.parse_config(conf, local if local.exists() else None)
+        return {a.display_name: a.startup_messages for a in cfg.agents.values()
+                if a.startup_messages}
+
+    def _on_reload(self, msg) -> None:
+        threading.Thread(target=self._reload, args=(reply_channel(msg, 1),),
+                         daemon=True, name='reload').start()
+
+    def _reload(self, channel: int) -> None:
+        from .onattach import OnAttach
+        try:
+            lines = self._settings_lines()
+        except Exception as exc:
+            logger.warning("Settings not read again: %s", exc)
+            self._send_reloaded(channel, 0, f"settings not read: {exc}")
+            return
+        total = sum(len(v) for v in lines.values())
+        if self._onattach is None:
+            self._onattach = OnAttach(self._client, {})
+            self._client.register(int(MType.UMM), int(UMMSubType.AGENT_REATTACHED),
+                                  self._onattach.attached, dont_send_self=True)
+        added = self._onattach.replace(lines)
+        self._onattach.start(listen=False)
+        sent = self._onattach.send_now(added)
+        n_added = sum(len(v) for v in added.values())
+        what = (f"{total} startup message(s) for {len(lines)} agent(s); "
+                f"{n_added} new" + (f", sent now to {', '.join(sent)}" if sent else ''))
+        logger.info("Settings read again: %s", what)
+        self._send_reloaded(channel, total, what)
+
+    def _send_reloaded(self, channel: int, total: int, what: str) -> None:
+        try:
+            self._client.send(MT_SUPERVISOR, ST_RELOADED,
+                              [TLV(type_id=TLV_INT, value=struct.pack('!i', total)),
+                               TLV(type_id=TLV_STRING, value=what.encode() + b'\x00')],
+                              channel=channel)
+        except Exception as exc:
+            logger.warning("SettingsReloaded not sent: %s", exc)
+
     def _on_status_request(self, msg) -> None:
         """Log status of all managed agents and send a structured JSON response."""
         import json
@@ -1092,6 +1148,11 @@ def _main() -> None:
     p.add_argument('--startup-messages', metavar='FILE', dest='startup_messages',
                    help='Messages to send each agent every time it attaches (runumm '
                         'compiles them from startup_msg lines in agent sections)')
+    p.add_argument('--umm-conf', metavar='FILE', dest='umm_conf',
+                   help='The umm.conf to read again on ReloadSettings (12,106); '
+                        'default umm.conf beside supervisor.conf')
+    p.add_argument('--local-conf', metavar='FILE', dest='local_conf',
+                   help='Its local overlay (default: umm.local.conf beside it)')
     p.add_argument('--allow-start', metavar='FILE', dest='allow_start',
                    help='Enable StartAgent (12,101) for command lines matching the '
                         'patterns in FILE (as in cmd.allow). Without it StartAgent '
@@ -1119,6 +1180,8 @@ def _main() -> None:
     apply_permanent(sup._client, args)
     sup._debug_flag = args.debug
     sup._startup_messages = args.startup_messages
+    sup._umm_conf = args.umm_conf
+    sup._local_conf = args.local_conf
 
     # runumm stops agents with SIGTERM.  By default that ends the process on
     # the spot, skipping run()'s clean-up and leaving the managed agents

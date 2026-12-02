@@ -606,6 +606,11 @@ class GUIServer:
             # meta word names by type id, so pages can show Int[index], not Int[4]
             "metas":         {str(t): {str(m): n for m, n in meta_registry.entries_for_type(t)}
                               for t in sorted({t for t, _, _ in meta_registry.all_entries()})},
+            # mtype and subtype names (the supplied agents', project.conf and
+            # the examples'), so panels can show and take names
+            "names":         {"mtypes":   {str(m): n for m, n in _names._mtype.items() if m > 0},
+                              "subtypes": {f"{m},{s}": n for (m, s), n in _names._subtype.items()
+                                           if m > 0}},
             "registrations": [],
             "msg_count":     0,
             **self._who(session),

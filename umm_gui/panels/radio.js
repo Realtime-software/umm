@@ -172,7 +172,11 @@
     render(ctx) {
       const {el, h, esc} = ctx;
       el.appendChild(header(ctx));
-      const url = ctx.cap && ctx.cap.instance;
+      // the player names itself as localhost; a console opened from another
+      // computer reaches it by the console's own host name instead
+      let url = ctx.cap && ctx.cap.instance;
+      if (url && /^http:\/\/localhost[:/]/.test(url) && !['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))
+        url = url.replace('localhost', location.hostname);
       const card = h(`<div class="cards"><div class="card wide"><h3>Listen</h3>
         ${url ? `<p class="d">One page for every station: choose one on it, or open a station's own link.</p>
           <audio controls preload="none" style="width:100%"></audio>
@@ -182,6 +186,19 @@
       el.appendChild(card);
       if (!url) return;
       const audio = card.querySelector('audio'), links = card.querySelector('.links');
+      // its own play button plays the first station (the player's /stream);
+      // Play station N switches.  preload=none: nothing is fetched until play
+      let stream = `${url}stream`, stale = false, tunedAt = 0;
+      const tune = () => { tunedAt = Date.now(); audio.src = stream + (stream.includes('?') ? '&' : '?') + 't=' + Date.now(); };
+      tune();
+      // a live stream paused and played again would go on from where it
+      // stopped: start again from now instead
+      audio.onpause = () => { if (Date.now() - tunedAt > 1000) stale = true; };   // not the pause a new src makes
+      audio.onplay = () => { if (stale) { stale = false; tune(); audio.play(); } };
+      audio.onerror = () => {
+        links.insertAdjacentHTML('afterbegin', `<span class="res err" style="margin-right:8px">The player could not be reached or has no station yet.</span>`);
+        setTimeout(() => { const e = links.querySelector('.res.err'); if (e) e.remove(); }, 6000);
+      };
       const seen = new Set();
       const draw = () => {
         const nums = [...seen].sort((a, b) => a - b);
@@ -189,7 +206,7 @@
         for (const n of nums) {
           const b = h(`<span class="br" style="margin:0 8px 0 0"><button class="btn sm">Play station ${n}</button>
             <a class="btn sm" href="${esc(url)}?station=${n}" target="_blank" rel="noopener">Its page</a></span>`);
-          b.querySelector('button').onclick = () => { audio.src = `${url}stream?station=${n}&t=${Date.now()}`; audio.play(); };
+          b.querySelector('button').onclick = () => { stream = `${url}stream?station=${n}`; stale = false; tune(); audio.play(); };
           links.appendChild(b);
         }
       };
@@ -199,6 +216,23 @@
         if (state === 'stopped') seen.delete(n); else seen.add(n);
         draw();
       }).then(() => ctx.send('5500,104'));
+      // the stations the player itself is hearing: the capture agent may be on
+      // another router (its chunks brought over a bridge), so its states are not here
+      const fromPlayer = async () => {
+        try {
+          const st = await (await fetch(`${url}status`, {cache: 'no-store'})).json();
+          let changed = false;
+          for (const s of st.stations || []) {
+            const n = Number(s.key);
+            if (n > 0 && !seen.has(n)) { seen.add(n); changed = true; }
+          }
+          if (changed || !seen.size) draw();
+        } catch {
+          if (!seen.size) links.innerHTML = `<span class="hint">The player's page (${esc(url)}) does not answer from this browser.</span>`;
+        }
+      };
+      fromPlayer();
+      const timer = setInterval(() => { if (document.body.contains(card)) fromPlayer(); else clearInterval(timer); }, 5000);
     },
   });
 

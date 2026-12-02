@@ -87,6 +87,23 @@ def _text(msg) -> str:
     return decode_all(msg.tdata.value)[0].value.rstrip(b'\x00').decode()
 
 
+class LoopCheckTests(unittest.TestCase):
+    """A relay may not send what it catches; the same mtype elsewhere is fine."""
+
+    def test_same_mtype_on_another_channel_is_fine(self):
+        from umm.modules.relay import Spec
+        self.assertIsNone(Spec(mtype=5500, subtype=101, channel=7, to_mtype=5500,
+                               to_subtype=101, to_channel=1).check())
+        self.assertIsNone(Spec(mtype=5500, subtype=101, to_mtype=5500, to_subtype=102).check())
+
+    def test_the_very_message_it_catches_is_refused(self):
+        from umm.modules.relay import Spec
+        for spec in (Spec(mtype=5500, subtype=101, to_mtype=5500),
+                     Spec(mtype=5500, subtype=0, to_mtype=5500, to_subtype=3),
+                     Spec(mtype=5500, subtype=101, channel=0, to_mtype=5500, to_channel=4)):
+            self.assertIn('would catch what it sends', spec.check() or '', spec)
+
+
 class RelayTests(_BridgeFixture):
 
     def relay(self, router, *pairs, name='umm_relay'):
@@ -183,7 +200,7 @@ class RelayTests(_BridgeFixture):
         self.assertTrue(_wait_until(lambda: len(replies[ST_REFUSED]) == 3, SETTLE))
         why = [_text(m) for m in replies[ST_REFUSED]]
         self.assertIn('two Msgs', why[0])
-        self.assertIn('differ', why[1])
+        self.assertIn('would catch what it sends', why[1])
         self.assertIn('no longer given by named Ints', why[2])
         self.assertIn('Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}', why[2])
 
@@ -286,7 +303,7 @@ class RelayTests(_BridgeFixture):
         self.assertIn('two Msgs', why[0])
         self.assertIn('no longer given by named Ints', why[1])
         self.assertIn('values to send, not tests', why[2])
-        self.assertIn('differ', why[3])
+        self.assertIn('would catch what it sends', why[3])
 
     def test_msg_form_from_the_send_tool(self):
         self.relay(self.ra)
@@ -376,6 +393,31 @@ class RelayTests(_BridgeFixture):
         time.sleep(1.0)
         self.relay(self.ra, name='RelayX')                          # a restart
         self.assertTrue(works(2), "not sent again after the restart")
+
+    def test_new_startup_lines_go_to_a_running_agent(self):
+        """Settings read again (ReloadSettings): a line added since is sent at
+        once to the agent already attached; the lines it had are not resent."""
+        from umm.agent import UMMAgent
+        from umm.modules.onattach import OnAttach
+        one = 'Relay,RelayRequest Msg{5211,0} Msg{5212,0}'
+        two = 'Relay,RelayRequest Msg{5213,0} Msg{5214,0}'
+        self.relay(self.ra, name='RelayZ')
+        sup = UMMAgent(host='127.0.0.1', port=self.ra.port, process_name='Sup')
+        sup.connect()
+        self.agents.append(sup)
+        oa = OnAttach(sup, {'RelayZ': [one]})
+        oa.start()
+        self.assertEqual(oa.replace({'RelayZ': [one]}), {})
+        added = oa.replace({'RelayZ': [one, two]})
+        self.assertEqual(added, {'RelayZ': [two]})
+        self.assertEqual(oa.send_now(added), ['RelayZ'])
+        got = self.watch(self.ra, 5214, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+        deadline = time.time() + 12
+        while time.time() < deadline and not got:
+            pub.send(5213, 1, [_i(5)])
+            _wait_until(lambda: got, 1.0)
+        self.assertTrue(got, "the new line was not sent to the running relay")
 
     def test_real_supervisor_sends_startup_messages(self):
         """The supervisor process itself, as runumm starts it — it holds its own

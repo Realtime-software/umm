@@ -885,6 +885,17 @@ SUPERVISOR_CAPABILITY = make_capability(
                                 description='{"agents": [{"name":…, "status":…, "pid":…, '
                                             '"mtype":…, "policy":…, "restarts":…}]}'),
                     ]),
+        SubtypeSpec(subtype=106, name="ReloadSettings", direction="in",
+                    description="Read umm.conf and umm.local.conf again: each agent's "
+                                "startup_msg lines are taken from them as they are now. "
+                                "Lines that are new are sent at once to the agents "
+                                "already running; all of them on each later attach. "
+                                "Answered with SettingsReloaded (107)."),
+        SubtypeSpec(subtype=107, name="SettingsReloaded", direction="out",
+                    description="Answer to ReloadSettings: how many startup lines there "
+                                "are now, and what was new or what went wrong.",
+                    output_tlvs=[TLVSpec(type_id=2, name="Int", description="Startup lines now."),
+                                 TLVSpec(type_id=8, name="Char", description="What changed.")]),
         SubtypeSpec(subtype=-101, name="AgentStarted", direction="out",
                     description="Published when an agent process starts.",
                     output_tlvs=[

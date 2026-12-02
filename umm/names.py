@@ -311,15 +311,11 @@ class NameRegistry:
             5: {1:'Ping', 2:'Pong'},
         }
         if channel > 1:
-            ch_subtypes = _CHANNEL_SUBTYPES.get(channel, {})
-            sn = ch_subtypes.get(subtype)
-            mn = self.mtype_name(mtype)
-            mtype_known = mn != str(mtype)
-            mpart = mn if mtype_known else str(mtype)
+            sn = _CHANNEL_SUBTYPES.get(channel, {}).get(subtype)
             if sn:
-                return f"{mpart},{sn}"
-            else:
-                return f"{mpart},{subtype}"
+                return f"{self.mtype_name(mtype)},{sn}"
+            # an application message on another channel (a bridge's copies on
+            # channel 7, say) keeps its own subtype names
         mn = self.mtype_name(mtype)
         sn = self.subtype_name(mtype, subtype)
 

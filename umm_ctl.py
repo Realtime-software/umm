@@ -1447,6 +1447,11 @@ class ProcessManager:
                 path = cfg.pid_dir / 'startup-messages'
                 path.write_text(_compiled(msgs), encoding='utf-8')
                 cmd += ['--startup-messages', str(path)]
+            # the files to read again on ReloadSettings (12,106)
+            if cfg.config_files and '--umm-conf' not in cmd:
+                cmd += ['--umm-conf', str(cfg.config_files[0])]
+                if len(cfg.config_files) > 1:
+                    cmd += ['--local-conf', str(cfg.config_files[1])]
             cmd += self._identity_args(agent, cmd)
             if extra_args:
                 cmd += extra_args
@@ -1902,6 +1907,30 @@ def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> N
     agent.disconnect()
 
 
+def _reload_settings(cfg: Config) -> None:
+    """Ask a running supervisor to read umm.conf and umm.local.conf again
+    (ReloadSettings, 12,106).  Quiet when there is no supervisor to ask."""
+    sup = cfg.agents.get('supervisor')
+    if sup is None or sup.status() != 'running':
+        return
+    try:
+        from umm.agent import UMMAgent
+        import threading
+        agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-reload')
+        if not agent.connect():
+            return
+        done = threading.Event()
+        try:
+            agent.register(12, 107, lambda m: done.set())
+            time.sleep(0.2)
+            agent.send(12, 106)
+            done.wait(5)                 # read before the agent attaches
+        finally:
+            agent.disconnect()
+    except Exception as exc:
+        warn(f"The supervisor was not asked to read the settings again: {exc}")
+
+
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
               extra_args: Optional[List[str]] = None,
               ask_if_running: bool = True) -> None:
@@ -1960,6 +1989,12 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
 
     head(f"Starting {target or 'default stack'}")
     print()
+
+    # A running supervisor reads the settings again first, so startup_msg
+    # lines changed in umm.local.conf since it started are the ones sent
+    if target is not None and any(a.startup_messages for a in agents) \
+            and not any(a.name == 'supervisor' for a in agents):
+        _reload_settings(cfg)
 
     for agent in agents:
         if agent.is_manual and target is None:

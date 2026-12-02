@@ -26,8 +26,8 @@ UMM.panel({
 
     const add = h(`<div class="card"><h3>Forward messages</h3>
       <div class="fr">
-        <div class="field"><label for="bm">mtype</label><input id="bm" class="mono" placeholder="9300"></div>
-        <div class="field"><label for="bs">subtype (0 = any)</label><input id="bs" class="mono" value="0"></div>
+        <div class="field"><label for="bm">mtype (number or name)</label><input id="bm" class="mono" placeholder="9300 or Radio"></div>
+        <div class="field"><label for="bs">subtype (0 = any)</label><input id="bs" class="mono" value="0" placeholder="0 or AudioChunk"></div>
       </div>
       <div class="fr">
         <div class="field" style="flex:2"><label for="bd">Direction</label>
@@ -44,12 +44,28 @@ UMM.panel({
     const fwd = (mtype, subtype, out, secs) =>
       `${M},101 Int ${mtype} Int ${subtype}` + (secs ? ` Int ${secs}` : '') + (out ? ' Bool[outgoing] true' : '');
     const v = id => add.querySelector(id).value.trim();
-    const line = () => v('#bm') ? fwd(v('#bm'), v('#bs') || 0, v('#bd') === 'out', v('#bt')) : '';
-    const showLine = () => { add.querySelector('.line').textContent = line() || 'Give the mtype.'; };
+    // names are turned into numbers here: a ForwardRequest carries plain Ints
+    const nums = () => {
+      const mt = ctx.mtypeNumber(v('#bm'));
+      if (mt === null) return {err: `No mtype called "${v('#bm')}"`};
+      const st = ctx.subtypeNumber(mt, v('#bs') || '0');
+      if (st === null) return {err: `No subtype "${v('#bs')}" of ${v('#bm')}`};
+      return {mt, st};
+    };
+    const line = () => {
+      if (!v('#bm')) return '';
+      const n = nums();
+      return n.err ? '' : fwd(n.mt, n.st, v('#bd') === 'out', v('#bt'));
+    };
+    const showLine = () => {
+      const n = v('#bm') ? nums() : null;
+      add.querySelector('.line').textContent = !v('#bm') ? 'Give the mtype.' : n.err ? n.err
+        : `${line()}   (${ctx.typeText(n.mt, n.st)})`;
+    };
     add.addEventListener('input', showLine); add.querySelector('#bd').onchange = showLine; showLine();
     add.querySelector('button').onclick = async () => {
       const res = add.querySelector('.res');
-      if (!line()) return ctx.result(res, {ok: false, msg: 'Give the mtype to forward'});
+      if (!line()) return ctx.result(res, {ok: false, msg: v('#bm') ? nums().err : 'Give the mtype to forward'});
       ctx.result(res, await ctx.send(line()));
       setTimeout(ask, 400);
     };
@@ -83,7 +99,7 @@ UMM.panel({
       for (const f of fws) {
         const out = here ? f.to !== here : false;
         const dir = here ? (out ? 'from here, out' : 'to here, in') : `to side ${f.to}`;
-        const tr = h(`<tr><td class="mono">${esc(f.mtype)},${esc(f.subtype)}</td><td>${esc(dir)}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
+        const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td><td>${esc(dir)}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
           <td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
           <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : ''}</td></tr>`);
         const b = tr.querySelector('button');

@@ -78,9 +78,17 @@ class OnAttach:
     """Sends each agent's startup messages whenever it attaches."""
 
     def __init__(self, client, messages: Dict[str, List[str]]) -> None:
-        from ..tools.send import parse_message
         self.client = client
-        self.parsed: Dict[str, List[Tuple[str, int, int, List[TLV]]]] = {}
+        self.parsed = self._parse(messages)
+        self._started = False
+        self._subs: Dict[int, list] = {}
+        self._agents: Optional[list] = None
+        self._cv = threading.Condition()
+
+    @staticmethod
+    def _parse(messages: Dict[str, List[str]]) -> Dict[str, List[Tuple[str, int, int, List[TLV]]]]:
+        from ..tools.send import parse_message
+        parsed: Dict[str, List[Tuple[str, int, int, List[TLV]]]] = {}
         for name, lines in messages.items():
             for line in lines:
                 try:
@@ -88,17 +96,48 @@ class OnAttach:
                 except Exception as exc:
                     logger.error("startup_msg for %s not understood (%r): %s", name, line, exc)
                     continue
-                self.parsed.setdefault(name, []).append((line, mt, st, tlvs))
-        self._subs: Dict[int, list] = {}
-        self._agents: Optional[list] = None
-        self._cv = threading.Condition()
+                parsed.setdefault(name, []).append((line, mt, st, tlvs))
+        return parsed
+
+    def replace(self, messages: Dict[str, List[str]]) -> Dict[str, List[str]]:
+        """New lines for every agent (settings read again).  Returns the
+        lines that were not there before, by agent; send_now() sends them to
+        the agents already attached, which would otherwise get them only when
+        they next attach."""
+        old = {n: {p[0] for p in v} for n, v in self.parsed.items()}
+        self.parsed = self._parse(messages)
+        added = {n: [p[0] for p in v if p[0] not in old.get(n, set())]
+                 for n, v in self.parsed.items()}
+        return {n: v for n, v in added.items() if v}
+
+    def send_now(self, lines: Dict[str, List[str]]) -> List[str]:
+        """Send these lines to those agents that are attached now; returns
+        the process names they went to."""
+        if not lines:
+            return []
+        with self._cv:
+            self._agents = None
+        self.client.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS), channel=SVC)
+        with self._cv:
+            if not self._cv.wait_for(lambda: self._agents is not None, timeout=5):
+                return []
+            agents = list(self._agents)
+        sent = []
+        for a in agents:
+            name = self._owner(a.get('name', ''))
+            if name in lines and a.get('online', True) and a.get('attach_id'):
+                sent.append(a['name'])
+                threading.Thread(target=self._deliver, daemon=True,
+                                 args=(name, a['attach_id'], a['name'], set(lines[name]))).start()
+        return sent
 
     def start(self, listen: bool = True) -> None:
         """Begin.  listen=False when the owner already subscribes to
         AgentAttached and AgentReattached on this connection and passes them
         to attached(), rather than receiving every attach twice."""
-        if not self.parsed:
+        if not self.parsed or self._started:
             return
+        self._started = True
         c = self.client
         if listen:
             for st in (UMMSubType.AGENT_ATTACHED, UMMSubType.AGENT_REATTACHED):
@@ -183,8 +222,10 @@ class OnAttach:
             subs = self._subs[aid]
         return any(s.get('mtype') == mt and s.get('subtype') in (st, 0) for s in subs)
 
-    def _deliver(self, name: str, aid: int, proc: str) -> None:
+    def _deliver(self, name: str, aid: int, proc: str, only=None) -> None:
         for line, mt, st, tlvs in self.parsed.get(name, []):
+            if only is not None and line not in only:
+                continue
             deadline = time.monotonic() + READY_TIMEOUT
             while not self._listening(aid, mt, st):
                 if time.monotonic() > deadline:

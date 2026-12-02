@@ -10,6 +10,42 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.3.3 - 3 December 2026
+
+### New
+
+- **A new manual: Worked Examples.** Step by step, from starting one agent
+  and watching the bus (the parser's options, names and colours of your
+  own, recording and replaying) to two machines: a bridge, a relay putting
+  its copies on the local bus, the radio played on another machine, and
+  commands run on another machine. Then rules instead of code (chess check
+  lights, a notification when the radio hears a word, an alarm light, a
+  lookup table, on at 21:00 and off at 23:00) and security. Examples that
+  were in the other manuals have moved there.
+- **The supervisor reads the settings again** on ReloadSettings (12,106),
+  answered with SettingsReloaded (12,107): a `startup_msg` line added to
+  umm.local.conf is sent at once to its agent if it is running.
+  `runumm start AGENT` and `runumm restart AGENT` ask for it first, so an
+  edited startup line takes effect without restarting UMM.
+- **The parser switches between names and numbers while it runs:** type
+  `r` and Enter (`names` and `numbers` choose one).
+- **Names on the agents page:** the Relay tab lists its rules by name, and
+  the Bridge tab takes and shows names (`Radio`, `AudioChunk`) as well as
+  numbers.
+
+### Fixed
+
+- The relay accepts the same mtype and subtype on another channel, such as
+  a bridge's copies on channel 7 put on channel 1 (`5500,101,7` to
+  `5500,101`); it refuses only a rule that would catch what it sends. A
+  refused rule is now shown beside Add on the Relay tab, not only in a
+  passing message.
+- The radio player's tab finds its stations from the player itself, so it
+  works when the capture agent is on another machine; its own play button
+  plays the stream, and starts again from now after a pause.
+- The parser names a message on another channel by its own subtype name
+  (`Bridge/PiCmd,Started`, not `Bridge/PiCmd,102`).
+- The Relay tab says how to give a channel (`mtype,subtype,channel`).
 ## 1.3.2 - 2 December 2026
 
 ### Changed

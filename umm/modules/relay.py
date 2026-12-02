@@ -51,7 +51,8 @@ The messages:
     106 RelayRefused  out  Char why (not two Msgs, no mtype, the same mtype, a bad
                            channel, a test in the second Msg, named Ints)
 
-The mtype sent as must differ from the one caught, and the relay never receives what
+A relay may not send the very message it catches (the same mtype is fine on
+another channel, or as a subtype it does not catch), and the relay never receives what
 it sent itself, so a relay cannot feed itself.  A bridge never forwards a
 message that carries a source-router (one it brought), so relaying a
 bridge's copies cannot loop back over the bridge either.
@@ -118,14 +119,25 @@ class Spec:
             return "both messages need an mtype"
         if any(t.match for t in self.template_fields()):
             return "the second message's fields are values to send, not tests"
-        if self.mtype == self.to_mtype:
-            return (f"the mtype to send as must differ from the one caught "
-                    f"({self.mtype})")
         if not 0 <= self.channel <= 255:
             return f"the channel caught on, {self.channel}, is not 0-255"
         if not 1 <= self.to_channel <= 255:
             return f"the channel to send on, {self.to_channel}, is not 1-255"
+        if self.catches_its_own():
+            st = self.to_subtype or self.subtype
+            what = f"{self.mtype},{st}" if st else f"{self.mtype}, any subtype"
+            return (f"it would catch what it sends ({what}, on channel {self.to_channel}): "
+                    f"change the mtype, the subtype or the channel")
         return None
+
+    def catches_its_own(self) -> bool:
+        """Would what this relay sends be caught by it again?  The same mtype
+        is fine on another channel (a bridge's channel 7 to channel 1) or as
+        another subtype, but not as the very message it catches."""
+        sent_subtype = self.to_subtype or self.subtype
+        return (self.mtype == self.to_mtype
+                and self.channel in (0, self.to_channel)
+                and (self.subtype == 0 or sent_subtype == self.subtype))
 
     def match_fields(self) -> List[TLV]:
         return decode_all(self.match) if self.match else []

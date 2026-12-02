@@ -206,6 +206,7 @@ function connect() {
       case 'status':
         connected = !!m.connected;
         if (m.metas) metaNames = m.metas;
+        if (m.names) typeNames = m.names;
         $('dot').className = 'dot ' + (connected ? 'on' : 'off');
         $('conn').textContent = connected ? `router ${m.router}` + (m.watch_only ? ' · watch only: log in on the console to send' : '')
                                           : `not connected to ${m.router}`;
@@ -295,10 +296,42 @@ function opSpec(c) {
   const ops = {'=': 0, '!=': 1, '<': 2, '>': 3, '<=': 4, '>=': 5, contains: 6};
   return {type_id: ids[c.type] || 2, meta: c.meta || 0, match: ops[c.op || '='] ?? 0, value: String(c.value)};
 }
+// mtype and subtype names: the console server's, then running agents' own
+let typeNames = {mtypes: {}, subtypes: {}};
+function mtypeName(mt) {
+  return typeNames.mtypes[mt] || (caps[mt] && caps[mt].what) || null;
+}
+function subtypeName(mt, st) {
+  const c = caps[mt], own = c && (c.subtypes || []).find(s => s.subtype === Number(st));
+  return typeNames.subtypes[`${mt},${st}`] || (own && own.name) || null;
+}
+// "Radio,AudioChunk,7" for 5500,101 on channel 7; numbers where there is no name
+function typeText(mt, st, ch) {
+  const m = mtypeName(mt), s = st === null || st === undefined || Number(st) === 0 ? null : subtypeName(mt, st);
+  const sub = st === null || st === undefined ? '' : `,${s || st}`;
+  return `${m || mt}${sub}` + (ch !== undefined && ch !== null && Number(ch) !== 1 ? `,${ch}` : '');
+}
+// a name or a number to a number: "Radio" -> 5500, "AudioChunk" (of 5500) -> 101
+function mtypeNumber(text) {
+  const t = String(text).trim();
+  if (/^-?\d+$/.test(t)) return Number(t);
+  const hit = Object.entries(typeNames.mtypes).find(([, n]) => n.toLowerCase() === t.toLowerCase())
+           || Object.entries(caps).find(([, c]) => c && (c.what || '').toLowerCase() === t.toLowerCase());
+  return hit ? Number(hit[0]) : null;
+}
+function subtypeNumber(mt, text) {
+  const t = String(text).trim();
+  if (/^-?\d+$/.test(t)) return Number(t);
+  const hit = Object.entries(typeNames.subtypes).find(([k, n]) => k.startsWith(mt + ',') && n.toLowerCase() === t.toLowerCase());
+  if (hit) return Number(hit[0].split(',')[1]);
+  const own = caps[mt] && (caps[mt].subtypes || []).find(s => (s.name || '').toLowerCase() === t.toLowerCase());
+  return own ? own.subtype : null;
+}
 function makeCtx(agent, el) {
   const ctx = {
     el, agent, cap: capOf(agent), h, esc, toast,
     agents: () => agents.slice(), capOf,
+    typeText, mtypeNumber, subtypeNumber,
     send(line) {
       return new Promise(resolve => {
         if (!connected) return resolve({ok: false, msg: 'Not connected to the router'});

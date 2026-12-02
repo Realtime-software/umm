@@ -18,6 +18,9 @@ UMM.panel({
         <input id="rp" class="mono" placeholder="5001,101   or with tests: 5400,101 Int[index] 1"></div>
       <div class="field"><label for="rt">Send instead</label>
         <input id="rt" class="mono" placeholder="5100,101   or with values: 5100,101 Int[index] 2"></div>
+      <p class="hint" style="margin:-4px 0 8px">Each is <code>mtype,subtype</code>, as numbers or names (<code>Pump,PumpCommand</code>), with the channel as a third number if it
+      is not 1: <code>5001,102,7</code> catches 5001,102 on channel 7 (where a bridge puts what it brings in). In Catch,
+      subtype 0 is any subtype and channel 0 any channel; in Send instead, subtype 0 keeps the one that arrived.</p>
       <div class="field"><label for="rs">For how long (seconds, empty = until cancelled)</label>
         <input id="rs" class="mono" style="max-width:12em"></div>
       <div class="line"></div>
@@ -46,7 +49,7 @@ UMM.panel({
     const body = list.querySelector('tbody');
     const ask = () => ctx.send(`${R},104`);
     list.querySelector('.br button').onclick = ask;
-    const head = (ch, mt, st) => `${mt},${st}` + (ch && ch !== 1 ? `,${ch}` : '');
+    const head = (ch, mt, st) => ctx.typeText(mt, st, ch);
     ctx.subscribe(R, 105, [], msg => {
       let doc = {}; try { doc = JSON.parse(msg.get('Char') || '{}'); } catch {}
       const relays = doc.relays || [];
@@ -65,7 +68,12 @@ UMM.panel({
         body.appendChild(tr);
       }
     }).then(ask);
-    ctx.subscribe(R, 106, [], msg => ctx.toast('Relay refused it: ' + (msg.get('Char') || ''), true));
+    // a refusal stays beside Add, where the rule was sent from, as well as a toast
+    ctx.subscribe(R, 106, [], msg => {
+      const why = 'Refused: ' + (msg.get('Char') || '');
+      ctx.result(add.querySelector('.res'), {ok: false, msg: why});
+      ctx.toast(why, true);
+    });
     ctx.subscribe(R, 102, [], () => setTimeout(ask, 200));
 
     const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');

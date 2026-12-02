@@ -210,9 +210,11 @@ class Player:
             def log_message(self, *a):
                 pass
 
-            def reply(self, body: bytes, kind: str) -> None:
+            def reply(self, body: bytes, kind: str, anyone: bool = False) -> None:
                 self.send_response(200)
                 self.send_header('Content-Type', kind)
+                if anyone:     # the console's agents page (another port) reads /status
+                    self.send_header('Access-Control-Allow-Origin', '*')
                 self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(body)))
                 self.end_headers()
@@ -233,7 +235,7 @@ class Player:
                             'title': s.title if s else '', 'codec': s.codec if s else None,
                             'chunks': s.chunks if s else 0,
                             'texts': list(s.texts) if s else []}
-                    self.reply(json.dumps(body).encode(), 'application/json')
+                    self.reply(json.dumps(body).encode(), 'application/json', anyone=True)
                 elif url.path == '/stream':
                     s = player.find(station)
                     if s is None:

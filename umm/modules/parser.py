@@ -1115,6 +1115,16 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
     if not parts:
         return
 
+    if parts[0] in ('r', 'raw', 'names', 'numbers'):
+        # r (or raw): switch between names and numbers; names / numbers: set it
+        if parts[0] in ('r', 'raw'):
+            parser.raw_mode = not parser.raw_mode
+        else:
+            parser.raw_mode = parts[0] == 'numbers'
+        print(f"  ── now showing {'numbers (5500,101  Int[1100])' if parser.raw_mode else 'names (Radio,AudioChunk  Int[seq])'}"
+              f" — r switches back ──", flush=True)
+        return
+
     if parts[0] == 'subs':
         # subs          — all subscriptions
         # subs <mtype>  — who subscribes to this mtype
@@ -1353,8 +1363,8 @@ def _main() -> None:
                 return
         except Exception:
             return
-        print("  Commands while running:  subs  |  subs <mtype>  |  "
-              "who <mtype> <subtype>  |  q")
+        print("  Commands while running (type, then Enter):  r = names/numbers  |  "
+              "subs  |  subs <mtype>  |  who <mtype> <subtype>  |  q")
         while not stop_evt.is_set():
             try:
                 cmd = input().strip()
