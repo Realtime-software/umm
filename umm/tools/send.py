@@ -106,7 +106,7 @@ if sys.platform == 'win32':
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from umm.agent import UMMAgent, UMMConnectionError
-from umm.core.tlv import TLV, TLVBuffer, TLV_MSG, TLV_SUBSPEC, TLV_TERM, TLV_INT, MWORD_NONE
+from umm.core.tlv import TLV, TLVBuffer, TLV_MSG, TLV_SUBSPEC, TLV_TERM, TLV_INT, MWORD_NONE, MWORD_IGNORE_MATCH
 from umm.core.messages import MType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag, UMMSubType, Channel
 from umm.core.registry import registry
 from umm.core.meta import meta_registry
@@ -284,6 +284,16 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         meta = 0
         if meta_token is not None:
             meta = _parse_meta_token(meta_token, handler.TYPE_ID)
+
+        # 'ignore': in a subscription or a relay's pattern, this position is
+        # skipped and always passes (Char ignore Char word "storm": any feed,
+        # a title with "storm"); it takes no value
+        if i < len(args) and args[i] == 'ignore':
+            i += 1
+            tlvs.append(TLV(type_id=handler.TYPE_ID, value=b'', match=MWORD_IGNORE_MATCH,
+                            meta=meta))
+            print(f"    {type_name} ignore")
+            continue
 
         # Check for operator
         match = MWORD_NONE

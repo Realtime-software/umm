@@ -42,6 +42,8 @@ Example skeleton
 
 from __future__ import annotations
 
+MWORD_IGNORE_MATCH = 0xFFFFFFFF   # umm.core.tlv: a positional slot that always passes
+
 import asyncio
 import json
 import logging
@@ -230,12 +232,20 @@ class MatchPluginBase:
         pos: Dict[int, int] = {}   # type_id → next msg index to check
 
         for (sub_type_id, match, meta, criteria) in criteria_list:
+            if meta:
+                # keyed: the field with the same type and meta word, wherever it is
+                target = next((v for t, _m, mm, v in msg_tlvs
+                               if t == sub_type_id and mm == meta), None)
+                if target is None or not self._eval(target, match, criteria):
+                    return False
+                continue
             start = pos.get(sub_type_id, 0)
             found = False
             for i in range(start, len(msg_tlvs)):
                 m_type_id, _m_match, m_meta, m_value = msg_tlvs[i]
                 if m_type_id == sub_type_id:
-                    if not self._eval(m_value, match, criteria):
+                    # 'ignore' skips this field: it passes whatever it holds
+                    if match != MWORD_IGNORE_MATCH and not self._eval(m_value, match, criteria):
                         return False
                     pos[sub_type_id] = i + 1
                     found = True

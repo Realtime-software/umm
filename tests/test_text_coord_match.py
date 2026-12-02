@@ -177,5 +177,23 @@ class CRouterMatchTest(_MatchParity, unittest.TestCase):
         return _CRouterProc()
 
 
+class PluginPositionsTest(unittest.TestCase):
+    """The string-match plugin: 'ignore' skips a field, and a named field is
+    found by its meta word wherever it is."""
+
+    def test_ignore_and_named_fields(self):
+        from umm.plugins.string_match import StringMatchPlugin
+        from umm.plugins._base import MWORD_IGNORE_MATCH
+        p = StringMatchPlugin.__new__(StringMatchPlugin)
+        item = [(CHAR, 0, 0, b'bbc\x00'), (CHAR, 0, 0, b'A storm hits the coast\x00'),
+                (CHAR, 0, 11, b'nothing here\x00')]
+        crit = lambda *c: [(CHAR, m, meta, v) for m, meta, v in c]
+        self.assertTrue(p._match_all(crit((MWORD_IGNORE_MATCH, 0, ''), (18, 0, 'storm')), item))
+        self.assertFalse(p._match_all(crit((MWORD_IGNORE_MATCH, 0, ''), (18, 0, 'brains')), item))
+        self.assertFalse(p._match_all(crit((18, 0, 'storm')), item))        # the first field is bbc
+        self.assertTrue(p._match_all(crit((18, 11, 'nothing')), item))      # by its meta word
+        self.assertFalse(p._match_all(crit((18, 11, 'storm')), item))
+
+
 if __name__ == '__main__':
     unittest.main()

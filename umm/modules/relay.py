@@ -176,7 +176,7 @@ class Spec:
                 f"{self.to_channel}:{self.to_mtype}{st}{t}")
 
 
-_OPS = {1: '!=', 2: '>', 3: '<', 4: '>=', 5: '<=', 6: 'contains'}
+_OPS = {1: '!=', 2: '>', 3: '<', 4: '>=', 5: '<=', 6: 'contains', 18: 'word', 0xFFFFFFFF: 'ignore'}
 
 
 def fields_text(fields: List[TLV]) -> str:

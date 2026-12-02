@@ -20,7 +20,8 @@ Startup Guide, section 1.6, has the details.
   its copies on the local bus, the radio played on another machine, and
   commands run on another machine. Then rules instead of code (chess check
   lights, a notification when the radio hears a word, an alarm light, a
-  lookup table, on at 21:00 and off at 23:00) and security. Examples that
+  lookup table, on at 21:00 and off at 23:00), security, watching a news
+  feed for a word, and an agent of your own on the agents page. Examples that
   were in the other manuals have moved there.
 - **The supervisor reads the settings again** on ReloadSettings (12,106),
   answered with SettingsReloaded (12,107): a `startup_msg` line added to
@@ -46,6 +47,10 @@ Startup Guide, section 1.6, has the details.
 - The parser names a message on another channel by its own subtype name
   (`Bridge/PiCmd,Started`, not `Bridge/PiCmd,102`).
 - The Relay tab says how to give a channel (`mtype,subtype,channel`).
+- Text tests on unnamed fields could not skip a field: the send syntax
+  has `Char ignore` (any value passes, as `Char ignore Char word "storm"`
+  for a feed item's headline), and the string-match plugin now passes an
+  ignored field and finds a named field (`Char[text]`) by its name.
 ## 1.3.2 - 2 December 2026
 
 ### Changed
