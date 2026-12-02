@@ -153,9 +153,10 @@ chunk, and each word goes in the Transcript of the chunk it ends in, so a cut
 word is heard whole the next time.
 
 **Who finds the word.** The router does: each ClipRequest becomes a
-subscription to Transcripts whose `Char[text]` contains the word (the
-string-match plug-in's `contains`, which ignores case and also finds
-"Australian").  The router keeps no messages, so it cannot send audio from
+subscription to Transcripts whose `Char[text]` has the word as a whole
+word (the Char `word` match: it ignores case, and "men" finds "Men's" but
+not "government" or "moment"; for "Australian" as well as "Australia", add
+both words).  The router keeps no messages, so it cannot send audio from
 before the match: that is why the clip agent keeps the last five minutes.
 
 **Who gets the clip.** Whoever subscribes to its `Int[index]`.  As with a

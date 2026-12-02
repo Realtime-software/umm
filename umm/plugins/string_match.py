@@ -20,6 +20,8 @@ Operators
     6    contains    substring, case-insensitive
     7    *=  / ~=    wildcard (fnmatch — *, ?, [seq]), case-insensitive
     8    soundslike  phonetic match (first letter + consonant skeleton)
+   18    word        whole word or words, case-insensitive ("men" is in
+                     "Men's", not in "government")
 
 Usage
 -----
@@ -35,6 +37,7 @@ import logging
 from typing import Any, Optional
 
 from ._base import MatchPluginBase
+from umm.types.builtin import text_has_word
 
 logger = logging.getLogger(__name__)
 
@@ -88,6 +91,7 @@ def _eval_string_op(msg_str: str, sub_str: str, match: int) -> bool:
     if match == 6:   return sub_str.lower() in msg_str.lower()
     if match == 7:   return fnmatch.fnmatch(msg_str.lower(), sub_str.lower())
     if match == 8:   return _soundslike(msg_str, sub_str)
+    if match == 18:  return text_has_word(msg_str, sub_str)
     logger.warning("Unknown string match-word %d – defaulting to False", match)
     return False
 

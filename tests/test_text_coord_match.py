@@ -38,7 +38,9 @@ CHAR, COORD = 8, 13
 MTYPE = 4600
 
 NAMES = ['Pump', 'pump', 'PUMP', 'Pump-2', 'Robert', 'Rupert', 'Rubin', 'Ashcraft',
-         'Ashcroft', 'Tymczak', 'Tymchak', 'Pfister', 'Lloyd', 'a[b', 'x*y', '', 'Honeyman']
+         'Ashcroft', 'Tymczak', 'Tymchak', 'Pfister', 'Lloyd', 'a[b', 'x*y', '', 'Honeyman',
+         'the Government said', "Men's jobs", 'for men.', 'MEN', 'women and men', 'a moment',
+         'Prime Minister Smith', 'prime  minister', 'men\u2019s and women\u2014all', 'caf\u00e9 men']
 
 TEXT_CASES = [  # (match word, subscription text)
     (0, 'Pump'), (1, 'Pump'), (2, 'pump'), (3, 'PUMP'),
@@ -47,6 +49,8 @@ TEXT_CASES = [  # (match word, subscription text)
     (7, '*-[0-9]'), (7, 'a[b'), (7, 'x*y'), (7, '*'), (7, '[]x]*'),
     (8, 'Robert'), (8, 'Ashcraft'), (8, 'Tymczak'), (8, 'Pfister'), (8, 'Lloyd'),
     (8, ''), (8, 'Honeyman'),
+    (18, 'men'), (18, 'Men'), (18, ' men '), (18, 'pump'), (18, 'prime minister'),
+    (18, 'women'), (18, 'Pump-2'), (18, '-2'), (18, ''), (18, 'caf\u00e9'),
 ]
 
 POINTS = [(0.0, 0.0), (3.0, 4.0), (4.0, 4.0), (1.0, 2.0), (-1.0, -1.0),

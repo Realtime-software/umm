@@ -189,6 +189,48 @@ static bool text_contains(const uint8_t *a, size_t an, const uint8_t *b, size_t 
     return false;
 }
 
+/* Does the UTF-8 character starting at a[i] belong to a word?  ASCII letters
+ * and digits do, and every other character except the punctuation ranges
+ * that umm/types/builtin.py _NOT_WORD lists. */
+static uint32_t utf8_at(const uint8_t *a, size_t an, size_t i) {
+    uint32_t c = a[i];
+    int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+    if (more) c &= 0x3F >> more;
+    for (int k = 1; k <= more && i + k < an; k++) c = (c << 6) | (a[i + k] & 0x3F);
+    return c;
+}
+
+static bool text_word_char(uint32_t c) {
+    if (c < 0x80) return isalnum((int)c) != 0;
+    return !((c <= 0xBF) || (c >= 0x2000 && c <= 0x206F) ||
+             (c >= 0x2E00 && c <= 0x2E7F) || (c >= 0x3000 && c <= 0x303F));
+}
+
+/* The character that ends just before a[i]: step back to its first byte. */
+static uint32_t utf8_before(const uint8_t *a, size_t an, size_t i) {
+    size_t j = i - 1;
+    while (j > 0 && (a[j] & 0xC0) == 0x80 && i - j < 4) j--;
+    return utf8_at(a, an, j);
+}
+
+/* Is b in a as a whole word (or words), any case?  As text_has_word in
+ * umm/types/builtin.py: only an edge of b that is a letter or digit needs a
+ * word boundary there. */
+static bool text_has_word(const uint8_t *a, size_t an, const uint8_t *b, size_t bn) {
+    while (bn && isspace(b[bn - 1])) bn--;
+    while (bn && isspace(*b)) { b++; bn--; }
+    if (bn == 0) return false;
+    bool w0 = text_word_char(utf8_at(b, bn, 0)), w1 = text_word_char(utf8_before(b, bn, bn));
+    for (size_t i = 0; i + bn <= an; i++) {
+        if (!text_ieq(a + i, bn, b, bn)) continue;
+        size_t end = i + bn;
+        if ((i == 0 || !w0 || !text_word_char(utf8_before(a, an, i))) &&
+            (end == an || !w1 || !text_word_char(utf8_at(a, an, end))))
+            return true;
+    }
+    return false;
+}
+
 /* One [...] set starting at p[i] == '['.  Returns the index after the
  * closing ']' and sets *hit, or returns 0 if there is no closing ']' (then
  * '[' is an ordinary character) — as Python's fnmatch. */
@@ -276,6 +318,7 @@ static bool match_text(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv, uint32_t op
     case 5: return !text_glob(a, an, b, bn);                       /* not glob   */
     case 6: return text_contains(a, an, b, bn);                    /* contains   */
     case 7: return text_glob(a, an, b, bn);                        /* glob       */
+    case 18: return text_has_word(a, an, b, bn);                   /* whole word */
     case 8: {                                                       /* sounds like*/
         if (!an || !bn) return false;
         char x[5], y[5];

@@ -127,6 +127,7 @@ typedef enum {
     MATCH_OR        = 15,   /* at least one masked bit set:   (v & m) != 0 */
     MATCH_NAND      = 16,   /* at least one masked bit clear: (v & m) != m */
     MATCH_NOR       = 17,   /* no masked bit set:             (v & m) == 0 */
+    MATCH_WORD      = 18,   /* Char: whole word or words, any case */
 } UMMMatchOp;
 
 /* ── message fixed header size ────────────────────────────────────────────── */

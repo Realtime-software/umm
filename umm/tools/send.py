@@ -133,6 +133,7 @@ OP_MAP = {
     "*=":       MatchOp.WILDCARD,
     "*!=":      5,
     "contains": MatchOp.CONTAINS,
+    "word":     MatchOp.WORD,
     # Bits
     "and":      MatchOp.AND,
     "or":       MatchOp.OR,

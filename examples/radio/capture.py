@@ -14,7 +14,9 @@ Receives:
                         [Bool[loop] - play a file again when it ends]
     103  Stop           Int[index] station
     104  CaptureStatus  [Int[index] station] - the answer is CaptureState
-    106  Search         Char[text] a station's name - the answer is SearchResults
+    106  Search         [Char[text]] a station's name, [Char[country]] a country's
+                        name or code (AU) - neither: the most listened-to stations;
+                        the answer is SearchResults
 Sends:
     101  AudioChunk     Int[index] station, Int[seq], UTime[start], Int[duration-ms],
                         Int[bitrate], Char[codec], Char[title], Raw[audio]
@@ -34,10 +36,12 @@ speed, is taken only from the folder given with --files: Listen is a message
 anyone may send, so the agent must not read whatever file it is told to.
 HLS streams (.m3u8) are not handled.
 
-Search looks a name up in the Radio Browser directory (radio-browser.info, a
-free, community-run list of stations) and answers with the ones it can play:
-MP3 or AAC, not HLS, and working when the directory last checked.  The
-search words go to that service; --directory names another server.
+Search looks stations up in the Radio Browser directory (radio-browser.info,
+a free, community-run list of stations) by name, by country, or both, and
+answers with the ones it can play, most listened-to first: MP3 or AAC, not
+HLS, and working when the directory last checked.  With neither, it lists
+the most listened-to stations of all.  The search goes to that service;
+--directory names another server.
 
 One agent captures any number of stations at once, each on a thread of its
 own: Int[index] is the station number its chunks carry.  A Listen for a new
@@ -74,7 +78,7 @@ from umm.core.meta import INT_META_INDEX, CHAR_META_URL, CHAR_META_TEXT
 from umm.types.builtin import BoolType, JsonType
 from examples.radio.common import (MT_RADIO, AUDIO_CHUNK, LISTEN, STOP, CAPTURE_STATUS,
                                    CAPTURE_STATE, SEARCH, SEARCH_RESULTS, META_DURATION, META_LOOP, META_SEQ,
-                                   META_STATE, META_TITLE, META_STATION_NAME, INT, CHAR,
+                                   META_STATE, META_TITLE, META_STATION_NAME, META_COUNTRY, INT, CHAR,
                                    FrameSplitter, chunk_tlvs, capability, fields)
 
 USER_AGENT = 'UMM-radio-example/1.0'
@@ -84,12 +88,21 @@ PLAYABLE = {'MP3', 'AAC', 'AAC+'}
 BOOL, JSON = BoolType(), JsonType()
 
 
-def search(directory: str, name: str, limit: int = 20) -> list:
-    """Stations whose name contains *name*, from a Radio Browser server: only
-    those the capture agent can play, most listened-to first."""
+def search(directory: str, name: str = '', limit: int = 30, country: str = '') -> list:
+    """Stations whose name contains *name*, in *country* (a name or a
+    two-letter code), from a Radio Browser server: only those the capture
+    agent can play, most listened-to first.  With neither, the most
+    listened-to stations of all."""
     import urllib.parse
-    query = urllib.parse.urlencode({'name': name, 'limit': 100, 'hidebroken': 'true',
-                                    'order': 'clickcount', 'reverse': 'true'})
+    q = {'limit': 200, 'hidebroken': 'true', 'order': 'clickcount', 'reverse': 'true'}
+    if name:
+        q['name'] = name
+    country = country.strip()
+    if len(country) == 2 and country.isalpha():
+        q['countrycode'] = country.upper()
+    elif country:
+        q['country'] = country
+    query = urllib.parse.urlencode(q)
     req = urllib.request.Request(f"{directory.rstrip('/')}/json/stations/search?{query}",
                                  headers={'User-Agent': USER_AGENT})
     with urllib.request.urlopen(req, timeout=20) as resp:
@@ -367,20 +380,19 @@ class Capture:
         self.stop(fields(msg).get(('Int', INT_META_INDEX)))
 
     def on_search(self, msg) -> None:
-        name = (fields(msg).get(('Char', CHAR_META_TEXT)) or '').strip()
+        f = fields(msg)
+        name = (f.get(('Char', CHAR_META_TEXT)) or '').strip()
+        country = (f.get(('Char', META_COUNTRY)) or '').strip()
         channel = reply_channel(msg, 1)
-        threading.Thread(target=self.do_search, args=(name, channel), daemon=True).start()
+        threading.Thread(target=self.do_search, args=(name, channel, country), daemon=True).start()
 
-    def do_search(self, name: str, channel: int) -> None:
-        doc = {'query': name}
-        if not name:
-            doc['error'] = 'Search needs Char[text]: a station\'s name, or part of it'
-        else:
-            try:
-                doc['stations'] = search(self.directory, name)
-            except Exception as exc:
-                doc['error'] = f'the station directory did not answer: {exc}'
-        print(f"[CAPTURE] search {name!r}: "
+    def do_search(self, name: str, channel: int, country: str = '') -> None:
+        doc = {'query': name, 'country': country}
+        try:
+            doc['stations'] = search(self.directory, name, country=country)
+        except Exception as exc:
+            doc['error'] = f'the station directory did not answer: {exc}'
+        print(f"[CAPTURE] search {name!r}{f' in {country}' if country else ''}: "
               f"{doc.get('error') or str(len(doc['stations'])) + ' found'}", flush=True)
         try:
             self.agent.send(mtype=self.mtype, subtype=SEARCH_RESULTS, channel=channel,

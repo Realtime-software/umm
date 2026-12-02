@@ -81,6 +81,7 @@ META_STATION   = 1110   # Int: the station, where Int[index] is a clip
 META_LOOP      = 1111   # Bool: play a file again when it ends
 META_STATE     = 1112   # Char: what the capture agent is doing
 META_STATION_NAME = 1113  # Char: the station's own name for itself
+META_COUNTRY   = 1114   # Char: a country's name or two-letter code, for Search
 
 INT, CHAR, RAW, UTIME = IntType(), StringType(), RawType(), UTimeType()
 
@@ -295,11 +296,15 @@ def _caps():
                                   meta=META_STATION_NAME),
                                 T(2, 'Int', 'The last chunk sent.', meta=META_SEQ),
                                 T(2, 'Int', 'Chunk length.', unit='ms', meta=META_DURATION)]),
-                SubtypeSpec(SEARCH, 'Search', 'Find stations by name in the Radio Browser '
-                            'directory (radio-browser.info): only those it can play, MP3 or '
-                            'AAC and not HLS.', 'in', response_subtype=SEARCH_RESULTS,
+                SubtypeSpec(SEARCH, 'Search', 'Find stations in the Radio Browser directory '
+                            '(radio-browser.info), most listened-to first: only those it can '
+                            'play, MP3 or AAC and not HLS.  With no name and no country, the '
+                            'most listened-to stations of all.', 'in',
+                            response_subtype=SEARCH_RESULTS,
                             input_tlvs=[T(8, 'Char', 'The station\'s name, or part of it.',
-                                          meta=CHAR_META_TEXT)]),
+                                          meta=CHAR_META_TEXT, required=False),
+                                        T(8, 'Char', 'A country: its name or two-letter code '
+                                          '(AU, GB).', meta=META_COUNTRY, required=False)]),
                 SubtypeSpec(SEARCH_RESULTS, 'SearchResults', 'JSON: query, and stations: name, '
                             'url, codec, bitrate, country, language, homepage (or error).',
                             'out', responds_to=SEARCH,

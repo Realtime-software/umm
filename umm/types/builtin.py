@@ -36,6 +36,37 @@ def _soundslike(a: str, b: str) -> bool:
     return skeleton(a) == skeleton(b)
 
 
+# Characters that end a word, besides ASCII spaces and punctuation: the
+# Latin-1 signs, general punctuation (curly quotes, dashes, ...), the
+# supplemental punctuation and CJK punctuation.  The C router uses the same
+# list (umm_router.c, text_word_char).
+_NOT_WORD = ((0x80, 0xBF), (0x2000, 0x206F), (0x2E00, 0x2E7F), (0x3000, 0x303F))
+
+
+def _word_char(c: str) -> bool:
+    n = ord(c)
+    if n < 0x80:
+        return c.isalnum()
+    return not any(lo <= n <= hi for lo, hi in _NOT_WORD)
+
+
+def text_has_word(text: str, word: str) -> bool:
+    """Is *word* in *text* as a whole word (or words), in any case?  "men"
+    is in "Men's jobs" and "for men." but not in "government" or "moment".
+    Only an edge of *word* that is a letter or digit needs a word boundary."""
+    t, w = text.lower(), word.strip().lower()
+    if not w:
+        return False
+    i = t.find(w)
+    while i >= 0:
+        end = i + len(w)
+        if ((i == 0 or not _word_char(w[0]) or not _word_char(t[i - 1])) and
+                (end == len(t) or not _word_char(w[-1]) or not _word_char(t[end]))):
+            return True
+        i = t.find(w, i + 1)
+    return False
+
+
 # ── Raw ───────────────────────────────────────────────────────────────────────
 
 class RawType(BaseUMMType):
@@ -281,6 +312,7 @@ class StringType(BaseUMMType):
     # Extended with UMM-standard additions:
     #   index 6 = "contains"
     #   index 7 = "soundslike"
+    #   index 18 = "word"      whole word or words, any case
     MATCH_OPS   = {
         MatchOp.EQ:        lambda a, b: a == b,
         MatchOp.NE:        lambda a, b: a != b,
@@ -290,6 +322,7 @@ class StringType(BaseUMMType):
         5:                 lambda a, b: not fnmatch.fnmatch(a.lower(), b.lower()),  # *!=
         MatchOp.CONTAINS:  lambda a, b: b.lower() in a.lower(),
         MatchOp.SOUNDSLIKE:lambda a, b: _soundslike(a, b),
+        MatchOp.WORD:      text_has_word,
     }
     # Text operator aliases — must use MatchOp values as keys so that
     # mword values stored in subscription TLVs match MATCH_OPS keys.
@@ -303,6 +336,7 @@ class StringType(BaseUMMType):
         "*!=":        5,
         "contains":   int(MatchOp.CONTAINS),  # 6
         "soundslike": int(MatchOp.SOUNDSLIKE),
+        "word":       int(MatchOp.WORD),      # 18
     }
     # mword → canonical display symbol for directory_entry()
     # (built from OP_TEXT; alias ~= is dropped in favour of *=)

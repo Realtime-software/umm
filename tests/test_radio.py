@@ -184,6 +184,12 @@ class ClipperTest(unittest.TestCase):
         by_word[b'Australia\x00'](self.transcript(5, 'in Australia'))
         self.assertEqual(self.audio_sent(), [3, 5])          # one clip, both words
 
+    def test_a_word_is_matched_as_a_whole_word(self):
+        from umm.types._base import MatchOp
+        self.word('men')
+        (crit,) = [c[3] for c in self.agent.regs.values()]
+        self.assertEqual(crit[0].match, MatchOp.WORD)
+
     def test_words_are_removed_one_at_a_time(self):
         self.word('Australia')
         self.word('cricket')
@@ -333,6 +339,20 @@ class SearchTest(unittest.TestCase):
         got = search(self.url, 'radio one')
         self.assertEqual([(x['name'], x['codec']) for x in got], [('Good MP3', 'MP3'), ('Good AAC', 'AAC+')])
         self.assertIn('name=radio+one', self.asked[0])
+
+    def test_no_name_lists_the_most_listened_to(self):
+        from examples.radio.capture import search
+        search(self.url)
+        self.assertNotIn('name=', self.asked[0])
+        self.assertIn('order=clickcount', self.asked[0])
+
+    def test_a_country_by_code_or_by_name(self):
+        from examples.radio.capture import search
+        search(self.url, country='au')
+        search(self.url, 'jazz', country='New Zealand')
+        self.assertIn('countrycode=AU', self.asked[0])
+        self.assertIn('country=New+Zealand', self.asked[1])
+        self.assertIn('name=jazz', self.asked[1])
 
     def test_search_message_answers_with_json(self):
         from examples.radio.capture import Capture

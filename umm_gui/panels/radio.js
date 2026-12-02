@@ -44,6 +44,8 @@
           <input id="nu" class="mono" list="cu-recent" placeholder="https://stream.example.com/live.mp3"></div>
           <div class="field"><label for="nn">Station number</label><input id="nn" class="mono"></div>
           <div class="field"><label for="nc">Chunk (s)</label><input id="nc" class="mono" value="10"></div></div>
+        <p class="hint" style="margin:-4px 0 6px">The list that opens in the address box is only the stations you have
+        used on this computer. To find others, use Find a station below.</p>
         <div class="br"><button class="btn p" id="add-go">Listen</button><span class="res"></span></div>
         <div class="line keep" hidden style="white-space:pre-wrap"></div>
         <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to it every time it starts,
@@ -52,37 +54,40 @@
 
       const find = h(`<div style="border-top:.5px solid var(--border);padding-top:10px;margin-top:10px">
         <h3 style="font-size:12px">Find a station</h3>
-        <p class="hint" style="margin-bottom:6px">Searches the Radio Browser directory (radio-browser.info) by name, through the
-        capture agent, and lists only stations it can play: MP3 or AAC streams, not HLS.</p>
-        <div class="fr"><div class="field" style="flex:5;margin:0"><input id="sq" aria-label="Station name" placeholder="BBC World Service, Radio Paradise, Jazz FM…"></div>
-          <div class="br" style="margin:0"><button class="btn">Search</button></div></div>
+        <p class="hint" style="margin-bottom:6px">Searches the Radio Browser directory (radio-browser.info) through the
+        capture agent, most listened-to first, and lists only stations it can play: MP3 or AAC streams, not HLS.
+        Give a name, a country, or both; with neither, the most listened-to stations anywhere.</p>
+        <div class="fr"><div class="field" style="flex:4;margin:0"><label for="sq">Name, or part of it</label><input id="sq" placeholder="BBC, jazz, Triple J…"></div>
+          <div class="field" style="flex:2;margin:0"><label for="sc">Country</label><input id="sc" list="sc-list" placeholder="any"></div>
+          <div class="br" style="margin:0;align-self:flex-end"><button class="btn">Search</button></div></div>
+        <datalist id="sc-list">${['Australia', 'New Zealand', 'United Kingdom', 'Ireland', 'United States', 'Canada', 'South Africa',
+          'India', 'Germany', 'France', 'Netherlands', 'Spain', 'Italy', 'Japan'].map(c => `<option value="${c}"></option>`).join('')}</datalist>
         <div class="found" style="margin-top:6px"></div></div>`);
       list.appendChild(find);
-      const found = find.querySelector('.found'), sq = find.querySelector('#sq');
-      let asked = '';
+      const found = find.querySelector('.found'), sq = find.querySelector('#sq'), sc = find.querySelector('#sc');
+      let asked = '', askedIn = '';
       const doSearch = async () => {
-        asked = sq.value.trim();
-        if (!asked) return;
+        asked = sq.value.trim(); askedIn = sc.value.trim();
         found.innerHTML = '<span class="hint">Searching…</span>';
-        const r = await ctx.send(`${M},106 Char[text] ${q(asked)}`);
+        const r = await ctx.send(`${M},106` + (asked ? ` Char[text] ${q(asked)}` : '') + (askedIn ? ` Char[country] ${q(askedIn)}` : ''));
         if (!r.ok) ctx.result(found, r);
       };
       find.querySelector('button').onclick = doSearch;
-      sq.onkeydown = e => { if (e.key === 'Enter') doSearch(); };
+      sq.onkeydown = sc.onkeydown = e => { if (e.key === 'Enter') doSearch(); };
       ctx.subscribe(M, 107, [], msg => {
         if (!fromThis(ctx, msg)) return;
         let doc = {}; try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
-        if (doc.query !== asked) return;                     // an older search
+        if (doc.query !== asked || (doc.country || '') !== askedIn) return;   // an older search
         if (doc.error) { found.innerHTML = `<span class="res err">${esc(doc.error)}</span>`; return; }
         const st = doc.stations || [];
-        if (!st.length) { found.innerHTML = '<span class="hint">No playable station by that name. Try part of the name, or another spelling.</span>'; return; }
-        found.innerHTML = '';
+        if (!st.length) { found.innerHTML = '<span class="hint">No playable station found. Try part of the name, another spelling, or the country\'s two-letter code (AU, GB).</span>'; return; }
+        found.innerHTML = `<p class="hint" style="margin:0 0 4px">${st.length} station${st.length === 1 ? '' : 's'}, most listened-to first</p>`;
         const t = h(`<table class="tbl"><thead><tr><th>Station</th><th>Where</th><th>Format</th><th></th></tr></thead><tbody></tbody></table>`);
         for (const x of st) {
           const tr = h(`<tr><td>${esc(x.name)}${x.homepage ? ` <a href="${esc(x.homepage)}" target="_blank" rel="noopener" class="hint">site</a>` : ''}</td>
             <td>${esc(x.country || x.countrycode || '')}${x.language ? ` <span class="hint">${esc(x.language)}</span>` : ''}</td>
             <td class="mono">${esc(x.codec)}${x.bitrate ? ' ' + esc(x.bitrate) : ''}</td>
-            <td><button class="btn sm p">Listen</button></td></tr>`);
+            <td style="white-space:nowrap"><button class="btn sm p">Listen</button></td></tr>`);
           tr.querySelector('button').onclick = async () => {
             const n = Number(add.querySelector('#nn').value.trim()) || nextFree();
             await listen(n, x.url, 10, add.querySelector('.res'));

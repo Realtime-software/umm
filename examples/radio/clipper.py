@@ -26,8 +26,9 @@ Sends:
     Play: python3 -m examples.radio.player --clip 7
 
 The word is found by the router, not by this agent: each ClipRequest becomes
-a subscription to Transcript messages whose Char[text] contains the word
-(case-insensitive; "Australia" also finds "Australian").  What the router
+a subscription to Transcript messages whose Char[text] has the word as a
+whole word (the Char "word" match: any case, so "men" finds "Men's" but not
+"government"; to catch "Australian" too, add it as another word).  What the router
 cannot do is send audio from before the match, because it keeps no messages.
 That is this agent's part: it keeps --keep seconds of each station (default
 300), sends the chunks from Int[before] seconds before the matching chunk,
@@ -174,7 +175,7 @@ class Clipper:
         req = {'word': word, 'before': max(0, f.get(('Int', META_BEFORE), 0)),
                'after': max(0, f.get(('Int', META_AFTER), 30)), 'station': station,
                'matches': old['matches'] if old else 0}
-        crit = [CHAR.make_subscription_tlv(word, MatchOp.CONTAINS, meta=META_TEXT)]
+        crit = [CHAR.make_subscription_tlv(word, MatchOp.WORD, meta=META_TEXT)]
         if station is not None:
             crit.append(INT.make_subscription_tlv(station, MatchOp.EQ, meta=INT_META_INDEX))
         req['reg'] = self.agent.register(

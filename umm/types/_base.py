@@ -85,6 +85,8 @@ class MatchOp(IntEnum):
     OR       = 15  # at least one masked bit set    value & mask != 0
     NAND     = 16  # at least one masked bit clear  value & mask != mask
     NOR      = 17  # no masked bit set              value & mask == 0
+    # Char: the subscription's text as a whole word (or words), any case
+    WORD     = 18  # 'men' finds "Men's", not "government"
 
 
 OP_SYMBOLS: Dict[MatchOp, str] = {
@@ -106,6 +108,7 @@ OP_SYMBOLS: Dict[MatchOp, str] = {
     MatchOp.OR:       "or",
     MatchOp.NAND:     "nand",
     MatchOp.NOR:      "nor",
+    MatchOp.WORD:     "word",
 }
 
 # Special M-word value — not a MatchOp, so kept outside the enum.

@@ -10,6 +10,28 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.3.1 - 2 December 2026
+
+### New
+
+- **Whole-word text matching.** The Char type has a `word` match (18): the
+  subscription's text as a whole word or words, ignoring case, so `men`
+  finds "Men's" and "for men." but not "government" or "moment", and
+  `prime minister` finds the phrase. Both routers have it, and it can be
+  used wherever `contains` can (send lines, relay rules).
+- **Browse radio stations.** Find a station on the capture tab takes a
+  country as well as a name, and either can be left empty: a country alone
+  lists its most listened-to stations, and neither lists the most
+  listened-to anywhere. Radio,Search takes an optional `Char[country]`
+  (a name, or a two-letter code such as AU).
+
+### Fixed
+
+- The radio's clip words are matched as whole words: a clip waiting for
+  "men" was also sent for "government", "documentary" and "moment". To
+  catch "Australian" as well as "Australia", add both words.
+- The capture tab says that the list in the address box is only the
+  stations used on that computer, and points to Find a station.
 ## 1.3.0 - 1 December 2026
 
 ### New
