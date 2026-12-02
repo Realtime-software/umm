@@ -7,13 +7,13 @@ only while it runs.  So the supervisor sends an agent's startup messages
 every time that agent attaches: when it starts, after each restart, and for
 agents already attached when the supervisor itself starts.
 
-They come from ``startup_msg`` lines in the agent's section of umm.conf (or
-umm.local.conf), the same syntax as a group's startup messages and the send
-tool's::
+They come from the agent's [startup.NAME] section of umm.conf (or
+umm.local.conf), one message per line in the send tool's syntax, and from
+any startup_msg keys in its [agent.NAME] section::
 
-    [agent.bridge-pi]
-    startup_msg   = Bridge,ForwardRequest Int 5001 Int 0
-    startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
+    [startup.bridge-pi]
+    Bridge,ForwardRequest Int 5001 Int 0
+    Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
 
 runumm compiles them into one file for the supervisor (``--startup-messages``):
 one line per message, ``NAME<TAB>message``.  NAME is the agent's process

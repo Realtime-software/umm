@@ -364,7 +364,7 @@ class RelayTests(_BridgeFixture):
         r = subprocess.run([sys.executable, '-m', 'umm.modules.relay', '--relay', '5001', '5002'],
                            cwd=ROOT, capture_output=True, text=True, timeout=20)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('startup_msg = Relay,RelayRequest', r.stderr)
+        self.assertIn('[startup.umm-relay]\n  Relay,RelayRequest', r.stderr)
 
     def test_startup_messages_resent_on_every_attach(self):
         """The supervisor's OnAttach: sent when the agent attaches, again after

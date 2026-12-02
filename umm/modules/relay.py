@@ -35,11 +35,12 @@ cancelled).  The older form, a relay given by named Ints (Int[mtype],
 Int[to-mtype] ...), is refused, with the same relay as two messages.
 
 Relays are made by requests from any agent (a timer's requests are the
-model).  The ones a system always wants are ``startup_msg`` lines in the
-relay's section of umm.conf, which the supervisor sends each time the relay
-attaches, so they come back after a restart::
+model).  The ones a system always wants go in a [startup.umm-relay] section
+of umm.conf or umm.local.conf, one message per line, which the supervisor
+sends each time the relay attaches, so they come back after a restart::
 
-    startup_msg = Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}
+    [startup.umm-relay]
+    Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}
 
 The messages:
 
@@ -480,9 +481,10 @@ def main(argv=None) -> int:
     args = parse_standard(p, argv)
     logger.setLevel(logging.INFO)
     if args.relay:
-        p.error("--relay is no longer an option: relays are RelayRequests.  Give them as "
-                "startup_msg lines in the relay's umm.conf section, e.g.\n  startup_msg = "
-                "Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}")
+        p.error("--relay is no longer an option: relays are RelayRequests.  Give them in "
+                "a [startup.umm-relay] section of umm.conf, one per line, e.g.\n"
+                "  [startup.umm-relay]\n  Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}\n"
+                "(the old form, startup_msg = Relay,RelayRequest ..., works too)")
     svc = RelayAgent(args)
     try:
         svc.start()

@@ -351,7 +351,7 @@ class BridgeTests(_BridgeFixture):
                             '127.0.0.1:1', '--forward-to-a', '5001,0'], cwd=ROOT,
                            capture_output=True, text=True, timeout=20)
         self.assertNotEqual(r.returncode, 0)
-        self.assertIn('startup_msg = Bridge,ForwardRequest', r.stderr)
+        self.assertIn('[startup.bridge-pi]\n  Bridge,ForwardRequest', r.stderr)
 
     def test_outgoing_request_forwards_this_routers_messages(self) -> None:
         from umm.core.tlv import TLV

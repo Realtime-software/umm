@@ -26,8 +26,8 @@ router_id = 1.1
 # Bridge to a second router, here one on a Raspberry Pi.  umm.conf already has
 # an [agent.bridge-pi] section; these keys complete it.  Change the address to
 # your other router's, or delete this section if you have no bridge.
-# What it forwards is ForwardRequests, given as startup_msg lines: the
-# supervisor sends them each time the bridge attaches, so they come back after
+# What it forwards is ForwardRequests, listed in [startup.bridge-pi] below,
+# one message per line: the supervisor sends them each time the bridge attaches, so they come back after
 # a restart.  A ForwardRequest brings the Pi's MTYPE,SUBTYPE here (subtype 0 =
 # any); with Bool[outgoing] true it sends this router's to the Pi.  Here: the
 # Pi's tank pump (5001) comes here, and this router's commands for the Pi's
@@ -35,10 +35,12 @@ router_id = 1.1
 # coming back.
 [agent.bridge-pi]
 options = --router-b 192.168.1.50:5300
-startup_msg   = Bridge,ForwardRequest Int 5001 Int 0
-startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
-startup_msg_3 = Bridge,ForwardRequest Int 9300 Int 105 Bool[outgoing] true
-startup_msg_4 = Bridge,ForwardRequest Int 9300 Int 0
 # Start the bridge with everything else on "runumm start".  Leave this line
 # out to start it only when asked: runumm start bridge
 after   = supervisor
+
+[startup.bridge-pi]
+Bridge,ForwardRequest Int 5001 Int 0
+Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
+Bridge,ForwardRequest Int 9300 Int 105 Bool[outgoing] true
+Bridge,ForwardRequest Int 9300 Int 0

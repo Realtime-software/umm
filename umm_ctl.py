@@ -580,6 +580,8 @@ class Config:
     pid_dir:       Path          = Path('.pids')
     log_file:      Optional[Path] = None
     config_files:  List[Path]    = field(default_factory=list)  # umm.conf, then any local overlay
+    # [startup.NAME] / [stop.NAME]: (kind, name) -> (file, [(line, message)])
+    message_sections: Dict[tuple, tuple] = field(default_factory=dict)
     permissions:   Optional[object] = None   # umm.core.permissions.Permissions, from [permissions]
     permissions_error: str        = ''       # why [permissions] could not be read
     key_grants:    Optional[dict] = None     # [keys]: key name → identities / @tiers
@@ -748,16 +750,20 @@ class Config:
             for opt in retired.get(a.module, ()):
                 if opt in a.options:
                     out.append(f"ERROR  [agent.{a.name}] {opt} is no longer an option: give "
-                               f"its requests as startup_msg lines (Volume 2, §8.10/§8.14), "
-                               f"e.g. startup_msg = " +
+                               f"its requests in a [startup.{a.name}] section, one per line "
+                               f"(Volume 2, §8.10/§8.14), e.g. " +
                                ("Bridge,ForwardRequest Int 5001 Int 0" if 'forward' in opt else
                                 "Relay,RelayRequest Msg{5001,0,7} Msg{5002,0}"))
+            # lines from a [startup.NAME] section are checked, with their
+            # line numbers, by _message_section_issues
+            from_section = {m for _, m in self.message_sections.get(('startup', a.name), ('', []))[1]}
+            keyed = [m for m in a.startup_messages if m not in from_section]
             if not a.startup_messages:
                 continue
             try:
                 from umm.tools.send import parse_message
                 import contextlib, io
-                for line in a.startup_messages:
+                for line in keyed:
                     try:
                         with contextlib.redirect_stdout(io.StringIO()):
                             mt, st, fields = parse_message(line)
@@ -777,9 +783,41 @@ class Config:
                            f"sends them; none is configured")
         return out
 
+    def _message_section_issues(self) -> List[str]:
+        """[startup.NAME] and [stop.NAME]: each line must be a message the
+        send tool can read (or, for a group, a timer or wait line)."""
+        out: List[str] = []
+        try:
+            from umm.tools.send import parse_message
+        except ImportError:
+            return out
+        import contextlib, io
+        for (kind, name), (fname, lines) in self.message_sections.items():
+            agent = self.agents.get(name)
+            is_group = name in self.groups and (agent is None or kind == 'stop')
+            where = f"[{kind}.{name}]"
+            if kind == 'stop' and agent is not None and not is_group:
+                out.append(f"ERROR  {fname}: {where} {name} is an agent: only a group has stop "
+                           f"messages (an agent's [startup.{name}] lines are sent each time it attaches)")
+                continue
+            for n, line in lines:
+                word = line.split(None, 1)[0].lower()
+                if word in ('wait', 'timer'):
+                    if kind == 'startup' and agent is not None:
+                        out.append(f"ERROR  {fname}:{n}: {where} '{word}' lines are for groups; an "
+                                   f"agent's startup lines are messages only")
+                    continue
+                try:
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        parse_message(line)
+                except Exception as exc:
+                    out.append(f"ERROR  {fname}:{n}: {where} {line!r}: {exc}")
+        return out
+
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
+        issues += self._message_section_issues()
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
         issues += self._startup_msg_issues()
@@ -904,6 +942,51 @@ def default_local_conf(path: Path) -> Path:
     return path.with_name(f"{path.stem}.local{path.suffix}")
 
 
+_MSG_SECTION = re.compile(r'^\[(startup|stop)\.([^\]\s]+)\]\s*(?:[#;].*)?$')
+
+
+def _strip_comment(line: str) -> str:
+    """A message line without a trailing '# comment' (a '#' inside quotes,
+    as in Char "a#b", is kept)."""
+    quote = None
+    for i, ch in enumerate(line):
+        if quote:
+            if ch == quote:
+                quote = None
+        elif ch in ('"', "'"):
+            quote = ch
+        elif ch == '#' and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+    return line.rstrip()
+
+
+def _message_sections(text: str):
+    """Take the [startup.NAME] and [stop.NAME] sections out of a settings
+    file: their lines are messages, one per line, as the send tool takes
+    them, not key = value.  Returns the text for the INI reader (those
+    sections blanked, so its line numbers still hold) and
+    {(kind, name): [(line number, message), ...]}."""
+    out, sections, current = [], {}, None
+    for n, line in enumerate(text.splitlines(), 1):
+        m = _MSG_SECTION.match(line.strip())
+        if m:
+            current = (m.group(1), m.group(2).lower())
+            sections[current] = []
+            out.append('')
+            continue
+        if current is not None and line.strip().startswith('[') and line.strip().endswith(']') \
+                and not line[:1].isspace():
+            current = None                       # the next ordinary section
+        if current is None:
+            out.append(line)
+            continue
+        out.append('')
+        msg = _strip_comment(line.strip())
+        if msg and not msg.startswith(';'):
+            sections[current].append((n, msg))
+    return '\n'.join(out) + '\n', sections
+
+
 def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     """Parse a umm.conf file, then the local overlay if given, and return a
     Config object.
@@ -919,10 +1002,37 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         inline_comment_prefixes=('#',),
     )
     files = [path] + ([local] if local else [])
-    cfg_parser.read([str(f) for f in files], encoding='utf-8')
+    # [startup.NAME] / [stop.NAME]: a later file's section replaces an
+    # earlier one's whole (umm.local.conf over umm.conf)
+    msg_sections: Dict[tuple, tuple] = {}
+    for f in files:
+        try:
+            text = Path(f).read_text(encoding='utf-8')
+        except OSError:
+            continue
+        rest, found = _message_sections(text)
+        cfg_parser.read_string(rest, source=str(f))
+        if f is not files[0]:
+            # startup_msg / stop_msg keys in umm.local.conf override umm.conf
+            # as they always did: an earlier file's [startup.NAME] (or
+            # [stop.NAME]) gives way to them
+            own = configparser.ConfigParser(allow_no_value=True, inline_comment_prefixes=('#',))
+            own.read_string(rest, source=str(f))
+            for section in own.sections():
+                if '.' not in section:
+                    continue
+                name = section.split('.', 1)[1].lower()
+                keys = list(own[section].keys())
+                for kind, prefix in (('startup', 'startup_msg'), ('stop', 'stop_msg')):
+                    if any(k == prefix or k.startswith(prefix + '_') for k in keys) \
+                            and (kind, name) in msg_sections and (kind, name) not in found:
+                        del msg_sections[(kind, name)]
+        for key, lines in found.items():
+            msg_sections[key] = (Path(f).name, lines)
 
     cfg = Config()
     cfg.config_files = files
+    cfg.message_sections = msg_sections
     cfg.pid_dir   = path.parent / '.pids'
     cfg.log_dir   = path.parent / 'logs'
     cfg.router_id = _auto_router_id()   # auto from IP; overridden by config/env
@@ -1068,6 +1178,20 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
                 if value:
                     gdef.stop_messages.append(StartupMessage(raw_line=value.strip()))
         cfg.groups[gname] = gdef
+
+    # [startup.NAME] and [stop.NAME]: an agent's messages (sent each time it
+    # attaches, after its startup_msg lines), or a group's (sent when it
+    # starts or stops; a name that is neither makes a group of messages only)
+    for (kind, name), (fname, lines) in msg_sections.items():
+        if kind == 'startup' and name in cfg.agents:
+            cfg.agents[name].startup_messages += [m for _, m in lines]
+            continue
+        if kind == 'stop' and name in cfg.agents and name not in cfg.groups \
+                and not any(name in a.groups for a in cfg.agents.values()):
+            continue                             # reported by validate()
+        gdef = cfg.groups.setdefault(name, GroupDef(name=name))
+        target = gdef.startup_messages if kind == 'startup' else gdef.stop_messages
+        target += [StartupMessage(raw_line=m) for _, m in lines]
 
     # Scan UMM_BRIDGE_<NAME> environment variables.
     # Formats: "host:port"  or  "host:port,mtype_b=N"  or  "host:port,mtype_a=N,mtype_b=N"
@@ -1938,7 +2062,7 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
     if mgroup is not None:
         # A group of messages only: send them, if UMM is running to hear them
         if not mgroup.startup_messages:
-            err(f"Group '{target}' has no agents and no startup_msg lines")
+            err(f"Group '{target}' has no agents and no startup messages ([startup.{target}])")
             return
         if not pm.check_router():
             err(f"UMM is not running: start it first ('runumm start'), "
@@ -3152,7 +3276,7 @@ def _command_help(command: str, p, cfg: Config) -> None:
     print()
     if command == 'start':
         print("  runumm start                  the whole system (asks first if it is running)")
-        print("  runumm start GROUP            the group's agents, then its startup_msg lines")
+        print("  runumm start GROUP            the group's agents, then its [startup.GROUP] messages")
         print("  runumm start AGENT [-- OPTS]  one agent; OPTS go to it (runumm help AGENT)")
     elif command == 'stop':
         print("  runumm stop                   everything this copy of UMM started")

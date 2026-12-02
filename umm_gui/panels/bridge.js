@@ -38,8 +38,8 @@ UMM.panel({
       <div class="line"></div>
       <div class="br"><button class="btn p">Forward</button><span class="res"></span></div>
       <p class="hint" style="margin-top:8px">A forward lasts until the bridge stops. To have it every time the
-      bridge starts, add the line above to the bridge's section in umm.local.conf as
-      <code>startup_msg = …</code> (Startup Guide, §6.3).</p></div>`);
+      bridge starts, add the line above to the bridge's <code>[startup.NAME]</code> section in umm.local.conf,
+      one message per line, NAME being its <code>[agent.NAME]</code> (as <code>[startup.bridge-pi]</code>).</p></div>`);
     cards.appendChild(add);
     const fwd = (mtype, subtype, out, secs) =>
       `${M},101 Int ${mtype} Int ${subtype}` + (secs ? ` Int ${secs}` : '') + (out ? ' Bool[outgoing] true' : '');

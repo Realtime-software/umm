@@ -416,8 +416,8 @@ tool included, may send to the bridge on either router: it brings the far
 router's messages to that router (with `outgoing`, sends that router's to the far
 one), for that many seconds (0 = until cancelled); `(bridge mtype, 108)` with the
 same fields, from anyone, cancels it. The forwards a system always wants are
-`startup_msg` lines in the bridge's `umm.conf` section, which the supervisor
-sends each time the bridge attaches.
+lines in a `[startup.bridge-pi]` section (one message per line), which the
+supervisor sends each time the bridge attaches.
 
 **Copies** arrive on channel 7 (BRIDGE) of the receiving router: the original
 fields, then the source router's `RouterId[source-router]`. Watch them with

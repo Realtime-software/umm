@@ -19,12 +19,14 @@ asked:
   until cancelled).  Any agent may send one and any agent may cancel one
   (ForwardCancel, same fields); repeating a request renews it.
 
-- The forwards a system always wants are ``startup_msg`` lines in the
-  bridge's section of umm.conf: the supervisor sends them each time the
-  bridge attaches, so they come back after a restart::
+- The forwards a system always wants go in a [startup.bridge-pi] section
+  (one message per line, named after the bridge's [agent.NAME]): the
+  supervisor sends them each time the bridge attaches, so they come back
+  after a restart::
 
-      startup_msg   = Bridge,ForwardRequest Int 9300 Int 0
-      startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
+      [startup.bridge-pi]
+      Bridge,ForwardRequest Int 9300 Int 0
+      Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
 
 Each forwarded copy is published on the destination router's channel 7
 (BRIDGE), its fields as sent followed by the source router's RouterId, named
@@ -696,9 +698,9 @@ def _main() -> None:
 
     if args.forward_to_a or args.forward_to_b:
         ap.error("--forward-to-a and --forward-to-b are no longer options: forwards are "
-                 "ForwardRequests.  Give them as startup_msg lines in the bridge's umm.conf "
-                 "section, e.g.\n  startup_msg = Bridge,ForwardRequest Int 5001 Int 0\n"
-                 "  startup_msg_2 = Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true")
+                 "ForwardRequests.  Give them in a [startup.NAME] section of umm.conf, one "
+                 "per line, e.g.\n  [startup.bridge-pi]\n  Bridge,ForwardRequest Int 5001 Int 0\n"
+                 "  Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true")
     host_a, port_a = parse_addr(args.router_a)
     host_b, port_b = parse_addr(args.router_b)
     bridge = BridgeModule(host_a=host_a, port_a=port_a, host_b=host_b, port_b=port_b,

@@ -10,10 +10,25 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
-## 1.3.3 - 2 December 2026
+## 1.3.3 - 3 December 2026
 
 ### New
 
+- **Start-up messages as a plain list.** Messages to send when an agent
+  attaches, or when a group starts or stops, go in a `[startup.NAME]` or
+  `[stop.NAME]` section, one per line as the send tool takes them, with no
+  keys to number:
+
+      [startup.bridge-pi]
+      Bridge,ForwardRequest Int 5500 Int 101
+      Bridge,ForwardRequest Int 5501 Int 101
+
+  NAME is an agent (sent each time it attaches) or a group (sent when it
+  starts or stops); any other name is a group of messages only. A section
+  in umm.local.conf replaces the one in umm.conf whole, and
+  `runumm validate` names the file and line of a line it cannot read. The
+  supplied umm.conf uses them. `startup_msg = ...` keys still work, and in
+  umm.local.conf still override umm.conf.
 - **A new manual: Worked Examples.** Step by step, from starting one agent
   and watching the bus (the parser's options, names and colours of your
   own, recording and replaying) to two machines: a bridge, a relay putting

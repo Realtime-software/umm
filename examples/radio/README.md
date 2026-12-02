@@ -55,11 +55,12 @@ To listen to another station while it runs, send the capture agent a Listen
     ./runumm start send -- 'Radio,Stop Int[index] 1'
 
 The player, transcriber and clip agent carry on with the new station.  The
-station it starts with is the Listen in its startup_msg line, sent each time
-it attaches; put your own in umm.local.conf to change it:
+station it starts with is the Listen in [startup.radio-capture], sent each
+time it attaches; put your own in umm.local.conf to change it (it replaces
+the one in umm.conf):
 
-    [agent.radio-capture]
-    startup_msg = Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
+    [startup.radio-capture]
+    Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
 
 To find a station's stream address, use Find a station on the capture
 agent's tab, or send it a Search (it asks the Radio Browser directory,
@@ -85,7 +86,7 @@ number at once, each with its own Int[index].
 The player plays them all, with a station chooser on its page
 (http://localhost:8900/?station=2), and the transcriber and clipper take
 them all.  To have several every time, give the capture agent a Listen line
-each: startup_msg, startup_msg_2, ...  For a station not in English, give
+each, one per line in [startup.radio-capture].  For a station not in English, give
 the transcriber --model base: base.en understands English only.
 
 

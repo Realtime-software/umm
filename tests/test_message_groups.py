@@ -96,5 +96,103 @@ class MessageGroupTest(unittest.TestCase):
         self.assertEqual(sent, [])
 
 
+SECTIONS_CONF = """
+[settings]
+port = 1
+
+[agent.supervisor]
+module = umm.modules.supervisor
+
+[agent.umm-relay]
+module = umm.modules.relay
+after  = manual
+
+[agent.bridge-pi]
+module = umm.modules.bridge
+after  = manual
+startup_msg = Bridge,ForwardRequest Int 1 Int 0
+
+[startup.bridge-pi]
+# the radio, both ways round
+Bridge,ForwardRequest Int 5500 Int 101
+Bridge,ForwardRequest Int 9300 Int 0 Bool[outgoing] true   # answers to the Mac
+
+[startup.lights]
+Relay,RelayRequest Msg{2000,103 Int[1001] 1 Int[1002] 1} Msg{5100,101 Int[index] 0 Bool true}
+wait 1
+9300,101 Int 1 Char "echo a#b"
+
+[stop.lights]
+5100,101 Int[index] 0 Bool false
+
+[settings.after]
+key = value
+"""
+
+
+class MessageSectionsTest(unittest.TestCase):
+    """[startup.NAME] and [stop.NAME]: plain message lines, no keys."""
+
+    def parse(self, conf, local=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        c = Path(tmp.name) / 'umm.conf'
+        c.write_text(conf, encoding='utf-8')
+        loc = None
+        if local is not None:
+            loc = Path(tmp.name) / 'umm.local.conf'
+            loc.write_text(local, encoding='utf-8')
+        return umm_ctl.parse_config(c, loc)
+
+    def test_an_agents_lines_follow_its_startup_msg_keys(self):
+        cfg = self.parse(SECTIONS_CONF)
+        self.assertEqual(cfg.agents['bridge-pi'].startup_messages, [
+            'Bridge,ForwardRequest Int 1 Int 0',
+            'Bridge,ForwardRequest Int 5500 Int 101',
+            'Bridge,ForwardRequest Int 9300 Int 0 Bool[outgoing] true'])
+
+    def test_a_name_that_is_no_agent_is_a_group_of_messages(self):
+        cfg = self.parse(SECTIONS_CONF)
+        g = cfg.groups['lights']
+        self.assertEqual([m.raw_line for m in g.startup_messages], [
+            'Relay,RelayRequest Msg{2000,103 Int[1001] 1 Int[1002] 1} Msg{5100,101 Int[index] 0 Bool true}',
+            'wait 1',
+            '9300,101 Int 1 Char "echo a#b"'])                     # '#' in quotes kept
+        self.assertEqual([m.raw_line for m in g.stop_messages], ['5100,101 Int[index] 0 Bool false'])
+        self.assertIn('Relay,RelayCancel', g.stop_lines()[-1])
+        self.assertIs(umm_ctl._message_group(cfg, 'lights'), g)
+
+    def test_the_ini_sections_around_them_still_read(self):
+        cfg = self.parse(SECTIONS_CONF)
+        self.assertEqual(cfg.port, 1)
+        self.assertIn('umm-relay', cfg.agents)
+
+    def test_a_local_section_replaces_the_whole_list(self):
+        cfg = self.parse(SECTIONS_CONF, '[startup.lights]\n5100,101 Int[index] 1 Bool true\n')
+        self.assertEqual([m.raw_line for m in cfg.groups['lights'].startup_messages],
+                         ['5100,101 Int[index] 1 Bool true'])
+        self.assertEqual(len(cfg.groups['lights'].stop_messages), 1)   # not replaced
+
+    def test_old_keys_in_the_local_file_still_override(self):
+        conf = SECTIONS_CONF + '\n[agent.radio-capture]\nmodule = examples.radio.capture\nafter = manual\n' \
+               '\n[startup.radio-capture]\nRadio,Listen Int[index] 1 Char[url] "bbc"\n'
+        cfg = self.parse(conf, '[agent.radio-capture]\nstartup_msg = Radio,Listen Int[index] 1 Char[url] "mine"\n')
+        self.assertEqual(cfg.agents['radio-capture'].startup_messages,
+                         ['Radio,Listen Int[index] 1 Char[url] "mine"'])
+        cfg = self.parse(conf, '[group.lights]\nstop_msg = 5100,101 Int[index] 9 Bool false\n')
+        self.assertEqual([m.raw_line for m in cfg.groups['lights'].stop_messages],
+                         ['5100,101 Int[index] 9 Bool false'])
+        self.assertEqual(len(cfg.groups['lights'].startup_messages), 3)       # untouched
+
+    def test_validate_names_the_file_and_line(self):
+        cfg = self.parse(SECTIONS_CONF + '\n[startup.umm-relay]\nwait 2\nNoSuch,Thing Int 1\n'
+                         '\n[stop.umm-relay]\n5100,101 Int 0 Bool false\n')
+        errs = [i for i in cfg.validate() if 'startup.' in i or 'stop.' in i]
+        self.assertTrue(any("umm.conf:" in e and "'wait' lines are for groups" in e for e in errs), errs)
+        self.assertTrue(any("NoSuch,Thing" in e for e in errs), errs)
+        self.assertTrue(any("only a group has stop messages" in e for e in errs), errs)
+        self.assertFalse(any('[startup.lights]' in e or '[startup.bridge-pi]' in e for e in errs), errs)
+
+
 if __name__ == '__main__':
     unittest.main()

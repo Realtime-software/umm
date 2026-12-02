@@ -4,7 +4,7 @@ examples/radio/capture.py
 Radio Capture Agent - listens to an internet radio station (or plays a file)
 and publishes it as AudioChunk messages, a few seconds each.  What it listens
 to is set by messages, so it can be changed while it runs: from the console's
-agents page, the send tool, or a startup_msg line in umm.conf.
+agents page, the send tool, or a line in [startup.radio-capture] in umm.conf.
 
 mtype = 5500  (Radio)
 

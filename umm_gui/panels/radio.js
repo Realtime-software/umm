@@ -48,8 +48,8 @@
         used on this computer. To find others, use Find a station below.</p>
         <div class="br"><button class="btn p" id="add-go">Listen</button><span class="res"></span></div>
         <div class="line keep" hidden style="white-space:pre-wrap"></div>
-        <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to it every time it starts,
-        put the line above in its section of umm.local.conf (startup_msg_2, _3 … for more stations).</p></div>`);
+        <p class="hint keephint" hidden>That lasts until the agent restarts. To have the agent listen to these stations every time
+        it starts, put the lines above in umm.local.conf: they replace the station in umm.conf.</p></div>`);
       list.appendChild(add);
 
       const find = h(`<div style="border-top:.5px solid var(--border);padding-top:10px;margin-top:10px">
@@ -106,7 +106,12 @@
         if (r.ok) {
           remember(url); drawRecent();
           const keep = add.querySelector('.keep'); keep.hidden = false;
-          keep.textContent = `[agent.radio-capture]\nstartup_msg${station === 1 ? '' : '_' + station} = Radio,Listen Int[index] ${station} Char[url] ${q(url)}`;
+          // every station it is listening to, this one included, one Listen a line
+          const urls = new Map([...stations].filter(([n, st]) => n > 0 && st.url && st.state !== 'stopped')
+                                            .map(([n, st]) => [n, st.url]));
+          urls.set(station, url);
+          keep.textContent = '[startup.radio-capture]\n' + [...urls].sort((a, b) => a[0] - b[0])
+            .map(([n, u]) => `Radio,Listen Int[index] ${n} Char[url] ${q(u)}`).join('\n');
           add.querySelector('.keephint').hidden = false;
         }
         return r;
