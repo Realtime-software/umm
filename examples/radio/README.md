@@ -95,7 +95,7 @@ The transcriber needs faster-whisper. It is large (about 100 MB, and the
 model is downloaded the first time: base.en about 150 MB) and is made only for
 Python 3.9 to 3.14, so it gets a Python of its own:
 
-    ./runumm setup whisper        (setup all offers it too)
+    ./runumm setup whisper        (setup all installs it too)
 
 finds a Python it can use, makes a virtual environment with it in
 ~/.umm/whisper (outside the project, so every copy and every new release

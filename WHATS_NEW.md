@@ -10,6 +10,22 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.3.2 - 2 December 2026
+
+### Changed
+
+- `./runumm setup all` no longer asks a question at each step: asking for
+  all is the answer. It installs every missing package, the optional ones
+  and Whisper included, and builds the C, Rust and COBOL parts that are not
+  built yet (with --yes it rebuilds those already built). Plain
+  `./runumm setup` still asks first.
+
+### Fixed
+
+- A new copy of UMM finds Whisper by itself: when `~/.umm/whisper` is there
+  and the transcriber has no `python =` setting, the transcriber runs with
+  it. Before, a new copy without your old umm.local.conf started the
+  transcriber with the default Python, which has no Whisper.
 ## 1.3.1 - 2 December 2026
 
 ### New

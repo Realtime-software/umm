@@ -77,8 +77,9 @@ installs or builds anything.
 - `Permission denied`? Some unzip tools drop the execute permission: run
   `bash runumm setup` once and it puts it back.
 - `./runumm setup check` only reports what is there and what is missing.
-- `./runumm setup all` also offers the optional packages (feed, chess and
-  database backends; see *Optional dependencies* below).
+- `./runumm setup all` installs everything without asking: the optional
+  packages too (feed, chess and database backends; see *Optional
+  dependencies* below) and Whisper for the radio.
 - `./runumm setup --yes` answers yes to every question.
 - If Python 3.7 or later isn't installed, `runumm` offers to install it.
 - If pip refuses with "externally-managed-environment" (Homebrew, recent
@@ -167,7 +168,7 @@ Ctrl-C then returns you straight to the prompt. Keep using `runumm` for starting
 
 ## Optional dependencies
 
-The core system needs nothing beyond the standard library. Install these only if you use the corresponding feature. `runumm setup` installs `websockets`, and `runumm setup all` offers the rest; the commands below do it by hand. The relevant tools also print the exact install command if a package is missing.
+The core system needs nothing beyond the standard library. Install these only if you use the corresponding feature. `runumm setup` installs `websockets`, and `runumm setup all` installs the rest; the commands below do it by hand. The relevant tools also print the exact install command if a package is missing.
 
 | Package | Needed for | Install |
 |---|---|---|

@@ -1019,6 +1019,13 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         )
         cfg.agents[aname] = agent
 
+    # The radio transcriber needs Whisper, which setup whisper keeps in a
+    # Python of its own in the home folder, shared by every copy of UMM.  A
+    # new copy with no python = for it finds that one by itself.
+    whisper = cfg.agents.get(WHISPER_AGENT)
+    if whisper and not whisper.python and _whisper_venv_python().exists():
+        whisper.python = str(_whisper_venv_python())
+
     # [permissions] — who may send what (security stage 3); umm.local.conf
     # can add or tighten rules for one machine (keys merge as usual)
     if cfg_parser.has_section('permissions'):
@@ -2562,6 +2569,16 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     every = target == 'all'
     if check:
         yes = False
+    # setup all is asking for everything, so it does not ask again: it
+    # installs what is missing and builds what is not built (an already-built
+    # part is rebuilt only with --yes, or when plain setup asks)
+    all_yes = yes or (every and not check)
+
+    def ask(question: str, default: bool) -> bool:
+        if every and not yes and not check:
+            print(f"  {question} {'yes' if default else 'no'} (setup all)")
+            return default
+        return _ask(question, default, yes)
     problems = 0
 
     # 1  Python
@@ -2627,8 +2644,8 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         if not have and (default or every):
             missing.append(pkg)
     if missing and not check:
-        if _ask(f"Install {', '.join(missing)}?", True, yes):
-            if _pip_install(cfg, python, missing, yes, present):
+        if ask(f"Install {', '.join(missing)}?", True):
+            if _pip_install(cfg, python, missing, all_yes, present):
                 ok(f"Installed {', '.join(missing)}")
             else:
                 problems += 1
@@ -2636,7 +2653,7 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         print("  (runumm setup all installs the optional ones too)")
     if every:
         # Whisper is in setup all too: its own section, as it has its own Python
-        if _setup_whisper(cfg, yes, check) == 1 and not check:
+        if _setup_whisper(cfg, all_yes, check) == 1 and not check:
             problems += 1
     else:
         whisper = _has_module(_whisper_python(cfg), 'faster_whisper')
@@ -2667,7 +2684,7 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         print(f"  {name:<24} {state}")
         if check:
             continue
-        if _ask(f"{'Rebuild' if built else 'Build'} the {name}?", not built, yes):
+        if ask(f"{'Rebuild' if built else 'Build'} the {name}?", not built):
             r = subprocess.run(cmd, cwd=str(cwd))
             if r.returncode == 0:
                 ok(f"Built the {name}")
@@ -3453,11 +3470,12 @@ def main() -> None:
         epilog="""
 Commands:
   setup [all|check]   Get this copy ready: check Python, make runumm executable,
-                      install the Python packages (asks first; all = the optional
-                      ones too; --yes answers yes), build the C, Rust and COBOL
-                      parts whose tools are installed; check = report only
+                      install the Python packages (asks first; --yes answers
+                      yes), build the C, Rust and COBOL parts whose tools are
+                      installed; all = the optional packages and Whisper too,
+                      without asking; check = report only
   setup whisper       Whisper for the radio transcriber, in a Python of its own
-                      (setup all offers it too)
+                      (setup all installs it too)
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start

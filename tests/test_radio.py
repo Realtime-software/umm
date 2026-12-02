@@ -10,6 +10,7 @@ two things the example needed elsewhere: the send tool reading a project's
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import threading
@@ -427,6 +428,29 @@ class RadioConfigTest(unittest.TestCase):
             self.assertIn('[agent.radio-transcriber]\npython = .venv-whisper/bin/python3', text)
             self.assertTrue(umm_ctl.parse_config(conf, local).agents['radio-transcriber'].python
                             .endswith('.venv-whisper/bin/python3'))
+
+
+    def test_a_new_copy_finds_the_shared_whisper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / 'umm.conf'
+            conf.write_text('[settings]\nrouter = localhost\nport = 1\n\n'
+                            '[agent.radio-transcriber]\nmodule = examples.radio.transcriber\n'
+                            'after = manual\n', encoding='utf-8')
+            home = Path(tmp) / 'whisper'
+            old = os.environ.get('UMM_WHISPER_HOME')
+            os.environ['UMM_WHISPER_HOME'] = str(home)
+            try:
+                self.assertIsNone(umm_ctl.parse_config(conf).agents['radio-transcriber'].python)
+                py = umm_ctl._whisper_venv_python()
+                py.parent.mkdir(parents=True)
+                py.write_text('')
+                self.assertEqual(umm_ctl.parse_config(conf).agents['radio-transcriber'].python,
+                                 str(py))
+            finally:
+                if old is None:
+                    os.environ.pop('UMM_WHISPER_HOME', None)
+                else:
+                    os.environ['UMM_WHISPER_HOME'] = old
 
 
 if __name__ == '__main__':
