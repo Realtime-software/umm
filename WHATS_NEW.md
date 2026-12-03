@@ -56,6 +56,15 @@ Startup Guide, section 1.6, has the details.
   `[startup.NAME]` lines and the send tool without `--project`: they are in
   the top-level `project.conf`.
 
+- **runumm says why an agent stopped.** `runumm status` shows each agent
+  as running, stopped, restarting, finished (it ended by itself) or failed,
+  with why: `exit 1 at 22:41:07`, `killed by SIGKILL`, `gave up after 5
+  restarts in a minute`. Before, a crashed agent looked the same as one you
+  stopped. `runumm stop NAME` clears a failure.
+- **`--json`** on `runumm status`, `show`, `validate`, `mode` and `version`
+  prints the same information as JSON, for scripts and the coming UMM
+  Manager app.
+
 ### Fixed
 
 - The radio transcriber no longer puts the end of one recording in front of

@@ -518,6 +518,44 @@ class AgentDef:
             pass
         return None
 
+    def last_exit(self) -> Optional[dict]:
+        """The exit its launcher recorded (an exit nobody asked for), or None."""
+        if not self.pid_file:
+            return None
+        try:
+            rec = json.loads(Path(str(self.pid_file) + '.exit').read_text(encoding='utf-8'))
+            return rec if isinstance(rec, dict) and 'code' in rec else None
+        except (OSError, ValueError):
+            return None
+
+    def forget_exit(self) -> None:
+        if self.pid_file:
+            try:
+                Path(str(self.pid_file) + '.exit').unlink()
+            except OSError:
+                pass
+
+    def state(self) -> dict:
+        """Its state for status and the Manager: 'running'; 'restarting' (its
+        launcher will start it again); 'failed' (it exited with an error, or
+        was given up on); 'finished' (it exited by itself with code 0); or
+        'stopped'.  With pid, since (when it started) and exit (the record)."""
+        out: dict = {'state': 'stopped', 'pid': None, 'since': None, 'exit': None}
+        st = self.status()
+        rec = self.last_exit()
+        if st == 'running':
+            out.update(state='running', pid=self.pid)
+            try:
+                out['since'] = self.pid_file.stat().st_mtime
+            except OSError:
+                pass
+        elif self.launcher_pid():
+            out['state'] = 'restarting'
+        elif rec is not None:
+            out['state'] = 'failed' if rec.get('code') != 0 or rec.get('gave_up') else 'finished'
+        out['exit'] = rec
+        return out
+
     def status(self) -> str:
         """Return 'running', 'stopped', or 'unknown'."""
         if self.pid_file and self.pid_file.exists():
@@ -1851,6 +1889,7 @@ class ProcessManager:
 
         cmd = self.build_command(agent, extra_args=extra_args)
         self._log(agent.display_name, f"Starting: {' '.join(cmd)}")
+        agent.forget_exit()             # a new run: the last one's exit is history
 
         log_file = self._log_file
         name     = agent.display_name
@@ -1861,6 +1900,8 @@ class ProcessManager:
         # on-failure: a non-zero exit or a signal), restart_delay seconds
         # later.  'runumm stop' leaves <pid file>.stop first, so an agent it
         # stops stays stopped.  Five restarts within a minute and it gives up.
+        # An exit nobody asked for is recorded in <pid file>.exit (code, time,
+        # restarts, gave_up), which status shows: failed, or finished.
         launcher = [
             self.cfg.python, '-c',
             f'''
@@ -1871,7 +1912,8 @@ delay    = float(sys.argv[3])
 args     = sys.argv[4:]
 stop_file = pid_file + ".stop"
 launcher_file = pid_file + ".launcher"
-import time, atexit
+exit_file = pid_file + ".exit"
+import time, atexit, json
 with open(launcher_file, "w", encoding="utf-8") as f:
     f.write(str(os.getpid()))
 def _forget():
@@ -1895,8 +1937,16 @@ def stopped():
             pass
         return True
     return False
+def record(code, gave_up=False):
+    try:
+        with open(exit_file, "w", encoding="utf-8") as f:
+            json.dump({{"code": code, "time": time.time(), "restarts": total,
+                       "gave_up": gave_up}}, f)
+    except OSError:
+        pass
 stopped()
 restarts = []
+total = 0
 while True:
     proc = subprocess.Popen(args, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
@@ -1905,14 +1955,19 @@ while True:
     for line in proc.stdout:
         log(line.decode("utf-8", errors="replace").rstrip())
     code = proc.wait()
-    if stopped() or policy == "never" or (policy == "on-failure" and code == 0):
+    if stopped():
+        break
+    record(code)
+    if policy == "never" or (policy == "on-failure" and code == 0):
         break
     now = time.time()
     restarts = [t for t in restarts if now - t < 60]
     if len(restarts) >= 5:
         log(f"[runumm] Exited (code {{code}}) after 5 restarts in a minute: not restarting")
+        record(code, True)
         break
     restarts.append(now)
+    total += 1
     log(f"[runumm] Exited (code {{code}}): restarting in {{delay:g}} s (restart = {{policy}})")
     time.sleep(delay)
     if stopped():
@@ -1972,6 +2027,7 @@ while True:
             except OSError:
                 pass
         known_launcher = agent.launcher_pid()
+        agent.forget_exit()             # stopped on purpose: not a failure
         if agent.status() != 'running':
             if known_launcher:
                 _proc_terminate(known_launcher)
@@ -2395,6 +2451,12 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
         if agent.status() == 'running':
             pm.stop(agent)
 
+    # Stopping is also how a failure is acknowledged: those stopped (or
+    # already down) show as stopped, not failed, from now on (the log keeps why)
+    for agent in agents:
+        if agent.status() != 'running':
+            agent.forget_exit()
+
     # When stopping everything, also clear up anything of ours that the PID
     # files no longer track (left over from a crash, say).  Only this
     # installation's processes are touched; other UMM systems keep running.
@@ -2466,12 +2528,17 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
         if agent.name in shown:
             return
         shown.add(agent.name)
-        st = agent.status()
-        pid_str = f"PID {agent.pid}" if st == 'running' else '       '
-        st_str  = f"{GREEN}running{RESET}" if st == 'running' else f"{RED}stopped{RESET}"
+        stt = agent.state()
+        st = stt['state']
+        pid_str = f"PID {stt['pid']}" if st == 'running' else '       '
+        colour = {'running': GREEN, 'restarting': YELLOW, 'failed': RED}.get(st, '')
+        st_str  = f"{colour}{st:<7}{RESET}"
         mt_str  = f"  mtype={agent.agent_type}" if agent.agent_type else ''
         manual  = "  [manual]" if agent.is_manual else ''
         print(f"  {agent.display_name:<22} {st_str}  {pid_str}  {agent.module}{mt_str}{manual}")
+        why = _exit_text(stt['exit'])
+        if why:
+            print(f"  {'':<22} {colour}{'last: ' if st == 'running' else ''}{why}{RESET}")
 
     for group_name, group_agents in sorted(groups.items()):
         print(f"  {CYAN}── {group_name} ──{RESET}")
@@ -2484,6 +2551,128 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
         for agent in ungrouped:
             show_agent(agent)
         print()
+
+
+def _exit_text(rec: Optional[dict]) -> str:
+    """'exit 1 at 22:41:07, gave up after 5 restarts' from a launcher's record."""
+    if not rec:
+        return ''
+    code = rec.get('code')
+    if isinstance(code, int) and code < 0:
+        try:
+            what = f"killed by {signal.Signals(-code).name}"
+        except ValueError:
+            what = f"killed by signal {-code}"
+    else:
+        what = f"exit {code}"
+    try:
+        when = time.strftime('%H:%M:%S', time.localtime(float(rec.get('time'))))
+        what += f" at {when}"
+    except (TypeError, ValueError):
+        pass
+    n = rec.get('restarts') or 0
+    if rec.get('gave_up'):
+        what += f", gave up after {n} restarts in a minute"
+    elif n:
+        what += f", restarted {n} time{'s' if n != 1 else ''}"
+    return what
+
+
+# ── --json: the same information as data, for the Manager and scripts ────────
+
+def _release() -> dict:
+    try:
+        from umm.core.messages import UMM_RELEASE, UMM_VERSION_STR
+        return {'release': UMM_RELEASE, 'version': UMM_VERSION_STR.strip()}
+    except ImportError:
+        return {'release': None, 'version': None}
+
+
+def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
+    d = {'name': agent.name, 'display_name': agent.display_name, 'module': agent.module,
+         'groups': list(agent.groups), 'after': agent.after, 'manual': agent.is_manual,
+         'mtype': agent.agent_type, 'restart': agent.restart,
+         'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity}
+    if with_state:
+        d.update(agent.state())
+    return d
+
+
+def _group_data(cfg: Config, name: str) -> dict:
+    gdef = cfg.groups.get(name)
+    return {'name': name, 'agents': [a.name for a in cfg.get_group(name)],
+            'startup_messages': len(gdef.startup_messages) if gdef else 0,
+            'stop_messages': len(gdef.stop_lines()) if gdef else 0}
+
+
+def mode_data(cfg: Config) -> dict:
+    local = cfg.gui_host in ('localhost', '127.0.0.1', '::1')
+    return {'mode': cfg.mode, 'variable': MODE_VAR,
+            'variable_value': os.environ.get(MODE_VAR) or None,
+            'windows': _is_windows(), 'error': cfg.mode_error or None,
+            'note': cfg.mode_note or None,
+            'not_enforced': cfg.ignored_in_open() if cfg.mode == 'open' else [],
+            'open_bridges': cfg.open_bridges,
+            'console': {'host': cfg.gui_host, 'port': cfg.gui_port, 'network': not local,
+                        'address': None if local else f"http://{_primary_ip() or 'localhost'}:{cfg.gui_port}",
+                        'password': bool(cfg.console_password) and cfg.mode == 'open'}}
+
+
+def status_data(cfg: Config) -> dict:
+    router = next((a for a in cfg.agents.values() if a.is_router), None)
+    return {**_release(),
+            'folder': str(Path(__file__).resolve().parent),
+            'config': [str(p) for p in cfg.config_files],
+            'router': {'host': cfg.router, 'port': cfg.port, 'id': cfg.router_id,
+                       'running': bool(router and router.status() == 'running')},
+            'mode': mode_data(cfg),
+            'agents': [_agent_data(a) for a in cfg.agents.values()],
+            'groups': [_group_data(cfg, g) for g in _all_groups(cfg)],
+            'bridges': [{'name': b.name, 'router_b': _bridge_target(cfg, b)}
+                        for b in cfg.agents.values() if b.module == 'umm.modules.bridge']}
+
+
+def show_data(cfg: Config) -> dict:
+    agents = []
+    for a in cfg.agents.values():
+        d = _agent_data(a, with_state=False)
+        d.update(options=list(a.options), restart_delay=a.restart_delay,
+                 startup_messages=list(a.startup_messages), python=a.python)
+        agents.append(d)
+    return {'config': [str(p) for p in cfg.config_files],
+            'settings': {'router': cfg.router, 'port': cfg.port, 'router_id': cfg.router_id,
+                         'gui_port': cfg.gui_port, 'gui_host': cfg.gui_host,
+                         'auth_port': cfg.auth_port, 'log_dir': str(cfg.log_dir),
+                         'pid_dir': str(cfg.pid_dir), 'python': cfg.python},
+            'mode': mode_data(cfg),
+            'agents': agents,
+            'groups': [_group_data(cfg, g) for g in _all_groups(cfg)]}
+
+
+def validate_data(cfg: Config) -> dict:
+    issues = cfg.validate()
+    errors = [i[7:].strip() for i in issues if i.startswith('ERROR')]
+    warnings = [i[7:].strip() for i in issues if i.startswith('WARN')]
+    return {'valid': not errors, 'errors': errors, 'warnings': warnings}
+
+
+def version_data(cfg: Config) -> dict:
+    out = _release()
+    out['agents'] = {}
+    for agent in cfg.agents.values():
+        if agent.status() != 'running' or agent.binary:
+            continue
+        try:
+            r = subprocess.run([agent.python or cfg.python, '-m', agent.module, '--version'],
+                               capture_output=True, text=True, timeout=5)
+            out['agents'][agent.name] = (r.stdout.strip() or r.stderr.strip()) or None
+        except Exception as exc:
+            out['agents'][agent.name] = None
+    return out
+
+
+def print_json(data) -> None:
+    print(json.dumps(data, indent=2, default=str))
 
 
 def cmd_agents(cfg: Config) -> None:
@@ -3920,7 +4109,10 @@ Commands:
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start
-  status [target]     Show agent status (includes router port, GUI port, bridges)
+  status [target]     Show agent status (includes router port, GUI port, bridges):
+                      running, stopped, restarting, finished or failed, and why
+                      (--json: the same as JSON; also for show, validate,
+                      mode and version)
   validate            Check configuration for errors
   show                Display parsed configuration (includes bridge config and env var status)
   logs [list|reset]   Tail current log, list all logs, or reset to fresh file
@@ -4018,6 +4210,9 @@ This machine's own settings (router_id, a bridge address, ...):
                    help='Ignore any local overlay: use the config file alone')
     p.add_argument('--debug', action='store_true',
                    help='Pass --debug to every agent process (verbose output in logs)')
+    p.add_argument('--json', action='store_true',
+                   help='status, show, validate, mode, version: print the information as '
+                        'JSON (for the UMM Manager and scripts)')
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
@@ -4049,6 +4244,17 @@ This machine's own settings (router_id, a bridge address, ...):
     cfg = load_config(args)
     if args.command in ('start', 'restart', 'cleanstart'):
         export_mode(cfg)
+
+    if args.json:
+        data = {'status': status_data, 'show': show_data, 'validate': validate_data,
+                'mode': mode_data, 'version': version_data}.get(args.command)
+        if data is None:
+            err("--json is for status, show, validate, mode and version")
+            sys.exit(2)
+        print_json(data(cfg))
+        if args.command == 'validate' and validate_data(cfg)['errors']:
+            sys.exit(1)
+        return
 
     if args.command == 'identity':
         sys.exit(cmd_identity(cfg, args.target, extra_args))

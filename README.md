@@ -230,7 +230,8 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm start <group>` | Start a named group as well (e.g. `tank`, `sorting`). |
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
-| `runumm status` | Show running processes, the router address/port, and GUI port. |
+| `runumm status` | Show running processes, the router address/port, and GUI port. Each agent is running, stopped, restarting, finished or failed, with why it stopped (exit code, signal, gave up after 5 restarts). |
+| `runumm --json status` | The same as JSON, for scripts; also `show`, `validate`, `mode` and `version`. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |
 | `runumm show` | Show the parsed configuration (agents, groups, bridges). |
