@@ -2339,7 +2339,11 @@ def _reload_settings(cfg: Config) -> None:
         try:
             agent.register(12, 107, lambda m: done.set())
             time.sleep(0.2)
-            agent.send(12, 106)
+            # this machine's supervisor, by node name: on a node the main
+            # supervisor (on the same router) is not the one to read again
+            from umm.core.tlv import TLV, TLV_STRING
+            agent.send(12, 106, [TLV(type_id=TLV_STRING,
+                                     value=node_name(cfg).encode() + b'\x00')])
             done.wait(5)                 # read before the agent attaches
         finally:
             agent.disconnect()
@@ -2830,9 +2834,10 @@ def _print_node_report(rep: dict) -> None:
         st = a.get('state') or '?'
         colour = {'running': GREEN, 'restarting': YELLOW, 'failed': RED}.get(st, '')
         pid = f"PID {a['pid']}" if st == 'running' and a.get('pid') else ''
+        mt = f"mtype {a['mtype']}" if a.get('mtype') else ''
         groups = ' '.join(a.get('groups') or [])
         print(f"  {a.get('display_name') or a.get('name'):<22} {colour}{st:<10}{RESET} "
-              f"{pid:<10} {groups}")
+              f"{pid:<10} {mt:<11} {groups}")
         if a.get('why'):
             print(f"  {'':<22} {colour}{a['why']}{RESET}")
     print()
@@ -2859,15 +2864,25 @@ def cmd_nodes(cfg: Config, as_json: bool = False) -> int:
     for e in found:
         rep = e.get('report') or {}
         agents = rep.get('agents') or []
-        running = sum(1 for a in agents if a.get('state') == 'running')
+        running = [a for a in agents if a.get('state') == 'running']
         mode = (rep.get('mode') or '').capitalize()
-        print(f"  {e['node']:<16} {e.get('host') or '':<24} {e.get('release') or '':<10} "
-              f"{mode:<11} {running}/{len(agents)} running")
+        print(f"  {BOLD}{e['node']}{RESET}  {e.get('host') or ''}, UMM {e.get('release') or '?'}, "
+              f"{mode}: {len(running)} of {len(agents)} agents running")
+        for a in running:
+            mt = f"mtype {a['mtype']}" if a.get('mtype') else ''
+            print(f"      {a.get('display_name') or a.get('name'):<22} {mt}")
+        print()
     names = [e['node'].lower() for e in found]
     for n in sorted(set(x for x in names if names.count(x) > 1)):
         warn(f"Two machines answer as node '{n}': set node = NAME in [settings] of "
              f"each one's umm.local.conf ('runumm set node=NAME')")
-    print()
+    for mtype, who in nodes.shared_mtypes([e.get('report') for e in found]).items():
+        listed = ', '.join(f"{agent} on {node}" for node, agent in who)
+        warn(f"mtype {mtype} is used on more than one node ({listed}): each gets every "
+             f"message sent to {mtype}.  If they should be separate, give one another "
+             f"mtype (runumm copy, or type = in its section)")
+    if found:
+        print()
     return 0
 
 

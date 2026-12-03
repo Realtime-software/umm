@@ -98,7 +98,10 @@ Startup Guide, section 1.6, has the details.
   starts no router and runs the supervisor for that node; then from any
   machine `./runumm nodes` lists them and `./runumm --node pi start
   relays` (status, stop, restart) does it there, by name, from the Pi's
-  own configuration. Startup Guide, section 6.1.
+  own configuration. Each machine's supervisor sends the startup
+  messages of its own agents. `runumm nodes` shows each machine's agents
+  with their mtypes and warns when two machines' agents share one.
+  Startup Guide, section 6.1.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

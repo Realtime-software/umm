@@ -32,7 +32,7 @@ import logging
 import struct
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 from ..core.messages import Channel, MType, UMMSubType
 from ..core.tlv import TLV, TLV_INT, decode_all
@@ -84,6 +84,9 @@ class OnAttach:
         self._subs: Dict[int, list] = {}
         self._agents: Optional[list] = None
         self._cv = threading.Condition()
+        # Whether an agent that attached under this name is ours to send to
+        # (nodes: the same name may run on another machine); None = always
+        self.accept: Optional[Callable[[str, str], bool]] = None
 
     @staticmethod
     def _parse(messages: Dict[str, List[str]]) -> Dict[str, List[Tuple[str, int, int, List[TLV]]]]:
@@ -223,6 +226,15 @@ class OnAttach:
         return any(s.get('mtype') == mt and s.get('subtype') in (st, 0) for s in subs)
 
     def _deliver(self, name: str, aid: int, proc: str, only=None) -> None:
+        if self.accept is not None:
+            try:
+                ok = self.accept(name, proc)
+            except Exception as exc:
+                logger.warning("Startup messages for %s: %s", proc, exc)
+                ok = True
+            if not ok:
+                logger.info("Startup messages for %s not sent: it runs on another node", proc)
+                return
         for line, mt, st, tlvs in self.parsed.get(name, []):
             if only is not None and line not in only:
                 continue

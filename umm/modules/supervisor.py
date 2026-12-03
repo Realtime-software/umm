@@ -63,7 +63,8 @@ Messages accepted by the supervisor
     (12, 102)  StopAgent    Char(name)
     (12, 103)  RestartAgent Char(name)
     (12, 104)  AgentStatus  — answered with (12, 105) AgentStatusResponse JSON
-    (12, 106)  Reload       — answered with (12, 107) Reloaded
+    (12, 106)  Reload       [Char node] — answered with (12, 107) Reloaded; with
+                            a node, only that node's supervisor answers
     (any, 4)   Shutdown     — stops all managed agents then exits
 
 Nodes (umm.nodes): with ``--node NAME`` it also answers NodeStatus,
@@ -484,9 +485,12 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self.register_debug_handler(self._client, MT_SUPERVISOR,
                                     debug=getattr(self, '_debug_flag', False))
         self.register_version_handler(self._client, MT_SUPERVISOR)
+        self._onattach = None
         if self.node:
             self._start_node_service()
         if self.node_only:
+            self._client.register(MT_SUPERVISOR, ST_RELOAD, self._on_reload, channel=0)
+            self._load_startup_messages()
             self._run_node_only()
             return
         self.register_shutdown_handler(self._client, MT_SUPERVISOR)
@@ -527,16 +531,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         # supervisor's own AgentAttached handler passes attaches on (one
         # subscription rather than two copies of each), and it subscribes to
         # AgentReattached for them.
-        self._onattach = None
-        if getattr(self, '_startup_messages', None):
-            from .onattach import OnAttach, load
-            try:
-                self._onattach = OnAttach(self._client, load(self._startup_messages))
-                self._onattach.start(listen=False)
-                self._client.register(int(MType.UMM), int(UMMSubType.AGENT_REATTACHED),
-                                      self._onattach.attached, dont_send_self=True)
-            except OSError as exc:
-                logger.error("Startup messages not read: %s", exc)
+        self._load_startup_messages()
 
         logger.info("Supervisor connected — starting %d agents from %s",
                     len(self._agents), self.config_path)
@@ -574,6 +569,31 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             except Exception:
                 pass
 
+    # ── startup messages ──────────────────────────────────────────────────────
+
+    def _load_startup_messages(self) -> None:
+        if getattr(self, '_startup_messages', None):
+            from .onattach import load
+            try:
+                self._new_onattach(load(self._startup_messages))
+                self._onattach.start(listen=self.node_only)
+            except OSError as exc:
+                logger.error("Startup messages not read: %s", exc)
+
+    def _new_onattach(self, messages) -> None:
+        """The main supervisor's AgentAttached handler passes attaches on
+        (one subscription rather than two copies of each), and it subscribes
+        to AgentReattached for them; a node-only one has OnAttach listen for
+        both itself.  With nodes, OnAttach asks the node service whether an
+        attach is ours: the same name may run on another machine."""
+        from .onattach import OnAttach
+        self._onattach = OnAttach(self._client, messages)
+        if self._node_service:
+            self._onattach.accept = self._node_service.accept
+        if not self.node_only:
+            self._client.register(int(MType.UMM), int(UMMSubType.AGENT_REATTACHED),
+                                  self._onattach.attached, dont_send_self=True)
+
     # ── nodes ─────────────────────────────────────────────────────────────────
 
     def _conf_files(self):
@@ -589,6 +609,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._node_service = NodeService(self._client, self.node, conf, local,
                                          reply_channel=reply_channel)
         self._node_service.own_name = self.process_name
+        self._node_service.node_only = self.node_only
+        self._node_service.also_here = lambda n: any(
+            a.is_running for a in self._agents.values() if a.name.lower() == n.lower())
         self._node_service.start()
         logger.info("Answering for node %r", self.node)
         print(f"[Supervisor] Node {self.node}" + (" (node only)" if self.node_only else ''))
@@ -1006,6 +1029,16 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                 if a.startup_messages}
 
     def _on_reload(self, msg) -> None:
+        # Reload may name a node (runumm sends its own): then only that
+        # node's supervisor reads its settings again.  With no node it is for
+        # the main supervisor, as before nodes.
+        node = _first_string(msg)
+        if node:
+            from ..nodes import same_node
+            if not (self.node and same_node(node, self.node)):
+                return
+        elif self.node_only:
+            return
         threading.Thread(target=self._reload, args=(reply_channel(msg, 1),),
                          daemon=True, name='reload').start()
 
@@ -1019,11 +1052,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             return
         total = sum(len(v) for v in lines.values())
         if self._onattach is None:
-            self._onattach = OnAttach(self._client, {})
-            self._client.register(int(MType.UMM), int(UMMSubType.AGENT_REATTACHED),
-                                  self._onattach.attached, dont_send_self=True)
+            self._new_onattach({})
         added = self._onattach.replace(lines)
-        self._onattach.start(listen=False)
+        self._onattach.start(listen=self.node_only)
         sent = self._onattach.send_now(added)
         n_added = sum(len(v) for v in added.values())
         what = (f"{total} startup message(s) for {len(lines)} agent(s); "

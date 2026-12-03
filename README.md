@@ -244,7 +244,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm console-password [off]` | Set or remove the password other machines need to use the console in Open mode. |
 | `runumm set KEY=VALUE ...` | Change settings in `umm.local.conf` (a `[settings]` key, or `SECTION.KEY`; `KEY=` removes it), saved only if it reads and brings no new errors; the old file is kept as `umm.local.conf.bak`. |
 | `runumm copy SOURCE NAME MTYPE` | Another copy of an agent (a second timer, a second umm_cmd) under its own name and mtype, in `umm.local.conf`; `runumm copy NAME --remove` removes it. |
-| `runumm nodes` | The machines (nodes) on this router whose supervisors answer. `runumm --node pi status` (or `start`, `stop`, `restart` an agent or group) does it on that machine, from its own configuration. |
+| `runumm nodes` | The machines (nodes) on this router whose supervisors answer, with their running agents and mtypes; warns when two machines' agents share an mtype. `runumm --node pi status` (or `start`, `stop`, `restart` an agent or group) does it on that machine, from its own configuration. |
 | `runumm killall` | Force-kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
 | `runumm cleanstart` | `killall` then `start` - a clean restart. |
 | `runumm help [agent\|group]` | Show help; `runumm help parser` shows the parser's own options, and `runumm help bridge` those of every program in the group. |

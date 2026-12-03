@@ -12,6 +12,12 @@ Nodes, stage 1: two machines' supervisors on one router (umm.nodes).
   the router, and stopping the supervisor that takes the orders.
 - runumm --node NAME status / start and runumm nodes, from another folder.
 - runumm passes --node-only only where the router is elsewhere.
+- Startup messages: each supervisor sends its startup_msg lines only for
+  agents running on its own node; the main supervisor (beta here) leaves
+  an agent that runs on another node to that node, though it has a
+  section of the same name.  Each node's lines go to its own mtype.
+- runumm nodes fills in mtypes from the router and warns when running
+  agents on two nodes share one.
 """
 
 import os
@@ -58,7 +64,35 @@ module = {d}/sleep.sh
 binary = true
 after  = manual
 group  = tools
+
+[agent.listener]
+module      = {d}/listen.sh
+binary      = true
+after       = manual
+name        = Listener
+options     = {mtype} {port} {d}/heard.txt
+startup_msg = {mtype},1 Char "from-{node}"
 """
+
+LISTENER = '''
+import sys, time
+sys.path.insert(0, {root!r})
+from umm.agent import UMMAgent
+from umm.core.tlv import decode_all
+mtype, port, out = int(sys.argv[-3]), int(sys.argv[-2]), sys.argv[-1]   # after --router, --port, --name
+def heard(m):
+    for t in decode_all(m.tdata.value):
+        with open(out, 'a') as f:
+            f.write(t.value.rstrip(b'\\x00').decode() + '\\n')
+a = UMMAgent(host='localhost', port=port, process_name='Listener', agent_mtype=mtype)
+a.connect()
+a.register(7401, 1, heard)
+a.register(7402, 1, heard)
+time.sleep(120)
+'''
+
+
+MTYPE = {'alpha': 7401, 'beta': 7402}     # each node's listener lines
 
 
 def env():
@@ -77,9 +111,15 @@ class NodesTest(unittest.TestCase):
         for name in ('alpha', 'beta'):
             d = cls.base / name
             (d / 'logs').mkdir(parents=True)
-            (d / 'umm.conf').write_text(CONF.format(port=cls.port, d=d, node=name))
+            (d / 'umm.conf').write_text(CONF.format(port=cls.port, d=d, node=name,
+                                                    mtype=MTYPE[name]))
             sh = d / 'sleep.sh'
             sh.write_text('#!/bin/sh\nsleep 60\n')
+            sh.chmod(0o755)
+            py = d / 'listen.py'
+            py.write_text(LISTENER.format(root=str(ROOT)))
+            sh = d / 'listen.sh'            # a path with spaces cannot be a #! line
+            sh.write_text(f'#!/bin/sh\nexec "{sys.executable}" "{py}" "$@"\n')
             sh.chmod(0o755)
             cls.dirs[name] = d
         cls.rlog = open(cls.base / 'router.log', 'w')
@@ -88,13 +128,19 @@ class NodesTest(unittest.TestCase):
             [sys.executable, '-m', 'umm.router', '--port', str(cls.port)],
             cwd=ROOT, env=env(), stdout=cls.rlog, stderr=subprocess.STDOUT))
         time.sleep(1.0)
+        from umm.modules.onattach import compiled
         for name, d in cls.dirs.items():
             log = open(d / 'logs' / 'supervisor.log', 'w')
             cls.logs.append(log)
+            (d / 'startup-messages').write_text(
+                compiled({'Listener': [f'{MTYPE[name]},1 Char "from-{name}"']}))
+            (d / 'supervisor.conf').write_text('# nothing\n')
+            # alpha is a node; beta is the main node's supervisor
+            mode = ['--node-only'] if name == 'alpha' else ['--config', str(d / 'supervisor.conf')]
             cls.procs.append(subprocess.Popen(
                 [sys.executable, '-m', 'umm.modules.supervisor', '--port', str(cls.port),
-                 '--node', name, '--node-only', '--name', 'supervisor',
-                 '--umm-conf', str(d / 'umm.conf')],
+                 '--node', name, '--name', 'supervisor', '--umm-conf', str(d / 'umm.conf'),
+                 '--startup-messages', str(d / 'startup-messages')] + mode,
                 cwd=ROOT, env=env(), stdout=log, stderr=subprocess.STDOUT))
         wait_until(lambda: len(cls.discover()) >= 2, 20)
 
@@ -108,6 +154,9 @@ class NodesTest(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
                             str(d / 'umm.conf'), 'stop', 'sleeper'],
                            env=env(), capture_output=True, timeout=60)
+            subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
+                            str(d / 'umm.conf'), 'stop', 'listener'],
+                           env=env(), capture_output=True, timeout=60)
         for p in reversed(cls.procs):
             p.terminate()
             try:
@@ -116,7 +165,10 @@ class NodesTest(unittest.TestCase):
                 p.kill()
         for f in cls.logs:
             f.close()
-        shutil.rmtree(cls.base, ignore_errors=True)
+        if not os.environ.get('UMM_TEST_KEEP'):
+            shutil.rmtree(cls.base, ignore_errors=True)
+        else:
+            print('kept', cls.base)
 
     def ask(self, node, action, name='', timeout=60):
         return nodes.ask('localhost', self.port, node, action, name, timeout=timeout)
@@ -164,6 +216,30 @@ class NodesTest(unittest.TestCase):
         finally:
             c.disconnect()
 
+    def heard(self, node):
+        try:
+            return (self.dirs[node] / 'heard.txt').read_text().split()
+        except OSError:
+            return []
+
+    def test_startup_messages_go_by_node(self):
+        # The listener on alpha (a node): alpha sends it its line; beta (the
+        # main supervisor) sends nothing, though its configuration has a
+        # Listener too: that one is not running on beta.
+        got = self.ask('alpha', 'start', 'listener')
+        self.assertEqual(got['code'], 0, got['text'])
+        self.assertTrue(wait_until(lambda: 'from-alpha' in self.heard('alpha'), 15),
+                        self.heard('alpha'))
+        time.sleep(3)
+        self.assertNotIn('from-beta', self.heard('alpha'))
+        # beta's own listener gets beta's line, on beta's mtype
+        got = self.ask('beta', 'start', 'listener')
+        self.assertEqual(got['code'], 0, got['text'])
+        self.assertTrue(wait_until(lambda: 'from-beta' in self.heard('beta'), 15),
+                        self.heard('beta'))
+        for node in ('alpha', 'beta'):
+            self.assertEqual(self.ask(node, 'stop', 'listener')['code'], 0)
+
     def test_refused(self):
         for action, name, says in [
                 ('start', 'nothing', 'no agent or group'),
@@ -194,6 +270,46 @@ class NodesTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout)
         self.assertIn('alpha', r.stdout)
         self.assertIn('beta', r.stdout)
+        # beta's listener: its mtype comes from the router (no type = in its section)
+        self.assertEqual(self.ask('beta', 'start', 'listener')['code'], 0)
+        try:
+            r = self.runumm('alpha', 'nodes')
+            self.assertRegex(r.stdout, r'Listener\s+mtype 7402')
+            self.assertNotIn('used on more than one node', r.stdout)
+        finally:
+            self.ask('beta', 'stop', 'listener')
+
+
+class MtypeTest(unittest.TestCase):
+    def test_fill_from_router(self):
+        rep = {'node': 'pi', 'agents': [
+            {'name': 'umm-relay', 'display_name': 'Relay', 'state': 'running', 'mtype': None},
+            {'name': 'timer', 'display_name': 'Timer', 'state': 'running', 'mtype': 1050},
+            {'name': 'lights', 'display_name': 'Lights', 'state': 'stopped', 'mtype': None},
+            {'name': 'feed', 'display_name': 'Feed', 'state': 'running', 'mtype': None}]}
+        attached = [{'name': 'Relay', 'mtype': 1200}, {'name': 'Timer', 'mtype': 1099},
+                    {'name': 'Feed', 'mtype': 5000}, {'name': 'Feed', 'mtype': 5001}]
+        nodes.fill_mtypes(rep, attached)
+        got = {a['name']: a['mtype'] for a in rep['agents']}
+        self.assertEqual(got, {'umm-relay': 1200,      # from the router
+                               'timer': 1050,          # declared wins
+                               'lights': None,         # not running
+                               'feed': None})          # two answers: not known
+
+    def test_shared_across_nodes(self):
+        reports = [
+            {'node': 'mac', 'agents': [
+                {'name': 'relay', 'display_name': 'Relay', 'state': 'running', 'mtype': 1200},
+                {'name': 'supervisor', 'state': 'running', 'mtype': 12, 'supervisor': True},
+                {'name': 'timer', 'state': 'running', 'mtype': 1050},
+                {'name': 'timer-2', 'state': 'running', 'mtype': 1050}]},
+            {'node': 'pi', 'agents': [
+                {'name': 'relay', 'display_name': 'Relay', 'state': 'running', 'mtype': 1200},
+                {'name': 'supervisor', 'state': 'running', 'mtype': 12, 'supervisor': True},
+                {'name': 'gpio', 'state': 'running', 'mtype': 1300},
+                {'name': 'old', 'state': 'stopped', 'mtype': 1300}]}]
+        self.assertEqual(nodes.shared_mtypes(reports),
+                         {1200: [('mac', 'Relay'), ('pi', 'Relay')]})
 
 
 class NodeConfigTest(unittest.TestCase):

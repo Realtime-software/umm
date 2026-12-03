@@ -13,6 +13,7 @@ UMM/design/UMM_Nodes_Design.md):
     (12, 113)  NodeRestart  as NodeStart
     (12,-111)  NodeResult   Char node  Int request  Int code  Char text
     (12,-112)  NodeChanged  Char node  Char name  Char state  Char why
+                            Char display_name
     (12,-113)  NodeHello    Char node  Char release  Char host
 
 NodeStart names an agent or group in *that node's* configuration: the node
@@ -150,6 +151,14 @@ class NodeService:
         self._cfg_stamp = None
         self._ctl_mod = None
         self.own_name: Optional[str] = None     # this supervisor's agent name
+        # main or node-only: a node-only supervisor sends startup messages
+        # only to its own agents; the main one, to any but another node's
+        self.node_only = False
+        # the supervisor's own agents (supervisor.conf): name -> running here
+        self.also_here: Optional[Callable[[str], bool]] = None
+        # the other nodes that have said hello (lower case)
+        self._others: set = set()
+        self._others_lock = threading.Lock()
 
     # runumm's code, from the folder umm.conf is in
     def _ctl(self):
@@ -189,8 +198,11 @@ class NodeService:
         c.register(MT_NODES, ST_NODE_STATUS, self._on_status, channel=0)
         for sub in ACTIONS:
             c.register(MT_NODES, sub, self._on_action, channel=0)
+        # what runs on the other nodes, for startup messages
+        c.register(MT_NODES, ST_NODE_HELLO, self._on_hello)
         self._running = True
         self.hello()
+        self._send(ST_NODE_STATUS, [i(0)])          # every node: say hello
         threading.Thread(target=self._watch, name='node-watch', daemon=True).start()
 
     def stop(self) -> None:
@@ -337,18 +349,19 @@ class NodeService:
 
     # -- NodeChanged -----------------------------------------------------------
 
-    def states(self) -> Dict[str, Tuple[str, str]]:
+    def states(self) -> Dict[str, Tuple[str, str, str]]:
+        """name -> (state, why, display name) of this node's agents."""
         ctl = self._ctl()
         out = {}
         for a in self.config().agents.values():
             if a.is_router:
                 continue
             st = a.state()
-            out[a.name] = (st['state'], ctl._exit_text(st.get('exit')))
+            out[a.name] = (st['state'], ctl._exit_text(st.get('exit')), a.display_name)
         return out
 
     def _watch(self) -> None:
-        last: Optional[Dict[str, Tuple[str, str]]] = None
+        last: Optional[Dict[str, Tuple[str, str, str]]] = None
         while self._running:
             try:
                 now = self.states()
@@ -356,12 +369,51 @@ class NodeService:
                 logger.debug("Node states not read: %s", exc)
                 now = None
             if now is not None:
-                if last is not None:
-                    for name, (state, why) in now.items():
-                        if last.get(name, (None, ''))[0] != state:
-                            self._send(ST_NODE_CHANGED, [s(self.node), s(name), s(state), s(why)])
+                for name, (state, why, display) in now.items():
+                    # the first look announces what is running already
+                    before = last.get(name, (None,))[0] if last is not None else 'stopped'
+                    if before != state:
+                        self._send(ST_NODE_CHANGED,
+                                   [s(self.node), s(name), s(state), s(why), s(display)])
                 last = now
             time.sleep(WATCH_EVERY)
+
+    # -- startup messages: is an attach ours? ----------------------------------
+
+    def runs_here(self, name: str) -> bool:
+        """Whether an agent called *name* (a display name, as startup
+        messages are kept) is running on this machine."""
+        low = name.lower()
+        for a in self.config().agents.values():
+            if low in (a.name.lower(), a.display_name.lower()) and a.status() == 'running':
+                return True
+        return bool(self.also_here and self.also_here(name))
+
+    def _others_known(self) -> bool:
+        with self._others_lock:
+            return bool(self._others)
+
+    def accept(self, name: str, proc: str) -> bool:
+        """OnAttach.accept: send *name*'s startup messages to this attach?
+
+        Each supervisor looks after its own node: it sends the lines for an
+        agent running on its own machine.  The lines are published to the
+        agent's mtype, so an agent of the same name on another node, with
+        its own mtype, does not get them.  The main supervisor, when no
+        other node has answered, also sends to an agent started by hand,
+        as before nodes."""
+        if self.runs_here(name):
+            return True
+        if not self.node_only and not self._others_known():
+            return True
+        time.sleep(1.0)                      # its pid file may lag the attach
+        return self.runs_here(name)
+
+    def _on_hello(self, msg) -> None:
+        strs, _, _ = fields(msg)
+        if strs and not same_node(strs[0], self.node):
+            with self._others_lock:
+                self._others.add(strs[0].lower())
 
 
 def tail(text: str, lines: int = RESULT_LINES, chars: int = RESULT_CHARS) -> str:
@@ -378,6 +430,58 @@ def _client(host: str, port: int, name: str):
     if not c.connect():
         raise ConnectionError(f"cannot connect to the router at {host}:{port}")
     return c
+
+
+def router_agents(c, timeout: float = 3.0) -> List[dict]:
+    """The router's list of attached agents (name, mtype ...), on client *c*."""
+    from .core.messages import MType, UMMSubType
+    got: dict = {}
+    done = threading.Event()
+
+    def on_list(msg):
+        strs, _, objs = fields(msg)
+        for text in strs:
+            try:
+                got.update(json.loads(text))
+                break
+            except ValueError:
+                pass
+        if not got and objs and isinstance(objs[0], dict):
+            got.update(objs[0])
+        done.set()
+
+    c.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), on_list,
+               dont_send_self=False)
+    time.sleep(0.1)
+    c.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS))
+    done.wait(timeout)
+    return got.get('agents', [])
+
+
+def fill_mtypes(report: dict, attached: List[dict]) -> None:
+    """Give each running agent in *report* its mtype: the one its node's
+    configuration declares (type =), else the router's, when the agents
+    attached under that name all have the same one."""
+    for a in report.get('agents', []) or []:
+        if a.get('state') != 'running' or a.get('mtype'):
+            continue
+        name = (a.get('display_name') or a.get('name') or '')
+        seen = {x.get('mtype') for x in attached if x.get('name') == name and x.get('mtype')}
+        if len(seen) == 1:
+            a['mtype'] = seen.pop()
+
+
+def shared_mtypes(reports: List[dict]) -> Dict[int, List[Tuple[str, str]]]:
+    """mtype -> [(node, agent)] for each mtype that running agents on more
+    than one node have: every message on it goes to all of them.  The
+    supervisors (mtype 12 on every node, by design) are left out."""
+    by: Dict[int, List[Tuple[str, str]]] = {}
+    for rep in reports:
+        for a in (rep or {}).get('agents', []) or []:
+            if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor'):
+                by.setdefault(int(a['mtype']), []).append(
+                    (rep.get('node', '?'), a.get('display_name') or a.get('name')))
+    return {m: v for m, v in sorted(by.items()) if len({n for n, _ in v}) > 1}
 
 
 def ask(host: str, port: int, node: str, action: str, name: str = '',
@@ -409,6 +513,8 @@ def ask(host: str, port: int, node: str, action: str, name: str = '',
             c.register(MT_NODES, ST_NODE_REPORT, on_report, dont_send_self=False)
             time.sleep(0.2)
             c.send(MT_NODES, ST_NODE_STATUS, [s(node), i(req)])
+            if done.wait(timeout) and isinstance(got.get('report'), dict):
+                fill_mtypes(got['report'], router_agents(c))
         else:
             c.register(MT_NODES, ST_NODE_RESULT, on_result, dont_send_self=False)
             time.sleep(0.2)
@@ -458,6 +564,10 @@ def discover(host: str, port: int, wait: float = 2.5) -> List[dict]:
         time.sleep(0.2)
         c.send(MT_NODES, ST_NODE_STATUS, [i(req)])
         time.sleep(wait)
+        attached = router_agents(c)
+        for e in nodes.values():
+            if isinstance(e.get('report'), dict):
+                fill_mtypes(e['report'], attached)
     finally:
         try:
             c.disconnect()
