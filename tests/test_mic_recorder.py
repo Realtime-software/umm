@@ -351,6 +351,79 @@ class RecorderTest(unittest.TestCase):
         self.rec.stop()
         self.assertEqual(len(self.files('station-5/**/*.mp3')), 2)
 
+    def name(self, station, name, clip=None):
+        tlvs = [INT.make_tlv(station, meta=INT_META_INDEX), CHAR.make_tlv(name, meta=C.META_FILE)]
+        if clip is not None:
+            tlvs = [INT.make_tlv(clip, meta=C.META_CLIP), CHAR.make_tlv(name, meta=C.META_FILE)]
+        self.agent.sent.clear()
+        self.rec.on_name(msg(tlvs))
+        self.rec.outbox.flush()
+        (answer,) = [f for mt, st, f in self.agent.sent if st == C.REC_NAMED]
+        return answer[('Bool', C.META_OK)], answer[('Char', C.META_TEXT)]
+
+    def test_name_takes_effect_from_the_next_recording(self):
+        self.rec.keep(100)
+        t0 = time.mktime((2026, 12, 3, 22, 41, 7, 0, 0, -1))
+        self.chunk(100, 1, t0, 'R1-1')
+        ok, text = self.name(100, 'garden/fox.mp3')       # in the middle of R1-1
+        self.assertTrue(ok, text)
+        self.assertIn('garden/fox', text)
+        self.chunk(100, 2, t0 + 5, 'R1-1')                 # R1-1 keeps its name
+        self.chunk(100, 3, t0 + 60, 'R1-2')                # the next one is named
+        self.text(100, 3, t0 + 60, 'A fox.')
+        self.chunk(100, 4, t0 + 120, 'R1-3')               # and only that one
+        self.rec.stop()
+        self.assertEqual(self.files(), ['garden/fox.mp3',
+                                        'station-100/2026-12-03/22.41.07 R1-1.mp3',
+                                        'station-100/2026-12-03/22.43.07 R1-3.mp3'])
+        self.assertEqual((self.root / 'garden' / 'fox.txt').read_text(), '[22:42:07] A fox.\n')
+        for i in (1, 2):                                    # a name used again: _1, _2
+            self.assertTrue(self.name(100, 'garden/fox')[0])
+            self.chunk(100, 4 + i, t0 + 300 * i, f'R{1 + i}-1')
+            self.rec.stop()
+        self.assertIn('garden/fox_1.mp3', self.files())
+        self.assertIn('garden/fox_2.mp3', self.files())
+
+    def test_bad_names_are_refused_and_say_why(self):
+        self.rec.keep(1)
+        for name, why in [('', 'empty'), ('/tmp/x', 'not inside'), ('~/x', 'not inside'),
+                          ('../x', '..'), ('a/../../x', '..'), ('a:b', "characters"),
+                          ('a?', 'characters'), ('trailing. ', 'end in a space or a dot')]:
+            ok, text = self.name(1, name)
+            self.assertFalse(ok, name)
+            self.assertIn(why, text, name)
+        ok, text = self.name(2, 'x')
+        self.assertFalse(ok)
+        self.assertIn('station 2 is not being kept', text)
+        ok, text = self.name(0, 'x', clip=7)
+        self.assertIn('clip 7 is not being kept: KeepClip it first', text)
+        self.assertEqual(self.rec.names, {})
+
+    def settings(self, tlvs):
+        self.agent.sent.clear()
+        self.rec.on_settings(msg(tlvs))
+        self.rec.outbox.flush()
+        (answer,) = [f for mt, st, f in self.agent.sent if st == C.REC_SET]
+        return answer[('Bool', C.META_OK)], answer[('Char', C.META_TEXT)]
+
+    def test_the_folder_is_a_setting_inside_its_limit(self):
+        audio = self.root / 'umm' / 'Audio'
+        ok, text = self.settings([CHAR.make_tlv(str(audio), meta=C.META_FOLDER)])
+        self.assertTrue(ok, text)
+        self.assertTrue(audio.is_dir())
+        self.rec.keep(1)
+        self.chunk(1, 1, time.mktime((2026, 12, 3, 14, 0, 0, 0, 0, -1)))
+        self.rec.stop()
+        self.assertEqual(self.files('umm/Audio/**/*.mp3'),
+                         ['umm/Audio/station-1/2026-12-03/14.00.00.mp3'])
+        for outside in ('/tmp/elsewhere', str(self.root / '..' / 'x'), ''):
+            ok, text = self.settings([CHAR.make_tlv(outside, meta=C.META_FOLDER)])
+            self.assertFalse(ok, outside)
+            self.assertIn('empty' if not outside else 'is not inside', text)
+        self.assertEqual(self.rec.root, audio.resolve())    # unchanged by the refusals
+        ok, text = self.settings([INT.make_tlv(-1, meta=C.META_DAYS)])
+        self.assertFalse(ok)
+
     def test_old_files_are_deleted_after_its_days(self):
         import os
         d = self.root / 'station-1' / '2026-01-01'
@@ -360,7 +433,8 @@ class RecorderTest(unittest.TestCase):
         keep.write_bytes(b'x')
         os.utime(old, (time.time() - 40 * 86400,) * 2)
         os.utime(keep, (time.time() - 40 * 86400,) * 2)
-        self.rec.on_settings(msg([INT.make_tlv(30, meta=C.META_DAYS)]))
+        ok, text = self.settings([INT.make_tlv(30, meta=C.META_DAYS)])
+        self.assertTrue(ok, text)
         self.assertFalse(old.exists())
         self.assertTrue(keep.exists())                    # not one of its files
 
@@ -379,7 +453,10 @@ class MicConfigTest(unittest.TestCase):
                          {'trigger': 60, 'mode': 'threshold', 'threshold': 55,
                           'countdown': 5, 'pre': 2})
         self.assertEqual(cfg.agents['radio-recorder'].startup_messages,
-                         ['Recorder,Keep Int[index] 100'])
+                         ['Recorder,Settings Char[folder] "~/umm/Audio"',
+                          'Recorder,Keep Int[index] 100'])
+        mt, st, tlvs = parse_message(cfg.agents['radio-recorder'].startup_messages[0])
+        self.assertEqual(fields(msg(tlvs))[('Char', C.META_FOLDER)], '~/umm/Audio')
 
     def test_the_mic_uses_the_shared_whisper_python(self):
         import os

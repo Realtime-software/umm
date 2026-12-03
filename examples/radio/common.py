@@ -37,7 +37,8 @@ subscribers can match any of them by name wherever it is):
                   RecordingStarted, RecordingEnded out, and its recordings as
                   AudioChunks of a station of its own
   5505 Recorder   saves stations to files (recorder.py): Keep, Drop, KeepClip,
-                  DropClip, Settings, RecorderStatus in; RecorderState, Saved out
+                  DropClip, Settings, RecorderStatus, Name in; RecorderState, Saved,
+                  Named out
 
 A chunk is a whole number of the stream's own frames, so chunks played one
 after another sound exactly like the stream: nothing is decoded or encoded.
@@ -97,6 +98,9 @@ REC_SETTINGS  = 105     # how long to keep files
 REC_STATUS    = 106
 REC_STATE     = 107     # JSON: what it is saving, and the latest files
 REC_SAVED     = 108     # a file is finished
+REC_NAME      = 109     # the name of a station's next file
+REC_NAMED     = 110     # the answer: done, or why not
+REC_SET       = 111     # the answer to Settings: done, or why not
 
 # Application meta words (named in examples/radio/radio.conf [meta])
 META_SEQ       = 1100   # Int: chunk number, from 1, per capture run
@@ -135,6 +139,8 @@ META_FILE      = 1131   # Char: a file the recorder saved, inside its folder
 META_DAYS      = 1132   # Int: days the recorder keeps files (0: always)
 META_MINUTES   = 1133   # Int: minutes of a station in one file
 META_CLIP      = 1134   # Int: a clip number, for the recorder
+META_OK        = 1135   # Bool: a request was done (true) or refused (false)
+META_FOLDER    = 1136   # Char: the recorder's folder
 
 INT, CHAR, RAW, UTIME = IntType(), StringType(), RawType(), UTimeType()
 

@@ -26,10 +26,16 @@ Startup Guide, section 1.6, has the details.
   `./runumm setup whisper` installs. Its tab shows the level against the
   trigger, sets it up and sends the schedule.
 - **A recorder** (`radio-recorder`, 5505 Recorder) saves stations, the
-  microphone's recordings and clips to files in `~/UMM Recordings`: the
-  audio as it came, and what was said as `.txt` and `.srt` beside it.
-  `Recorder,Keep Int[index] 1` keeps a station, an hour a file;
-  `Recorder,Settings Int[days] 30` deletes files after a month.
+  microphone's recordings and clips to files: the audio as it came, and
+  what was said as `.txt` and `.srt` beside it. Its folder is a start-up
+  message, `Recorder,Settings Char[folder] "~/umm/Audio"`, which you can
+  change in `[startup.radio-recorder]` (only inside the home folder, or
+  `--within` on its command line). `Recorder,Keep Int[index] 1` keeps a
+  station, an hour a file; `Recorder,Name Int[index] 100 Char[file]
+  "garden/fox"` names the next file (a recording going on keeps its name,
+  and a name already used gets `_1`, `_2`); `Recorder,Settings Int[days] 30`
+  deletes files after a month. Name and Settings are answered with done or
+  why not.
 - The radio's field names (`Int[trigger]`, `Char[word]`) work in
   `[startup.NAME]` lines and the send tool without `--project`: they are in
   the top-level `project.conf`.

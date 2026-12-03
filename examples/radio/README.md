@@ -166,10 +166,14 @@ two can be put side by side, logged by the database agent, or replayed.
     5505,102 Drop         [Int[index] station]
     5505,103 KeepClip     Int[index] clip
     5505,104 DropClip     [Int[index] clip]
-    5505,105 Settings     Int[days]   delete files older than that (0: keep them)
+    5505,105 Settings     [Char[folder]]  [Int[days]]  where to save; delete files
+                          older than that (0: keep them).  Answer: 111 SettingsDone
     5505,106 RecorderStatus  (the answer is 107 RecorderState, JSON)
     5505,108 Saved        Char[file]  Int[index] station or clip  UTime[start]
                           Int[duration-ms]
+    5505,109 Name         Int[index] station (or Int[clip])  Char[file]  the next file's name
+    5505,110 Named        Int[index]  Char[file]  Bool[ok]  Char[text]   the answer
+    5505,111 SettingsDone Bool[ok]  Char[text]  Char[folder]             the answer
 
 The field names are in radio.conf and, for [startup.NAME] lines and the send
 tool without --project, in the top-level project.conf.
@@ -205,8 +209,10 @@ on Linux.  Char[device] chooses the microphone: ":1" on a Mac, "plughw:1,0" on
 Linux; "file:NAME" plays a file from the folder given with --files as if it
 were the microphone, for trying settings out.
 
-recorder.py writes what it is told to Keep into --dir (default ~/UMM
-Recordings), and nowhere else:
+recorder.py writes what it is told to Keep into its folder, which Settings
+Char[folder] sets (umm.conf's [startup.radio-recorder] sends "~/umm/Audio").
+Only a folder inside --within, a command-line setting that defaults to the
+home folder, is accepted, so no message can make it write anywhere else:
 
     station-1/2026-12-03/14.00.00.mp3            a radio station, Int[minutes] a file
     station-100/2026-12-03/22.41.07 R3-2.mp3     the microphone: a file a recording
@@ -216,6 +222,17 @@ with a .txt (each line with its time) and an .srt (subtitles) beside each.  A
 new title in a microphone station's chunks, or a gap of 30 seconds in any
 station, starts a new file.  Saved announces each finished file.
 
+Name gives the next file a name of your own, inside the folder, once:
+
+    Recorder,Name Int[index] 100 Char[file] "garden/fox"
+
+A recording going on keeps its name; the next one is garden/fox.mp3 (with
+.txt and .srt), and the one after is named as usual again.  If garden/fox.mp3
+is already there it becomes garden/fox_1.mp3, then _2 and so on (the usual
+names are numbered the same way).  Named answers with Bool[ok] and
+Char[text]: what will happen, or why not (not kept, outside the folder, a
+character a file name can't have).  Settings is answered by SettingsDone the
+same way.
 
 ## How it works
 

@@ -15,8 +15,13 @@ Receives:
     102  Drop        [Int[index] station] - stop saving it (default: every one)
     103  KeepClip    Int[index] clip - save a clip (ClipAudio and ClipText)
     104  DropClip    [Int[index] clip]
-    105  Settings    Int[days] - delete files older than that (0: keep them all)
+    105  Settings    [Char[folder]] - the folder it saves in (default ~/umm/Audio;
+                     only inside --within, the home folder unless set),
+                     [Int[days]] - delete files older than that (0: keep them all)
     106  RecorderStatus  - the answer is RecorderState
+    109  Name        Int[index] station (or Int[clip] clip), Char[file] - the name
+                     of its next file, inside the folder (a subfolder too:
+                     "garden/fox"); a recording going on keeps its name
     5500,101 AudioChunk, 5501,101 Transcript, 5504,113-114 RecordingStarted and
     RecordingEnded, 5502,105-106 ClipAudio and ClipText - of what it keeps
 Sends:
@@ -24,20 +29,28 @@ Sends:
                         it saved, and the folder
     108  Saved          Char[file], Int[index] station (or clip), UTime[start],
                         Int[duration-ms] - a file is finished
+    110  Named          Int[index] station (or clip), Char[file], Bool[ok],
+                        Char[text] - the answer to Name: done, or why not
+    111  SettingsDone   Bool[ok], Char[text], Char[folder] - the answer to Settings
 
-Files go in the folder given with --dir (default ~/UMM Recordings), and
-nowhere else:
+Files go in its folder, set by message (Settings Char[folder], sent from
+[startup.radio-recorder]; default ~/umm/Audio).  A message can only choose a
+folder inside the one given with --within on the command line, a setting on
+this machine (default: the home folder), so nothing can make it write
+anywhere else:
     station-1/2026-12-03/14.00.00.mp3             a radio station, an hour a file
     station-100/2026-12-03/22.41.07 R3-2.mp3      the microphone: a file a recording
     clip-7/2026-12-03/09.15.40.mp3                a clip
 each with a .txt and an .srt of the same name once a transcript comes.
+Name gives the next file a name of your own instead, once: the one after
+is named as above again.  A name already used gets _1, _2 ... added.
 
 A microphone recording is a file of its own: its chunks carry its run and
 number as their title ("R3-2"), so a new title starts a new file even where
 RecordingStarted doesn't come (forwarded from another machine, say).  A gap
 of more than 30 seconds in any station starts a new file too.
 
-    python3 -m examples.radio.recorder [--dir DIR]
+    python3 -m examples.radio.recorder [--within DIR]
     Send: Recorder,Keep Int[index] 100
 """
 
@@ -56,19 +69,20 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.types._base import MatchOp
-from umm.types.builtin import JsonType
+from umm.types.builtin import BoolType, JsonType
 from examples.radio.common import (
     fields, chunk_from, Outbox, INT, CHAR, UTIME, MT_RADIO, MT_TRANSCRIPT, MT_CLIP, MT_MIC,
     MT_RECORDER, AUDIO_CHUNK, TRANSCRIPT, CLIP_AUDIO, CLIP_TEXT, MIC_STARTED, MIC_ENDED,
     REC_KEEP, REC_DROP, REC_KEEP_CLIP, REC_DROP_CLIP, REC_SETTINGS, REC_STATUS, REC_STATE,
-    REC_SAVED, META_SEQ, META_DURATION, META_TEXT, META_STATION, META_RUN, META_NUMBER,
+    REC_SAVED, REC_NAME, REC_NAMED, REC_SET, META_OK, META_FOLDER, META_CLIP, META_SEQ, META_DURATION, META_TEXT, META_STATION, META_RUN, META_NUMBER,
     META_FILE, META_DAYS, META_MINUTES)
 
 JSON = JsonType()
+BOOL = BoolType()
 GAP = 30.0                    # seconds without audio that start a new file
 IDLE = 60.0                   # a file with no audio for this long is closed
 LATE = 600.0                  # transcripts may still come this long after
-DEFAULT_DIR = Path.home() / 'UMM Recordings'
+DEFAULT_FOLDER = '~/umm/Audio'
 MIC_TITLE = re.compile(r'^R\d+-\d+$')
 EXTS = {'.mp3', '.aac', '.txt', '.srt'}
 
@@ -83,19 +97,54 @@ def srt_time(s: float) -> str:
     return f'{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}'
 
 
+BAD_CHARS = set('<>:"|?*\\') | {chr(i) for i in range(32)}
+
+
+def check_name(root: Path, name: str):
+    """(the name as a path inside root, '') or ('', why not).  Only names
+    inside the folder: no absolute path, no "..", nothing a Mac, Linux or
+    Windows file system would refuse."""
+    name = (name or '').strip().replace('\\', '/')
+    for ext in ('.mp3', '.aac', '.MP3', '.AAC'):
+        if name.endswith(ext):
+            name = name[:-len(ext)]
+    if not name:
+        return '', 'the name is empty'
+    if name.startswith(('/', '~')) or (name[:1].isalpha() and name[1:3] in (':', ':/')):
+        return '', (f'"{name}" is not inside the folder: give a name, or a path inside '
+                    f'{root} (the folder itself is Settings Char[folder])')
+    parts = [p for p in name.split('/') if p]
+    if any(p in ('.', '..') for p in parts):
+        return '', f'"{name}" may not use . or .. : it must stay inside {root}'
+    bad = sorted({c for c in name if c in BAD_CHARS})
+    if bad:
+        shown = ' '.join(repr(c)[1:-1] for c in bad)
+        return '', f'"{name}" has characters a file name can\'t have: {shown}'
+    if any(len(p.encode('utf-8')) > 200 for p in parts) or any(p != p.strip() or p.endswith('.')
+                                                              for p in parts):
+        return '', f'"{name}": each part must be under 200 bytes, not end in a space or a dot'
+    path = (root / '/'.join(parts)).resolve()
+    if root.resolve() not in path.parents:
+        return '', f'"{name}" is not inside {root}'
+    return '/'.join(parts), ''
+
+
 class File:
     """One file being written: the audio, and its transcripts as they come."""
 
     def __init__(self, root: Path, kind: str, number: int, start: float, codec: str,
-                 title: str = '') -> None:
-        day = time.strftime('%Y-%m-%d', time.localtime(start))
-        name = time.strftime('%H.%M.%S', time.localtime(start)) + (f' {title}' if title else '')
-        folder = root / f'{kind}-{number}' / day
+                 title: str = '', named: str = '') -> None:
+        if named:                        # Name: a path inside root, checked by check_name
+            folder, name = (root / named).parent, (root / named).name
+        else:
+            day = time.strftime('%Y-%m-%d', time.localtime(start))
+            name = time.strftime('%H.%M.%S', time.localtime(start)) + (f' {title}' if title else '')
+            folder = root / f'{kind}-{number}' / day
         folder.mkdir(parents=True, exist_ok=True)
         base = name
-        n = 2
+        n = 1
         while (folder / f'{base}.mp3').exists() or (folder / f'{base}.aac').exists():
-            base = f'{name} ({n})'
+            base = f'{name}_{n}'           # fox.mp3 is there: fox_1.mp3
             n += 1
         self.folder = folder
         self.root, self.kind, self.number = root, kind, number
@@ -150,8 +199,10 @@ class File:
 
 
 class Recorder:
-    def __init__(self, agent, mtype: int, root: Path, quiet: bool = False) -> None:
+    def __init__(self, agent, mtype: int, root: Path, quiet: bool = False,
+                 within: Path = None) -> None:
         self.agent, self.mtype, self.root, self.quiet = agent, mtype, root, quiet
+        self.within = (within or root).resolve()     # the folder may only be inside this
         self.lock = threading.RLock()
         self.outbox = Outbox(agent, self.say)
         self.stations = {}        # station -> {'minutes': n, 'regs': [...], 'mic': bool}
@@ -161,6 +212,7 @@ class Recorder:
         self.recent = []          # the latest saved, for RecorderState
         self.days = 0
         self.last_clean = 0.0
+        self.names = {}           # (kind, n) -> the name its next file gets
 
     def say(self, text: str) -> None:
         print(f"[RECORDER] {text}", flush=True)
@@ -204,6 +256,7 @@ class Recorder:
                     continue
                 self.unregister(s['regs'])
                 self.close(('station', st))
+                self.names.pop(('station', st), None)
                 self.say(f"no longer keeping station {st}")
         self.send_state()
 
@@ -224,6 +277,7 @@ class Recorder:
                     continue
                 self.unregister(s['regs'])
                 self.close(('clip', c))
+                self.names.pop(('clip', c), None)
                 self.say(f"no longer keeping clip {c}")
         self.send_state()
 
@@ -263,10 +317,16 @@ class Recorder:
                 self.close(key)
                 f = None
         if f is None:
-            try:
-                f = File(self.root, kind, number, c['start'], c['codec'], title)
-            except OSError as exc:
-                self.say(f"can't write in {self.root}: {exc}")
+            named = self.names.pop(key, '')
+            f = None
+            for name in ([named, ''] if named else ['']):
+                try:
+                    f = File(self.root, kind, number, c['start'], c['codec'], title, name)
+                    break
+                except OSError as exc:
+                    self.say(f"can't write {name or 'its file'} in {self.root}: {exc}"
+                             + ('; using the usual name' if name else ''))
+            if f is None:
                 return
             self.open[key] = f
             self.say(f"writing {f.rel}")
@@ -338,6 +398,49 @@ class Recorder:
             if clip in self.clips:
                 self.text('clip', clip, f)
 
+    def name(self, kind: str, number: int, name: str) -> str:
+        """Name the next file of a station or clip; '' if done, or why not."""
+        key = (kind, number)
+        kept = self.stations if kind == 'station' else self.clips
+        if number not in kept:
+            return (f'{kind} {number} is not being kept: '
+                    f'{"Keep" if kind == "station" else "KeepClip"} it first')
+        named, why = check_name(self.root, name)
+        if why:
+            return why
+        try:
+            (self.root / named).parent.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            return f'can\'t make the folder {(self.root / named).parent}: {exc.strerror or exc}'
+        self.names[key] = named
+        going = self.open.get(key)
+        self.say(f"{kind} {number}: the next file is {named}"
+                 + (f" ({going.rel} carries on until it ends)" if going else ''))
+        return ''
+
+    def on_name(self, msg) -> None:
+        f = fields(msg)
+        clip = f.get(('Int', META_CLIP))
+        kind, number = ('clip', clip) if clip is not None else ('station', f.get(('Int', INT_META_INDEX)))
+        name = f.get(('Char', META_FILE), '')
+        with self.lock:
+            if number is None:
+                why = 'Name needs Int[index] station (or Int[clip] clip)'
+            else:
+                why = self.name(kind, number, name)
+            pending = self.names.get((kind, number), '') if not why else ''
+        if why:
+            self.say(f"Name refused: {why}")
+        self.send(REC_NAMED, [INT.make_tlv(number if number is not None else 0, meta=INT_META_INDEX),
+                              CHAR.make_tlv(pending or name, meta=META_FILE),
+                              BOOL.make_tlv(not why, meta=META_OK),
+                              CHAR.make_tlv(why or (f'the next file of {kind} {number} is '
+                                                    f'{pending}'), meta=META_TEXT)]
+                  + ([INT.make_tlv(clip, meta=META_CLIP)] if clip is not None else []),
+                  channel=reply_channel(msg, 1))
+        if not why:
+            self.send_state()
+
     def on_keep(self, msg) -> None:
         f = fields(msg)
         st = f.get(('Int', INT_META_INDEX))
@@ -359,14 +462,61 @@ class Recorder:
     def on_drop_clip(self, msg) -> None:
         self.drop_clip(fields(msg).get(('Int', INT_META_INDEX)))
 
+    def set_folder(self, folder: str) -> str:
+        """Use this folder from the next file on; '' if done, or why not."""
+        text = (folder or '').strip()
+        if not text:
+            return 'the folder is empty'
+        p = Path(text).expanduser()
+        if not p.is_absolute():
+            p = Path.home() / p
+        p = p.resolve()
+        if p != self.within and self.within not in p.parents:
+            return (f'{text} is not inside {self.within}: the recorder may only save inside '
+                    f'that (--within on its command line, in umm.local.conf)')
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            probe = p / '.umm-recorder-check'
+            probe.write_bytes(b'')
+            probe.unlink()
+        except OSError as exc:
+            return f'can\'t write in {p}: {exc.strerror or exc}'
+        if p != self.root:
+            self.root = p
+            self.say(f"saving in {p} from the next file on")
+        return ''
+
     def on_settings(self, msg) -> None:
         f = fields(msg)
-        days = f.get(('Int', META_DAYS))
-        if days is not None:
-            self.days = max(0, days)
-            self.say(f"files are kept {f'{self.days} days' if self.days else 'until you delete them'}")
-            self.last_clean = 0.0
+        whys, done = [], []
+        with self.lock:
+            folder = f.get(('Char', META_FOLDER))
+            if folder is not None:
+                why = self.set_folder(folder)
+                if why:
+                    whys.append(why)
+                else:
+                    done.append(f'saving in {self.root}')
+            days = f.get(('Int', META_DAYS))
+            if days is not None:
+                if days < 0:
+                    whys.append('Int[days] can\'t be negative')
+                else:
+                    self.days = days
+                    done.append(f'files kept {f"{days} days" if days else "until you delete them"}')
+                    self.last_clean = 0.0
+            root = str(self.root)
+        if folder is None and days is None:
+            whys.append('Settings needs Char[folder] or Int[days]')
+        for why in whys:
+            self.say(f"Settings refused: {why}")
+        if done:
+            self.say('; '.join(done))
             self.tick()
+        self.send(REC_SET, [BOOL.make_tlv(not whys, meta=META_OK),
+                            CHAR.make_tlv('; '.join(whys) or '; '.join(done), meta=META_TEXT),
+                            CHAR.make_tlv(root, meta=META_FOLDER)],
+                  channel=reply_channel(msg, 1))
         self.send_state()
 
     def on_status(self, msg) -> None:
@@ -374,13 +524,14 @@ class Recorder:
 
     def send_state(self, channel: int = 1) -> None:
         with self.lock:
-            doc = {'dir': str(self.root), 'days': self.days,
+            doc = {'dir': str(self.root), 'within': str(self.within), 'days': self.days,
                    'stations': [{'station': st, 'minutes': s['minutes'], 'mic': s['mic']}
                                 for st, s in sorted(self.stations.items())],
                    'clips': sorted(self.clips),
                    'writing': [{'file': f.rel, 'seconds': round(f.seconds, 1), k: n}
                                for (k, n), f in self.open.items()],
-                   'recent': self.recent}
+                   'recent': self.recent,
+                   'names': [{k: n, 'file': v} for (k, n), v in self.names.items()]}
         self.send(REC_STATE, [JSON.make_tlv(json.dumps(doc))], channel=channel)
 
     # ── housekeeping ──────────────────────────────────────────────────────────
@@ -442,16 +593,38 @@ def capability(mtype: int, root: str):
             SubtypeSpec(REC_DROP_CLIP, 'DropClip', 'Stop saving a clip (empty: every one).',
                         'in', input_tlvs=[T(2, 'Int', 'The clip.', meta=INT_META_INDEX,
                                             required=False)]),
-            SubtypeSpec(REC_SETTINGS, 'Settings', 'How long to keep files.', 'in',
-                        input_tlvs=[T(2, 'Int', 'Delete files older than this (0: keep '
+            SubtypeSpec(REC_SETTINGS, 'Settings', 'Where to save, and how long to keep files.',
+                        'in', response_subtype=REC_SET,
+                        input_tlvs=[T(8, 'Char', 'The folder (~ is the home folder), inside '
+                                                  'the one it was started with (--within).',
+                                      meta=META_FOLDER, required=False),
+                                    T(2, 'Int', 'Delete files older than this (0: keep '
                                                 'them all).', unit='days', meta=META_DAYS,
-                                      minimum=0)]),
+                                      required=False, minimum=0)]),
+            SubtypeSpec(REC_SET, 'SettingsDone', 'The answer to Settings.', 'out',
+                        responds_to=REC_SETTINGS,
+                        output_tlvs=[T(7, 'Bool', 'Done (true) or refused (false).', meta=META_OK),
+                                     T(8, 'Char', 'What was done, or why not.', meta=META_TEXT),
+                                     T(8, 'Char', 'The folder it saves in.', meta=META_FOLDER)]),
             SubtypeSpec(REC_STATUS, 'RecorderStatus', 'Ask what it is saving.', 'in',
                         response_subtype=REC_STATE),
             SubtypeSpec(REC_STATE, 'RecorderState', 'What it keeps, is writing, and saved '
                         'lately.', 'out',
                         output_tlvs=[T(18, 'JSON', 'dir, days, stations, clips, writing, '
                                                    'recent.')]),
+            SubtypeSpec(REC_NAME, 'Name', 'The name of a station\'s (or clip\'s) next file, '
+                        'inside the folder; a recording going on keeps its own.', 'in',
+                        response_subtype=REC_NAMED, input_tlvs=[
+                            T(2, 'Int', 'The station.', meta=INT_META_INDEX, default='100'),
+                            T(8, 'Char', 'The name, without .mp3: a subfolder too, as '
+                                         '"garden/fox".', meta=META_FILE),
+                            T(2, 'Int', 'A clip instead of a station.', meta=META_CLIP,
+                              required=False)]),
+            SubtypeSpec(REC_NAMED, 'Named', 'The answer to Name.', 'out', responds_to=REC_NAME,
+                        output_tlvs=[T(2, 'Int', 'The station or clip.', meta=INT_META_INDEX),
+                                     T(8, 'Char', 'The name.', meta=META_FILE),
+                                     T(7, 'Bool', 'Done (true) or refused (false).', meta=META_OK),
+                                     T(8, 'Char', 'What happens, or why not.', meta=META_TEXT)]),
             SubtypeSpec(REC_SAVED, 'Saved', 'A file is finished.', 'out', output_tlvs=[
                 T(8, 'Char', 'The file, inside the folder.', meta=META_FILE),
                 T(2, 'Int', 'The station or clip.', meta=INT_META_INDEX),
@@ -463,21 +636,22 @@ def capability(mtype: int, root: str):
 def main() -> None:
     p = standard_parser('UMM Recorder Agent: saves stations\' audio and transcripts to files',
                         default_type=MT_RECORDER, default_name='Recorder')
-    p.add_argument('--dir', metavar='DIR', default=str(DEFAULT_DIR),
-                   help=f'the folder it saves in, and the only one it writes to '
-                        f'(default {DEFAULT_DIR})')
+    p.add_argument('--within', metavar='DIR', default=str(Path.home()),
+                   help='the folder it may save in, Settings Char[folder] choosing where '
+                        'inside it (default: the home folder)')
     p.add_argument('--quiet', action='store_true')
     args = parse_standard(p)
-    root = Path(args.dir).expanduser().resolve()
-    try:
-        root.mkdir(parents=True, exist_ok=True)
-    except OSError as exc:
-        p.error(f'--dir: {exc}')
+    within = Path(args.within).expanduser().resolve()
+    if not within.is_dir():
+        p.error(f'--within: no such folder: {args.within}')
 
     agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
                      agent_mtype=args.type)
     apply_permanent(agent, args)
-    rec = Recorder(agent, args.type, root, args.quiet)
+    rec = Recorder(agent, args.type, within, args.quiet, within=within)
+    why = rec.set_folder(DEFAULT_FOLDER)      # until Settings Char[folder] says otherwise
+    if why:
+        rec.say(f"the default folder can't be used: {why}; saving in {within}")
 
     def stop(*_):
         rec.stop()
@@ -488,10 +662,11 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
-    register_capability_handler(agent, capability(args.type, str(root)))
+    register_capability_handler(agent, capability(args.type, str(within)))
     for sub, cb in ((REC_KEEP, rec.on_keep), (REC_DROP, rec.on_drop),
                     (REC_KEEP_CLIP, rec.on_keep_clip), (REC_DROP_CLIP, rec.on_drop_clip),
-                    (REC_SETTINGS, rec.on_settings), (REC_STATUS, rec.on_status)):
+                    (REC_SETTINGS, rec.on_settings), (REC_STATUS, rec.on_status),
+                    (REC_NAME, rec.on_name)):
         agent.register(mtype=args.type, subtype=sub, callback=cb)
 
     def ticker():
@@ -503,7 +678,7 @@ def main() -> None:
                 rec.say(f"housekeeping: {exc}")
 
     threading.Thread(target=ticker, daemon=True).start()
-    print(f"[RECORDER] {args.name} (mtype {args.type}): ready, saving in {root}; "
+    print(f"[RECORDER] {args.name} (mtype {args.type}): ready, saving in {rec.root}; "
           f"Recorder,Keep Int[index] N to save a station", flush=True)
     try:
         agent.run()
