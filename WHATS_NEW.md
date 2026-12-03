@@ -92,6 +92,13 @@ Startup Guide, section 1.6, has the details.
   errors, and keeps the old file as `umm.local.conf.bak`.
 - **`runumm copy SOURCE NAME MTYPE`** adds another copy of an agent to
   `umm.local.conf`; `runumm copy NAME --remove` removes it.
+- **Other machines on the same router (nodes).** Each machine is a node
+  with a name (`node = pi` in its umm.local.conf, else its host name).
+  On a machine whose router is elsewhere, `./runumm start supervisor`
+  starts no router and runs the supervisor for that node; then from any
+  machine `./runumm nodes` lists them and `./runumm --node pi start
+  relays` (status, stop, restart) does it there, by name, from the Pi's
+  own configuration. Startup Guide, section 6.1.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

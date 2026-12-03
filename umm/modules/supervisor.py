@@ -62,8 +62,17 @@ Messages accepted by the supervisor
                               lines it may run (patterns as in cmd.allow)
     (12, 102)  StopAgent    Char(name)
     (12, 103)  RestartAgent Char(name)
-    (12, 104)  AgentStatus  — response on (-3, ?) future; logs for now
+    (12, 104)  AgentStatus  — answered with (12, 105) AgentStatusResponse JSON
+    (12, 106)  Reload       — answered with (12, 107) Reloaded
     (any, 4)   Shutdown     — stops all managed agents then exits
+
+Nodes (umm.nodes): with ``--node NAME`` it also answers NodeStatus,
+NodeStart, NodeStop and NodeRestart (12, 110-113) for that machine, by
+running runumm, and publishes NodeHello and NodeChanged.  runumm passes
+``--node`` (``node =`` in [settings], else the host name), and adds
+``--node-only`` on a machine whose router is elsewhere: there the supervisor
+starts nothing from supervisor.conf and leaves 101-107 and Shutdown to the
+main node's supervisor, which shares mtype 12 on the same router.
 
 Run standalone::
 
@@ -401,7 +410,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                  agent_type:   Optional[int] = None,
                  gui_port:     int   = 8765,
                  allow_start:  Optional[str] = None,
-                 gui_host:     str   = 'localhost') -> None:
+                 gui_host:     str   = 'localhost',
+                 node:         Optional[str] = None,
+                 node_only:    bool  = False) -> None:
         # One supervisor per process: --type moves this module's mtype.
         global MT_SUPERVISOR
         if agent_type is not None:
@@ -434,13 +445,23 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._running  = False
         self._hb_thread: Optional[threading.Thread] = None
 
+        # Nodes: answer for this machine by name (umm.nodes).  node_only: a
+        # machine whose router is elsewhere, with the main supervisor there.
+        if node_only and not node:
+            from ..nodes import default_node_name
+            node = default_node_name()
+        self.node      = node
+        self.node_only = node_only
+        self.process_name = name
+        self._node_service = None
+
     # ── public API ────────────────────────────────────────────────────────────
 
     def run(self) -> None:
         """Load config, connect, start all agents, enter monitoring loop."""
-        # Load config
+        # Load config (a node-only supervisor starts nothing of its own)
         try:
-            agent_list = parse_supervisor_conf(self.config_path)
+            agent_list = [] if self.node_only else parse_supervisor_conf(self.config_path)
         except FileNotFoundError as exc:
             print(f"\n  ERROR: {exc}")
             return
@@ -463,6 +484,11 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self.register_debug_handler(self._client, MT_SUPERVISOR,
                                     debug=getattr(self, '_debug_flag', False))
         self.register_version_handler(self._client, MT_SUPERVISOR)
+        if self.node:
+            self._start_node_service()
+        if self.node_only:
+            self._run_node_only()
+            return
         self.register_shutdown_handler(self._client, MT_SUPERVISOR)
 
         # Register control message handlers
@@ -540,7 +566,46 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             # lost router connection.  The agents are our children, so take
             # them with us rather than leave them running with no supervisor.
             self._running = False
+            if self._node_service:
+                self._node_service.stop()
             self._stop_all()
+            try:
+                self._client.disconnect()
+            except Exception:
+                pass
+
+    # ── nodes ─────────────────────────────────────────────────────────────────
+
+    def _conf_files(self):
+        """The umm.conf and umm.local.conf runumm started us with."""
+        conf = Path(getattr(self, '_umm_conf', None) or
+                    Path(self.config_path).resolve().parent / 'umm.conf')
+        local = getattr(self, '_local_conf', None)
+        return conf, (Path(local) if local else None)
+
+    def _start_node_service(self) -> None:
+        from ..nodes import NodeService
+        conf, local = self._conf_files()
+        self._node_service = NodeService(self._client, self.node, conf, local,
+                                         reply_channel=reply_channel)
+        self._node_service.own_name = self.process_name
+        self._node_service.start()
+        logger.info("Answering for node %r", self.node)
+        print(f"[Supervisor] Node {self.node}" + (" (node only)" if self.node_only else ''))
+
+    def _run_node_only(self) -> None:
+        """A machine whose router is elsewhere: answer the node messages
+        until the connection ends or we are stopped.  This machine's agents
+        were started by runumm and stay up if we stop."""
+        self._running = True
+        try:
+            self._client.run()
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self._running = False
+            if self._node_service:
+                self._node_service.stop()
             try:
                 self._client.disconnect()
             except Exception:
@@ -1157,6 +1222,12 @@ def _main() -> None:
                    help='Enable StartAgent (12,101) for command lines matching the '
                         'patterns in FILE (as in cmd.allow). Without it StartAgent '
                         'is refused: any agent could otherwise run any program.')
+    p.add_argument('--node', metavar='NAME',
+                   help="Answer the node messages (12,110-113) for this machine, as "
+                        "NAME (runumm passes it: node = in [settings], else the host name)")
+    p.add_argument('--node-only', action='store_true', dest='node_only',
+                   help="This machine's router is elsewhere: start nothing from "
+                        "supervisor.conf, only answer for the node (runumm adds it)")
     args = parse_standard(p)
 
     if args.version:
@@ -1176,6 +1247,8 @@ def _main() -> None:
         gui_port     = args.gui_port,
         allow_start  = args.allow_start,
         gui_host     = args.gui_host,
+        node         = args.node,
+        node_only    = args.node_only,
     )
     apply_permanent(sup._client, args)
     sup._debug_flag = args.debug

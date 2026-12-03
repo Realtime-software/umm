@@ -1,0 +1,466 @@
+"""
+umm.nodes - one UMM over several machines (nodes)
+=================================================
+Most systems are one router with agents on several machines.  Each machine
+is a *node* with a name (``node = pi`` in its umm.local.conf, else the host
+name).  Its supervisor answers for it by name on mtype 12 (the Nodes design,
+UMM/design/UMM_Nodes_Design.md):
+
+    (12, 110)  NodeStatus   [Char node] Int request      (no node: every node)
+    (12,-110)  NodeReport   Char node  Int request  JSON (its agents' states)
+    (12, 111)  NodeStart    Char node  Char name  Int request
+    (12, 112)  NodeStop     as NodeStart
+    (12, 113)  NodeRestart  as NodeStart
+    (12,-111)  NodeResult   Char node  Int request  Int code  Char text
+    (12,-112)  NodeChanged  Char node  Char name  Char state  Char why
+    (12,-113)  NodeHello    Char node  Char release  Char host
+
+NodeStart names an agent or group in *that node's* configuration: the node
+decides what the name means, so a sender cannot make it run anything else.
+The node does it by running runumm (umm_ctl.py), the one place that knows
+how to start an agent, one order at a time.
+
+``NodeService`` is the supervisor's side; ``ask`` and ``discover`` are
+runumm's (``runumm --node pi status``, ``runumm nodes``).
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import random
+import re
+import socket
+import struct
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Dict, List, Optional, Tuple
+
+from .core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_JSON
+
+logger = logging.getLogger(__name__)
+
+MT_NODES = 12
+
+ST_NODE_STATUS  = 110
+ST_NODE_START   = 111
+ST_NODE_STOP    = 112
+ST_NODE_RESTART = 113
+ST_NODE_REPORT  = -110
+ST_NODE_RESULT  = -111
+ST_NODE_CHANGED = -112
+ST_NODE_HELLO   = -113
+
+ACTIONS = {ST_NODE_START: 'start', ST_NODE_STOP: 'stop', ST_NODE_RESTART: 'restart'}
+SUBTYPE_OF = {v: k for k, v in ACTIONS.items()}
+
+# NodeResult codes besides runumm's own exit code
+CODE_REFUSED = -1     # not a name it knows, a foreground agent, itself ...
+CODE_BUSY    = -2     # another order is still running on that node
+CODE_TIMEOUT = -3     # runumm did not finish in time
+
+NODE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
+AGENT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
+
+RESULT_LINES = 20       # NodeResult carries the last lines of runumm's output
+RESULT_CHARS = 1500
+WATCH_EVERY  = 2.0      # seconds between looks for NodeChanged
+RUN_TIMEOUT  = 300
+
+
+def default_node_name() -> str:
+    """The host name, lower case, up to the first dot."""
+    name = socket.gethostname().split('.')[0].strip().lower()
+    return name or 'node'
+
+
+def same_node(a: str, b: str) -> bool:
+    return a.strip().lower() == b.strip().lower()
+
+
+# -- TLVs ----------------------------------------------------------------------
+
+def s(text: str) -> TLV:
+    return TLV(type_id=TLV_STRING, value=text.encode('utf-8') + b'\x00')
+
+
+def i(value: int) -> TLV:
+    return TLV(type_id=TLV_INT, value=struct.pack('!i', value))
+
+
+def j(data) -> TLV:
+    return TLV(type_id=TLV_JSON, value=json.dumps(data, default=str).encode('utf-8') + b'\x00')
+
+
+def fields(msg) -> Tuple[List[str], List[int], List[object]]:
+    """(strings, ints, json values) of a message, in order."""
+    strs: List[str] = []
+    ints: List[int] = []
+    objs: List[object] = []
+    raw = msg.tdata.value if msg.tdata else b''
+    if not raw:
+        return strs, ints, objs
+    try:
+        for t in decode_all(raw):
+            if t.type_id == TLV_STRING:
+                strs.append(t.value.rstrip(b'\x00').decode('utf-8', errors='replace'))
+            elif t.type_id == TLV_INT and len(t.value) == 4:
+                ints.append(struct.unpack('!i', t.value)[0])
+            elif t.type_id == TLV_JSON:
+                try:
+                    objs.append(json.loads(t.value.rstrip(b'\x00').decode('utf-8')))
+                except ValueError:
+                    pass
+    except Exception:
+        pass
+    return strs, ints, objs
+
+
+def new_request() -> int:
+    return random.randint(1, 2**31 - 1)
+
+
+# -- the supervisor's side -----------------------------------------------------
+
+class NodeService:
+    """Answers the node messages for one node.
+
+    *client* is the supervisor's UMMAgent; *conf* and *local* are the
+    umm.conf and umm.local.conf runumm started it with.  Status is read in
+    this process with runumm's own code (umm_ctl.status_data, from the pid
+    files); start, stop and restart run runumm as a child process.
+    """
+
+    def __init__(self, client, node: str, conf: Path, local: Optional[Path] = None,
+                 reply_channel: Optional[Callable] = None,
+                 python: Optional[str] = None) -> None:
+        self.client = client
+        self.node = node
+        self.conf = Path(conf).resolve()
+        self.local = Path(local).resolve() if local else None
+        self.python = python or sys.executable
+        self._reply_channel = reply_channel or (lambda msg, default: default)
+        self._busy = threading.Lock()
+        self._running = False
+        self._cfg = None
+        self._cfg_stamp = None
+        self._ctl_mod = None
+        self.own_name: Optional[str] = None     # this supervisor's agent name
+
+    # runumm's code, from the folder umm.conf is in
+    def _ctl(self):
+        if self._ctl_mod is None:
+            root = str(self.conf.parent)
+            if root not in sys.path:
+                sys.path.insert(0, root)
+            import umm_ctl
+            self._ctl_mod = umm_ctl
+        return self._ctl_mod
+
+    def _local_path(self) -> Optional[Path]:
+        if self.local:
+            return self.local
+        cand = self._ctl().default_local_conf(self.conf)
+        return cand if cand.exists() else None
+
+    def config(self):
+        """runumm's parsed configuration, read again when a file changes."""
+        local = self._local_path()
+        stamp = []
+        for p in (self.conf, local):
+            try:
+                stamp.append(p.stat().st_mtime if p else None)
+            except OSError:
+                stamp.append(None)
+        stamp = (str(local), tuple(stamp))
+        if self._cfg is None or stamp != self._cfg_stamp:
+            self._cfg = self._ctl().parse_config(self.conf, local)
+            self._cfg_stamp = stamp
+        return self._cfg
+
+    # -- lifecycle -------------------------------------------------------------
+
+    def start(self) -> None:
+        c = self.client
+        c.register(MT_NODES, ST_NODE_STATUS, self._on_status, channel=0)
+        for sub in ACTIONS:
+            c.register(MT_NODES, sub, self._on_action, channel=0)
+        self._running = True
+        self.hello()
+        threading.Thread(target=self._watch, name='node-watch', daemon=True).start()
+
+    def stop(self) -> None:
+        self._running = False
+
+    def _send(self, subtype: int, tlvs: List[TLV], channel: int = -1) -> None:
+        try:
+            self.client.send(MT_NODES, subtype, tlvs, channel=channel)
+        except Exception as exc:
+            logger.warning("Node message %d not sent: %s", subtype, exc)
+
+    def hello(self, channel: int = -1) -> None:
+        release = ''
+        try:
+            from .core.messages import UMM_RELEASE
+            release = UMM_RELEASE
+        except ImportError:
+            pass
+        self._send(ST_NODE_HELLO, [s(self.node), s(release), s(socket.gethostname())], channel)
+
+    # -- status ----------------------------------------------------------------
+
+    def report(self) -> dict:
+        ctl = self._ctl()
+        cfg = self.config()
+        data = ctl.status_data(cfg)
+        keep = ('name', 'display_name', 'groups', 'mtype', 'manual', 'foreground',
+                'supervisor', 'router', 'state', 'pid', 'since', 'exit')
+        elsewhere = not ctl.router_here(cfg)
+        agents = []
+        for a in data.get('agents', []):
+            d = {k: a.get(k) for k in keep}
+            d['why'] = ctl._exit_text(a.get('exit'))
+            if a.get('router') and elsewhere and d['state'] != 'running':
+                d['state'] = 'elsewhere'        # this node uses the main node's router
+                d['why'] = f"this node uses the router at {cfg.router}:{cfg.port}"
+            agents.append(d)
+        return {'node': self.node, 'host': socket.gethostname(),
+                'release': data.get('release'), 'version': data.get('version'),
+                'folder': data.get('folder'), 'mode': (data.get('mode') or {}).get('mode'),
+                'agents': agents,
+                'groups': [{'name': g['name'], 'agents': g['agents']}
+                           for g in data.get('groups', [])]}
+
+    def _on_status(self, msg) -> None:
+        strs, ints, _ = fields(msg)
+        node = strs[0] if strs else ''
+        if node and not same_node(node, self.node):
+            return
+        req = ints[0] if ints else 0
+        ch = self._reply_channel(msg, 1)
+        threading.Thread(target=self._status, args=(node, req, ch),
+                         name='node-status', daemon=True).start()
+
+    def _status(self, node: str, req: int, ch: int) -> None:
+        try:
+            data = self.report()
+        except Exception as exc:
+            data = {'node': self.node, 'error': f"status not read: {exc}", 'agents': []}
+        if not node:
+            self.hello(ch)
+        self._send(ST_NODE_REPORT, [s(self.node), i(req), j(data)], ch)
+
+    # -- start, stop, restart --------------------------------------------------
+
+    def _on_action(self, msg) -> None:
+        action = ACTIONS.get(msg.subtype)
+        strs, ints, _ = fields(msg)
+        if action is None or len(strs) < 2:
+            return
+        node, name = strs[0], strs[1].strip()
+        if not same_node(node, self.node):
+            return                       # for another node (a name is required)
+        req = ints[0] if ints else 0
+        ch = self._reply_channel(msg, 1)
+        if not self._busy.acquire(blocking=False):
+            self._result(req, CODE_BUSY, f"{self.node} is busy with another order; try again", ch)
+            return
+        threading.Thread(target=self._act, args=(action, name, req, ch),
+                         name=f'node-{action}', daemon=True).start()
+
+    def refusal(self, action: str, name: str) -> Optional[str]:
+        """Why *action* of *name* is refused here, or None."""
+        if not AGENT_NAME.match(name) or name.lower() == 'all':
+            return f"{name!r} is not an agent or group name"
+        cfg = self.config()
+        agents = list(cfg.agents.values())
+        # as runumm reads a target: the section name, or the display name in any case
+        hit = [a for a in agents if a.name == name] or \
+              [a for a in agents if a.display_name.lower() == name.lower()]
+        if hit:
+            targets = hit[:1]
+        elif name in self._ctl()._all_groups(cfg):
+            targets = list(cfg.get_group(name))
+        else:
+            return f"no agent or group {name!r} on {self.node}"
+        if action in ('start', 'restart'):
+            fg = [a.display_name for a in targets if a.foreground]
+            if fg:
+                return (f"{', '.join(fg)} runs in a terminal on {self.node}: start "
+                        f"it there")
+        if action in ('stop', 'restart'):
+            me = [a.display_name for a in targets
+                  if a.module == 'umm.modules.supervisor'
+                  or (self.own_name and self.own_name in (a.name, a.display_name))]
+            if me:
+                return (f"{name} would stop this node's supervisor, which takes the "
+                        f"orders: use runumm on {self.node}")
+        if any(a.is_router for a in targets):
+            return f"the router is not started or stopped by message"
+        return None
+
+    def _act(self, action: str, name: str, req: int, ch: int) -> None:
+        try:
+            why = self.refusal(action, name)
+            if why:
+                self._result(req, CODE_REFUSED, why, ch)
+                return
+            code, text = self.run_runumm([action, name])
+            self._result(req, code, text, ch)
+        except Exception as exc:
+            self._result(req, CODE_REFUSED, f"{action} {name}: {exc}", ch)
+        finally:
+            self._busy.release()
+
+    def run_runumm(self, args: List[str], timeout: float = RUN_TIMEOUT) -> Tuple[int, str]:
+        ctl = Path(self._ctl().__file__).resolve()
+        cmd = [self.python, str(ctl), '--config', str(self.conf)]
+        local = self._local_path()
+        if local:
+            cmd += ['--local-conf', str(local)]
+        cmd += args
+        env = dict(os.environ, NO_COLOR='1')
+        try:
+            r = subprocess.run(cmd, cwd=str(ctl.parent), env=env,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                               stderr=subprocess.STDOUT, text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return CODE_TIMEOUT, f"runumm {' '.join(args)} did not finish in {int(timeout)} s"
+        return r.returncode, tail(r.stdout)
+
+    def _result(self, req: int, code: int, text: str, ch: int) -> None:
+        self._send(ST_NODE_RESULT, [s(self.node), i(req), i(code), s(text)], ch)
+
+    # -- NodeChanged -----------------------------------------------------------
+
+    def states(self) -> Dict[str, Tuple[str, str]]:
+        ctl = self._ctl()
+        out = {}
+        for a in self.config().agents.values():
+            if a.is_router:
+                continue
+            st = a.state()
+            out[a.name] = (st['state'], ctl._exit_text(st.get('exit')))
+        return out
+
+    def _watch(self) -> None:
+        last: Optional[Dict[str, Tuple[str, str]]] = None
+        while self._running:
+            try:
+                now = self.states()
+            except Exception as exc:
+                logger.debug("Node states not read: %s", exc)
+                now = None
+            if now is not None:
+                if last is not None:
+                    for name, (state, why) in now.items():
+                        if last.get(name, (None, ''))[0] != state:
+                            self._send(ST_NODE_CHANGED, [s(self.node), s(name), s(state), s(why)])
+                last = now
+            time.sleep(WATCH_EVERY)
+
+
+def tail(text: str, lines: int = RESULT_LINES, chars: int = RESULT_CHARS) -> str:
+    keep = [l.rstrip() for l in (text or '').splitlines() if l.strip()][-lines:]
+    out = '\n'.join(keep)
+    return out[-chars:]
+
+
+# -- runumm's side -------------------------------------------------------------
+
+def _client(host: str, port: int, name: str):
+    from .agent import UMMAgent
+    c = UMMAgent(host=host, port=port, process_name=name)
+    if not c.connect():
+        raise ConnectionError(f"cannot connect to the router at {host}:{port}")
+    return c
+
+
+def ask(host: str, port: int, node: str, action: str, name: str = '',
+        timeout: float = 5.0) -> Optional[dict]:
+    """Send one order to *node* and wait for its answer.
+
+    action 'status' answers {'report': {...}}; start, stop and restart
+    answer {'code': int, 'text': str}.  None if the node did not answer."""
+    req = new_request()
+    got: dict = {}
+    done = threading.Event()
+
+    def on_report(msg):
+        strs, ints, objs = fields(msg)
+        if ints and ints[0] == req and strs and same_node(strs[0], node):
+            got['report'] = objs[0] if objs else {}
+            done.set()
+
+    def on_result(msg):
+        strs, ints, _ = fields(msg)
+        if len(ints) >= 2 and ints[0] == req and strs and same_node(strs[0], node):
+            got['code'] = ints[1]
+            got['text'] = strs[1] if len(strs) > 1 else ''
+            done.set()
+
+    c = _client(host, port, f'runumm-node-{action}')
+    try:
+        if action == 'status':
+            c.register(MT_NODES, ST_NODE_REPORT, on_report, dont_send_self=False)
+            time.sleep(0.2)
+            c.send(MT_NODES, ST_NODE_STATUS, [s(node), i(req)])
+        else:
+            c.register(MT_NODES, ST_NODE_RESULT, on_result, dont_send_self=False)
+            time.sleep(0.2)
+            c.send(MT_NODES, SUBTYPE_OF[action], [s(node), s(name), i(req)])
+        done.wait(timeout)
+    finally:
+        try:
+            c.disconnect()
+        except Exception:
+            pass
+    return got or None
+
+
+def discover(host: str, port: int, wait: float = 2.5) -> List[dict]:
+    """Every node that answers a NodeStatus with no node: a list of
+    {'node', 'host', 'release', 'report'} in the order they answered."""
+    req = new_request()
+    nodes: Dict[Tuple[str, str], dict] = {}
+    lock = threading.Lock()
+
+    def entry(node: str, host_name: str) -> dict:
+        # NodeHello and NodeReport both name the host: two machines that
+        # answer with one node name show as two entries
+        key = (node.lower(), host_name)
+        with lock:
+            if key not in nodes:
+                nodes[key] = {'node': node, 'host': host_name, 'release': '', 'report': None}
+            return nodes[key]
+
+    def on_hello(msg):
+        strs, _, _ = fields(msg)
+        if strs:
+            e = entry(strs[0], strs[2] if len(strs) > 2 else '')
+            e['release'] = strs[1] if len(strs) > 1 else ''
+
+    def on_report(msg):
+        strs, ints, objs = fields(msg)
+        if strs and ints and ints[0] == req:
+            rep = objs[0] if objs else {}
+            e = entry(strs[0], (rep or {}).get('host', '') if isinstance(rep, dict) else '')
+            e['report'] = rep
+
+    c = _client(host, port, 'runumm-nodes')
+    try:
+        c.register(MT_NODES, ST_NODE_HELLO, on_hello, dont_send_self=False)
+        c.register(MT_NODES, ST_NODE_REPORT, on_report, dont_send_self=False)
+        time.sleep(0.2)
+        c.send(MT_NODES, ST_NODE_STATUS, [i(req)])
+        time.sleep(wait)
+    finally:
+        try:
+            c.disconnect()
+        except Exception:
+            pass
+    return list(nodes.values())

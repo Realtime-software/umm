@@ -624,6 +624,7 @@ class Config:
     python:        str           = sys.executable   # the Python running runumm
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
     port_b:        int           = 5300
+    node:          str           = ''         # this machine's node name (else the host name)
     agents:        Dict[str, AgentDef] = field(default_factory=dict)
     groups:        Dict[str, GroupDef] = field(default_factory=dict)
     pid_dir:       Path          = Path('.pids')
@@ -872,6 +873,11 @@ class Config:
             if not valid(self.console_password):
                 out.append("ERROR  console_password in [settings] is not a console password "
                            "hash: set it with 'runumm console-password'")
+        if self.node:
+            from umm.nodes import NODE_NAME
+            if not NODE_NAME.match(self.node):
+                out.append(f"ERROR  node = {self.node!r} in [settings]: a node name is letters, "
+                           f"digits, '.', '-' and '_', starting with a letter or digit")
         return out
 
     def _message_section_issues(self) -> List[str]:
@@ -983,6 +989,53 @@ class Config:
                     f"file exists but is not executable (chmod +x {exe})")
 
         return issues
+
+
+def node_name(cfg: 'Config') -> str:
+    """This machine's node name: node = in [settings], else the host name."""
+    from umm.nodes import default_node_name
+    return cfg.node or default_node_name()
+
+
+def router_here(cfg: 'Config') -> bool:
+    """Whether this runumm runs the router its agents use: this is the main
+    node.  Not when the router address is another machine
+    (UMM_ROUTER=mac.local, say), or when the supervisor's options say
+    --node-only (a second copy on one machine, for a test).  A configuration
+    with no router section runs as before, as the main node."""
+    if not any(a.is_router for a in cfg.agents.values()):
+        return True
+    if any(a.module == 'umm.modules.supervisor' and '--node-only' in a.options
+           for a in cfg.agents.values()):
+        return False
+    return _local_address(cfg.router)
+
+
+def _local_address(host: str) -> bool:
+    import socket
+    host = (host or '').strip().lower().strip('[]')
+    if host in ('', 'localhost', '127.0.0.1', '::1', '0.0.0.0'):
+        return True
+    me = socket.gethostname().lower()
+    if host in (me, me.split('.')[0], me.split('.')[0] + '.local'):
+        return True
+    return host == (_primary_ip() or '')
+
+
+def _port_open(host: str, port: int) -> bool:
+    """Whether something accepts connections at host:port."""
+    import socket
+    for family, addr in [(socket.AF_INET, (host, port)),
+                         (socket.AF_INET6, (host, port, 0, 0))]:
+        try:
+            s = socket.socket(family)
+            s.settimeout(1)
+            s.connect(addr)
+            s.close()
+            return True
+        except Exception:
+            pass
+    return False
 
 
 def _primary_ip() -> Optional[str]:
@@ -1148,6 +1201,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.python    = s.get('python', '').strip() or sys.executable
         cfg.router_b  = s.get('router_b', '').strip()
         cfg.port_b    = int(s.get('port_b', '5300'))
+        cfg.node      = s.get('node', '').strip()
         log = s.get('log_dir', 'logs')
         cfg.log_dir  = path.parent / log
 
@@ -1759,6 +1813,12 @@ class ProcessManager:
                 cmd += agent.options
             if '--name' not in cmd:
                 cmd += ['--name', agent.display_name]
+            # Nodes: it answers for this machine by name; where the router
+            # is elsewhere it is a node's supervisor, not the main one
+            if '--node' not in cmd:
+                cmd += ['--node', node_name(cfg)]
+            if '--node-only' not in cmd and not router_here(cfg):
+                cmd += ['--node-only']
             # Agents' startup_msg lines, compiled for the supervisor to send
             # each time one of them attaches
             msgs = {a.display_name: a.startup_messages for a in cfg.agents.values()
@@ -2117,20 +2177,7 @@ while True:
 
     def check_router(self) -> bool:
         """Return True if router port is reachable."""
-        import socket
-        for family, addr in [
-            (socket.AF_INET,  (self.cfg.router, self.cfg.port)),
-            (socket.AF_INET6, (self.cfg.router, self.cfg.port, 0, 0)),
-        ]:
-            try:
-                s = socket.socket(family)
-                s.settimeout(1)
-                s.connect(addr)
-                s.close()
-                return True
-            except Exception:
-                pass
-        return False
+        return _port_open(self.cfg.router, self.cfg.port)
 
 
 # ── commands ──────────────────────────────────────────────────────────────────
@@ -2368,15 +2415,35 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
             and not any(a.name == 'supervisor' for a in agents):
         _reload_settings(cfg)
 
+    node = not router_here(cfg)
     for agent in agents:
         if agent.is_manual and target is None:
             continue   # skip manual agents unless explicitly targeted
+        if agent.is_router and node:
+            # A node: the router is the main node's, elsewhere
+            info(f"Not starting a router here: this machine uses the one at "
+                 f"{cfg.router}:{cfg.port}")
+            continue
 
         # Check dependency
         dep = agent.dependency
         if dep and dep in cfg.agents:
             dep_agent = cfg.agents[dep]
-            if dep_agent.status() != 'running':
+            if dep_agent.is_router and dep_agent.status() != 'running' \
+                    and not router_here(cfg):
+                # A node: its agents use the main node's router, elsewhere
+                if pm.check_router():
+                    info(f"{agent.display_name}: using the router at "
+                         f"{cfg.router}:{cfg.port} (not started here)")
+                    dep = None
+                else:
+                    msg = f"No router answers at {cfg.router}:{cfg.port}"
+                    if agent.required:
+                        err(f"{msg} — aborting")
+                        return
+                    warn(f"{msg} — skipping {agent.display_name}")
+                    continue
+            if dep and dep_agent.status() != 'running':
                 # Try to start the dependency first
                 info(f"{agent.display_name} depends on {dep_agent.display_name} — starting dependency first")
                 if not pm.start(dep_agent):
@@ -2705,6 +2772,103 @@ def version_data(cfg: Config) -> dict:
 
 def print_json(data) -> None:
     print(json.dumps(data, indent=2, default=str))
+
+
+# ── nodes: other machines on this router (umm.nodes) ─────────────────────────
+
+NODE_WAIT = {'status': 5.0, 'start': 120.0, 'stop': 60.0, 'restart': 150.0}
+
+
+def cmd_node(cfg: Config, node: str, command: str, target: Optional[str],
+             as_json: bool = False) -> int:
+    """runumm --node NAME status|start|stop|restart [target]: ask that node's
+    supervisor, by message on the router, and print its answer."""
+    from umm import nodes
+    if command not in NODE_WAIT:
+        err(f"--node is for status, start, stop and restart, not {command}")
+        return 2
+    if command != 'status' and not target:
+        err(f"runumm --node {node} {command} NAME   (an agent or group on {node})")
+        return 2
+    try:
+        got = nodes.ask(cfg.router, cfg.port, node, command, target or '',
+                        timeout=NODE_WAIT[command])
+    except Exception as exc:
+        err(f"{exc}")
+        return 1
+    if got is None:
+        err(f"No answer from node '{node}' on the router at {cfg.router}:{cfg.port} "
+            f"('runumm nodes' lists the nodes that answer)")
+        return 1
+    if command == 'status':
+        rep = got.get('report') or {}
+        if as_json:
+            print_json(rep)
+        else:
+            _print_node_report(rep)
+        return 1 if rep.get('error') else 0
+    code, text = got.get('code', 1), got.get('text', '')
+    if as_json:
+        print_json({'node': node, 'code': code, 'text': text})
+    else:
+        if text:
+            print(text)
+        if code == nodes.CODE_BUSY or code == nodes.CODE_REFUSED or code == nodes.CODE_TIMEOUT:
+            err(f"{node}: {command} {target} not done")
+    return 0 if code == 0 else 1
+
+
+def _print_node_report(rep: dict) -> None:
+    mode = (rep.get('mode') or '').capitalize()
+    head(f"Node {rep.get('node')}  ({rep.get('host')}, {rep.get('version') or 'UMM'}"
+         f"{', ' + mode if mode else ''})")
+    print()
+    if rep.get('error'):
+        err(rep['error'])
+        return
+    for a in rep.get('agents', []):
+        st = a.get('state') or '?'
+        colour = {'running': GREEN, 'restarting': YELLOW, 'failed': RED}.get(st, '')
+        pid = f"PID {a['pid']}" if st == 'running' and a.get('pid') else ''
+        groups = ' '.join(a.get('groups') or [])
+        print(f"  {a.get('display_name') or a.get('name'):<22} {colour}{st:<10}{RESET} "
+              f"{pid:<10} {groups}")
+        if a.get('why'):
+            print(f"  {'':<22} {colour}{a['why']}{RESET}")
+    print()
+
+
+def cmd_nodes(cfg: Config, as_json: bool = False) -> int:
+    """runumm nodes: the nodes that answer on this router."""
+    from umm import nodes
+    try:
+        found = nodes.discover(cfg.router, cfg.port)
+    except Exception as exc:
+        err(f"{exc}")
+        return 1
+    if as_json:
+        print_json(found)
+        return 0
+    head(f"Nodes on the router at {cfg.router}:{cfg.port}")
+    print()
+    if not found:
+        info("No node answered: a node's supervisor answers (runumm start supervisor "
+             "on that machine)")
+        print()
+        return 1
+    for e in found:
+        rep = e.get('report') or {}
+        agents = rep.get('agents') or []
+        running = sum(1 for a in agents if a.get('state') == 'running')
+        mode = (rep.get('mode') or '').capitalize()
+        print(f"  {e['node']:<16} {e.get('host') or '':<24} {e.get('release') or '':<10} "
+              f"{mode:<11} {running}/{len(agents)} running")
+    names = [e['node'].lower() for e in found]
+    for n in sorted(set(x for x in names if names.count(x) > 1)):
+        warn(f"Two machines answer as node '{n}': set node = NAME in [settings] of "
+             f"each one's umm.local.conf ('runumm set node=NAME')")
+    print()
+    return 0
 
 
 def cmd_agents(cfg: Config) -> None:
@@ -4389,6 +4553,13 @@ Commands:
                       Another copy of an agent (a second timer, umm_cmd) under
                       its own name and mtype, in umm.local.conf; copy --remove
                       NAME removes one
+  nodes               The machines (nodes) whose supervisors answer on this
+                      router, with their agents running
+  --node NAME status|start|stop|restart [target]
+                      Do it on another machine on the same router, by message
+                      to its supervisor: runumm --node pi start relays.  The
+                      name must be an agent or group in that machine's own
+                      umm.conf; foreground agents are started there
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -4468,6 +4639,9 @@ This machine's own settings (router_id, a bridge address, ...):
                    help='Ignore any local overlay: use the config file alone')
     p.add_argument('--debug', action='store_true',
                    help='Pass --debug to every agent process (verbose output in logs)')
+    p.add_argument('--node', metavar='NAME', default=None,
+                   help="status, start, stop, restart: on that node (another machine on "
+                        "the same router), by message to its supervisor")
     p.add_argument('--json', action='store_true',
                    help='status, show, validate, mode, version: print the information as '
                         'JSON (for the UMM Manager and scripts)')
@@ -4475,7 +4649,7 @@ This machine's own settings (router_id, a bridge address, ...):
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
-                            'mode','console-password','set','copy'],
+                            'mode','console-password','set','copy','nodes'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -4501,6 +4675,10 @@ This machine's own settings (router_id, a bridge address, ...):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
+    if args.node:
+        sys.exit(cmd_node(cfg, args.node, args.command, args.target, args.json))
+    if args.command == 'nodes':
+        sys.exit(cmd_nodes(cfg, args.json))
     if args.command in ('start', 'restart', 'cleanstart'):
         export_mode(cfg)
 
@@ -4508,7 +4686,7 @@ This machine's own settings (router_id, a bridge address, ...):
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)
         if data is None:
-            err("--json is for status, show, validate, mode and version")
+            err("--json is for status, show, validate, mode, version and nodes")
             sys.exit(2)
         print_json(data(cfg))
         if args.command == 'validate' and validate_data(cfg)['errors']:
