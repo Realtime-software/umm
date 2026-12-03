@@ -3121,6 +3121,10 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
 def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
+    # --defaults: answer each question with its default, as Enter would
+    # (install what is missing, build what is not built, rebuild nothing):
+    # for the UMM Manager, which has no terminal to ask in
+    defaults = '--defaults' in extra and not yes
     if _is_windows():
         warn(WINDOWS_OPEN_ONLY)
         info("Open mode: every agent may send everything, and the web console is open "
@@ -3139,6 +3143,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     def ask(question: str, default: bool) -> bool:
         if every and not yes and not check:
             print(f"  {question} {'yes' if default else 'no'} (setup all)")
+            return default
+        if defaults and not check:
+            print(f"  {question} {'yes' if default else 'no'} (the default)")
             return default
         return _ask(question, default, yes)
     problems = 0
@@ -3167,8 +3174,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     # 2  Launchers
     if os.name == 'posix':
         head("Launchers")
-        files = [UMM_ROOT / 'runumm'] + sorted((UMM_ROOT / 'bin').glob('*')) \
-            + sorted(UMM_ROOT.glob('umm-*/**/*.sh'))
+        files = [UMM_ROOT / 'runumm', UMM_ROOT / 'umm-manager',
+                 UMM_ROOT / 'UMM Manager.app' / 'Contents' / 'MacOS' / 'UMM Manager'] \
+            + sorted((UMM_ROOT / 'bin').glob('*')) + sorted(UMM_ROOT.glob('umm-*/**/*.sh'))
         fixed = []
         for f in files:
             if not f.is_file() or '/target/' in str(f) or '/build/' in str(f):
@@ -3192,6 +3200,22 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             warn(f"Not executable: {names}")
         else:
             ok(f"Made executable: {names}")
+        # macOS runs a downloaded app from a hidden copy (App Translocation),
+        # where UMM Manager.app cannot find its folder, until the quarantine
+        # mark the download left is cleared
+        app = UMM_ROOT / 'UMM Manager.app'
+        if sys.platform == 'darwin' and app.exists():
+            marked = subprocess.run(['xattr', '-p', 'com.apple.quarantine', str(app)],
+                                    capture_output=True).returncode == 0
+            if not marked:
+                ok("UMM Manager.app is ready to open")
+            elif check:
+                warn("UMM Manager.app still has the download's quarantine mark: runumm setup clears it")
+            elif subprocess.run(['xattr', '-dr', 'com.apple.quarantine', str(app)],
+                                capture_output=True).returncode == 0:
+                ok("Cleared the download's quarantine mark from UMM Manager.app")
+            else:
+                warn("Could not clear the quarantine mark from UMM Manager.app")
 
     # 3  Python packages
     head("Python packages")
@@ -3207,7 +3231,7 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             missing.append(pkg)
     if missing and not check:
         if ask(f"Install {', '.join(missing)}?", True):
-            if _pip_install(cfg, python, missing, all_yes, present):
+            if _pip_install(cfg, python, missing, all_yes or defaults, present):
                 ok(f"Installed {', '.join(missing)}")
             else:
                 problems += 1
@@ -4129,7 +4153,7 @@ def main() -> None:
 Commands:
   setup [all|check]   Get this copy ready: check Python, make runumm executable,
                       install the Python packages (asks first; --yes answers
-                      yes), build the C, Rust and COBOL parts whose tools are
+                      yes, --defaults takes each default), build the C, Rust and COBOL parts whose tools are
                       installed; all = the optional packages and Whisper too,
                       without asking; check = report only
   setup whisper       Whisper for the radio transcriber, in a Python of its own

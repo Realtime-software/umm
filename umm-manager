@@ -1,0 +1,44 @@
+#!/bin/sh
+# umm-manager -- open the UMM Manager for the UMM folder this script is in.
+#
+#     ./umm-manager                 its own window, or the browser
+#     ./umm-manager --browser       the browser even with the window installed
+#
+# The Python: the folder's .venv first (where Install the app window puts
+# pywebview), then python3, python and python3.20 ... python3.7, as runumm.
+# UMM Manager.app and the Linux applications-menu entry run this script.
+
+DIR=$(cd "$(dirname "$0")" && pwd)
+
+# a program started from the Finder or a desktop menu gets a short PATH
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH
+
+python_ok() {
+    "$1" -c 'import sys; sys.exit(sys.version_info[:2] < (3, 7))' >/dev/null 2>&1
+}
+
+PYTHON=
+if python_ok "$DIR/.venv/bin/python3"; then
+    PYTHON="$DIR/.venv/bin/python3"
+else
+    for p in python3 python $(n=20; while [ $n -ge 7 ]; do echo python3.$n; n=$((n-1)); done); do
+        if command -v "$p" >/dev/null 2>&1 && python_ok "$p"; then PYTHON=$p; break; fi
+    done
+fi
+
+if [ -z "$PYTHON" ]; then
+    msg="UMM Manager needs Python 3.7 or later. Install it from https://www.python.org/downloads/ (or with: brew install python; on Linux: sudo apt-get install python3), then open UMM Manager again."
+    if [ -t 2 ]; then
+        echo "$msg" >&2
+    elif [ "$(uname -s)" = Darwin ]; then
+        osascript -e "display alert \"UMM Manager\" message \"$msg\"" >/dev/null 2>&1
+    elif command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="UMM Manager" --text="$msg"
+    else
+        echo "$msg" >&2
+    fi
+    exit 1
+fi
+
+exec "$PYTHON" "$DIR/umm_manager.py" "$@"

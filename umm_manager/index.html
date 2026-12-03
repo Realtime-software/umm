@@ -100,6 +100,7 @@ a.link{color:var(--info);cursor:pointer}
   <nav>
     <a data-page="home" class="on">Home</a>
     <a data-page="agents">Agents</a>
+    <a data-page="setup">Setup</a>
     <a data-page="logs">Logs</a>
   </nav>
   <main id="main"></main>
@@ -175,7 +176,8 @@ function confirmStop(a) {
 }
 async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
-  if (busy()) setTimeout(pollJob, 400); else { issuesCache = null; refresh(); }
+  if (busy()) setTimeout(pollJob, 400);
+  else { issuesCache = null; setupCache = null; loadManager(); refresh(); }
 }
 function showJob() {
   if (!job) return;
@@ -227,7 +229,49 @@ function home() {
       : '<b>Restricted</b>: permissions and identities as configured.'}</p>
     ${S.mode.error ? `<div class="why">${esc(S.mode.error)}</div>` : ''}${S.mode.note ? `<div class="why">${esc(S.mode.note)}</div>` : ''}
     <p class="hint">${S.mode.windows ? 'On Windows UMM works only in Open mode.' : `Set by ${esc(S.mode.variable)} (OPEN or RESTRICTED) when UMM starts.`}</p></div>
-  <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>`;
+  <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>
+  ${M && !M.window && !M.webview && M.display ? `<div class="card"><h2>A window of its own</h2>
+    <p class="hint">The Manager is in your browser. It can have a window of its own: <a class="link" data-go="setup">Setup</a>, Install the app window.</p></div>` : ''}`;
+}
+
+// ── setup ──────────────────────────────────────────────────────────────────
+let M = null, setupCache = null;
+function loadManager() { api('/api/manager').then(d => { M = d; render(); }).catch(() => {}); }
+function setupPage() {
+  const b = busy() ? 'disabled' : '';
+  const linux = M && M.system.startsWith('linux');
+  let win = '<span class="hint">Asking...</span>';
+  if (M) win = M.window ? '<p>The Manager is in its own window.</p>'
+    : M.webview ? '<p>Installed. Close the Manager and open it again to get its window.</p>'
+    : !M.display ? '<p class="hint">No desktop here (no DISPLAY): the Manager can only be a page, opened from another machine\'s browser through an SSH tunnel.</p>'
+    : `<p>The Manager is in your browser. Installed, it opens in a window of its own, with menus.
+         It installs pywebview into <span class="mono">.venv</span> in the UMM folder.</p>
+       ${linux ? `<p class="hint">On Linux the window first needs system packages, which only an administrator can install. In a terminal:<br>
+         <span class="mono">${esc(M.linux_packages)}</span></p>` : ''}
+       <div class="row"><button class="btn p" data-run="install-window" ${b}>Install the app window</button></div>`;
+  return `<h1>Setup</h1>
+  <div class="card"><h2>Set up</h2>
+    <p><b>Set up</b> installs the Python packages UMM needs and builds the parts whose tools are on this machine
+      (the C router, the Rust examples, the COBOL services). Parts already built are left as they are.</p>
+    <p><b>Set up everything</b> adds the optional packages (feeds, chess, the database agents) and Whisper for the
+      radio transcriber: about 100 MB more, and some minutes.</p>
+    <div class="row"><button class="btn p" data-run="setup" ${b}>Set up</button>
+      <button class="btn" data-run="setup-all" ${b}>Set up everything</button>
+      <button class="btn" data-setup-check ${b}>Check again</button></div>
+    <p class="hint">Installing Python itself, or system packages, needs an administrator: setup then shows the command to type in a terminal.</p></div>
+  <div class="card"><h2>This copy of UMM</h2><p class="hint">What <span class="mono">runumm setup check</span> finds. It changes nothing.</p>
+    <pre class="log" id="scheck">Checking...</pre></div>
+  <div class="card"><h2>The app window</h2>${win}</div>
+  ${linux && M.display ? `<div class="card"><h2>Applications menu</h2>
+    <p>${M.desktop_installed ? 'UMM Manager is in the applications menu.' : 'Add UMM Manager to the desktop\'s applications menu, for this UMM folder.'}</p>
+    <div class="row"><button class="btn" data-run="install-desktop" ${b}>${M.desktop_installed ? 'Add it again' : 'Add it'}</button></div></div>` : ''}`;
+}
+function loadSetup(force) {
+  const show = v => { const e = $('scheck'); if (!e) return;
+    e.textContent = v.lines.length ? v.lines.join('\n') : '(nothing)'; };
+  if (setupCache && !force) { show(setupCache); return; }
+  const e = $('scheck'); if (e && force) e.textContent = 'Checking...';
+  api('/api/setup').then(v => { setupCache = v; show(v); }).catch(err => toast(err.message));
 }
 
 function agentsPage() {
@@ -339,10 +383,11 @@ function render() {
   const keepScroll = $('main').scrollTop;
   if (page === 'logs' && $('lout')) { /* keep the log as it is */ }
   else {
-    const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : logsPage();
+    const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : page === 'setup' ? setupPage() : logsPage();
     if (html !== lastMain) { lastMain = html; $('main').innerHTML = html; } else { sidePanel(); return; }
     $('main').scrollTop = keepScroll;
     if (page === 'home') loadIssues();
+    if (page === 'setup') loadSetup();
     if (page === 'logs') { $('lsel').onchange = e => { logAgent = e.target.value; loadLog(); }; $('lref').onclick = loadLog; loadLog(); }
   }
   sidePanel();
@@ -356,10 +401,27 @@ function loadIssues(force) {
   if (issuesCache && !force) { show(issuesCache); return; }
   api('/api/validate').then(v => { issuesCache = v; show(v); }).catch(() => {});
 }
+function go(p) {
+  page = p; document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x.dataset.page === p));
+  $('main').innerHTML = ''; lastMain = null; render();
+}
+// the window's menus (UMM Manager app) call this
+window.ummMenu = cmd => {
+  if (cmd.startsWith('page:')) { go(cmd.slice(5)); return; }
+  if (!S || busy()) { toast('Wait for the current action to finish'); return; }
+  const up = S.router.running;
+  if (cmd === 'start' && up) { toast('UMM is already running'); return; }
+  if ((cmd === 'stop' || cmd === 'restart') && !up) { toast('UMM is not running'); return; }
+  if (cmd === 'stop' && !confirm('Stop UMM? Every agent stops.')) return;
+  run(cmd, null);
+};
 document.addEventListener('click', e => {
   const nav = e.target.closest('nav a');
-  if (nav) { page = nav.dataset.page; document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x === nav));
-    $('main').innerHTML = ''; lastMain = null; render(); return; }
+  if (nav) { go(nav.dataset.page); return; }
+  const g = e.target.closest('[data-go]');
+  if (g) { go(g.dataset.go); return; }
+  const sc = e.target.closest('[data-setup-check]');
+  if (sc && !sc.disabled) { loadSetup(true); return; }
   const f = e.target.closest('[data-fold]');
   if (f) { folded[f.dataset.fold] = !folded[f.dataset.fold]; localStorage.setItem('ummFolded', JSON.stringify(folded)); render(); return; }
   const t = e.target.closest('[data-term]');
@@ -368,6 +430,7 @@ document.addEventListener('click', e => {
   if (r && !r.disabled) {
     const target = r.dataset.target || null, a = target && S.agents.find(x => x.name === target);
     if (r.dataset.run === 'stop' && !target && !confirm('Stop UMM? Every agent stops.')) return;
+    if (r.dataset.run === 'setup-all' && !confirm('Set up everything? It downloads the optional packages and Whisper (about 100 MB) and can take some minutes.')) return;
     if (r.dataset.run === 'stop' && a && !confirmStop(a)) return;
     run(r.dataset.run, target); return;
   }
@@ -397,6 +460,7 @@ async function refresh() {
   if (page === 'logs') loadLog(); else sideLog();
   setTimeout(loop, busy() ? 1000 : 2500);
 })();
+loadManager();
 api('/api/job').then(d => { if (d.job && d.job.running) { job = d.job; showJob(); pollJob(); } }).catch(() => {});
 </script>
 </body>

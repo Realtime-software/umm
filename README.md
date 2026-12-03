@@ -81,6 +81,9 @@ installs or builds anything.
   packages too (feed, chess and database backends; see *Optional
   dependencies* below) and Whisper for the radio.
 - `./runumm setup --yes` answers yes to every question.
+- `./runumm setup --defaults` takes the default answer to each question
+  without asking (installs what is missing, builds what is not built,
+  rebuilds nothing): what the UMM Manager's Set up button runs.
 - If Python 3.7 or later isn't installed, `runumm` offers to install it.
 - If pip refuses with "externally-managed-environment" (Homebrew, recent
   Debian and Raspberry Pi OS), setup makes a `.venv` in the project and tells
@@ -231,7 +234,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
 | `runumm status` | Show running processes, the router address/port, and GUI port. Each agent is running, stopped, restarting, finished or failed, with why it stopped (exit code, signal, gave up after 5 restarts). |
-| `python3 umm_manager.py` | The UMM Manager: start, stop and watch UMM from a page in your browser instead of these commands (Startup Guide, section 2.6). |
+| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). Startup Guide, section 2.6. |
 | `runumm --json status` | The same as JSON, for scripts; also `show`, `validate`, `mode` and `version`. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |

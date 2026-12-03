@@ -275,6 +275,105 @@ foreground = true
             if p.poll() is None:
                 p.kill()
 
+    # ── stage 3: setup, the window, launchers ────────────────────────────────
+
+    def test_setup_jobs(self):
+        rn = self.runumm_here()
+        seen = []
+        rn._run_job = lambda job, argv: (seen.append(argv), job.update(running=False))
+        rn.run('setup')
+        self.assertEqual(seen[-1][-2:], ['setup', '--defaults'])
+        rn.run('setup-all')
+        self.assertEqual(seen[-1][-2:], ['setup', 'all'])
+        rn.run('install-window')
+        self.assertEqual(seen[-1][2:4], ['--install-window', '--folder'])
+        with self.assertRaises(ValueError):
+            rn.run('setup', 'router')
+        self.assertEqual(self.req('POST', '/api/run', {'action': 'setup', 'target': 'x'})[0], 400)
+
+    def test_setup_check_and_manager_info(self):
+        code, d = self.req('GET', '/api/setup')
+        self.assertEqual(code, 200)
+        self.assertTrue(any('Python packages' in l for l in d['lines']), d['lines'])
+        code, m = self.req('GET', '/api/manager')
+        self.assertEqual(code, 200)
+        self.assertFalse(m['window'])
+        for k in ('webview', 'display', 'system', 'window_python'):
+            self.assertIn(k, m)
+        self.assertEqual(self.req('GET', '/api/setup', token=False)[0], 403)
+
+    def test_console_python(self):
+        d = self.d / 'pyw'
+        d.mkdir(exist_ok=True)
+        (d / 'pythonw.exe').write_text('')
+        self.assertEqual(umm_manager.console_python(str(d / 'pythonw.exe')), str(d / 'pythonw.exe'))
+        (d / 'python.exe').write_text('')
+        self.assertEqual(umm_manager.console_python(str(d / 'pythonw.exe')), str(d / 'python.exe'))
+        self.assertEqual(umm_manager.console_python('/usr/bin/python3'), '/usr/bin/python3')
+
+    def test_desktop_entry(self):
+        old = os.environ.get('XDG_DATA_HOME')
+        os.environ['XDG_DATA_HOME'] = str(self.d / 'xdg')
+        try:
+            import contextlib, io
+            with contextlib.redirect_stdout(io.StringIO()):
+                umm_manager.install_desktop(Path('/opt/my umm'))
+            text = (self.d / 'xdg' / 'applications' / 'umm-manager.desktop').read_text()
+        finally:
+            if old is None:
+                del os.environ['XDG_DATA_HOME']
+            else:
+                os.environ['XDG_DATA_HOME'] = old
+        self.assertIn('Exec="/opt/my umm/umm-manager"', text)
+        self.assertIn('Path=/opt/my umm', text)
+        self.assertIn('Terminal=false', text)
+
+    def test_one_manager_per_folder(self):
+        f = self.d / 'one'
+        f.mkdir(exist_ok=True)
+        self.assertIsNone(umm_manager.running_manager(f))
+        note = umm_manager.note_manager(f, self.port, self.token)
+        self.assertEqual(oct(note.stat().st_mode & 0o777), '0o600')
+        self.assertEqual(umm_manager.running_manager(f),
+                         f"http://127.0.0.1:{self.port}/#token={self.token}")
+        umm_manager.note_manager(f, self.port, 'stale')          # a Manager long gone
+        self.assertIsNone(umm_manager.running_manager(f))
+
+    @unittest.skipIf(sys.platform == 'win32', 'the shell launchers')
+    def test_launcher_prefers_the_folders_venv(self):
+        import subprocess
+        f = self.d / 'launch'
+        (f / '.venv' / 'bin').mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / 'umm-manager', f / 'umm-manager')
+        (f / 'umm_manager.py').write_text('import sys; print("RAN", *sys.argv[1:])\n')
+        vpy = f / '.venv' / 'bin' / 'python3'
+        vpy.write_text(f'#!/bin/sh\necho VENV\nexec "{sys.executable}" "$@"\n')
+        vpy.chmod(0o755)
+        out = subprocess.run(['sh', str(f / 'umm-manager'), '--browser'], capture_output=True,
+                             text=True, timeout=30).stdout
+        self.assertIn('VENV', out)
+        self.assertIn('RAN --browser', out)
+        vpy.unlink()                                  # no .venv: python3 from PATH
+        out = subprocess.run(['sh', str(f / 'umm-manager')], capture_output=True,
+                             text=True, timeout=30).stdout
+        self.assertNotIn('VENV', out)
+        self.assertIn('RAN', out)
+
+    def test_launchers_are_there(self):
+        app = ROOT / 'UMM Manager.app' / 'Contents'
+        exe = app / 'MacOS' / 'UMM Manager'
+        self.assertTrue(exe.exists())
+        if sys.platform != 'win32':
+            self.assertTrue(os.access(exe, os.X_OK))
+            self.assertTrue(os.access(ROOT / 'umm-manager', os.X_OK))
+        import plistlib
+        info = plistlib.loads((app / 'Info.plist').read_bytes())
+        self.assertEqual(info['CFBundleExecutable'], 'UMM Manager')
+        cmd = (ROOT / 'UMM Manager.cmd').read_bytes()
+        self.assertIn(b'\r\n', cmd)
+        self.assertNotIn(b'\n', cmd.replace(b'\r\n', b''))    # CRLF throughout
+        self.assertIn(b'pythonw', cmd)
+
 
 if __name__ == '__main__':
     unittest.main()

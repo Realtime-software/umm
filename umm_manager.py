@@ -2,8 +2,11 @@
 """
 UMM Manager - start, stop and look after a UMM system without the command line.
 
-    python3 umm_manager.py                # opens the Manager in your browser
+    python3 umm_manager.py                # opens the Manager (its window, or the browser)
+    python3 umm_manager.py --browser      # in the browser, even with the window installed
     python3 umm_manager.py --no-browser   # prints the address instead
+    python3 umm_manager.py --install-window   # pywebview into .venv, for the window
+    python3 umm_manager.py --install-desktop  # Linux: add it to the applications menu
 
 It sits on top of runumm: every button runs a runumm command (start, stop,
 restart, a group, an agent), and what it shows comes from
@@ -13,7 +16,11 @@ the two never disagree.
 Standard library only, so it works before ``runumm setup`` has run.  It
 listens on 127.0.0.1 only, on a free port, and every API call must carry the
 token it makes at start (in the address it opens): a web page in your
-browser cannot drive it.  (UMM Manager design, stage 2.)
+browser cannot drive it.
+
+With pywebview installed (Setup page, or --install-window) it opens in a
+window of its own, with menus; without it, in the browser.  Closing the
+window closes the Manager, not UMM.  (UMM Manager design, stages 2 and 3.)
 """
 
 from __future__ import annotations
@@ -37,16 +44,34 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
 ACTIONS = ('start', 'stop', 'restart')
+# runumm setup, as the Setup page's buttons run it: no terminal to ask in, so
+# --defaults (install what is missing, build what is not built); setup all
+# asks nothing anyway
+SETUP_JOBS = {'setup': ['setup', '--defaults'], 'setup-all': ['setup', 'all']}
+# the Manager's own jobs, run as umm_manager.py --FLAG
+MANAGER_JOBS = {'install-window': '--install-window', 'install-desktop': '--install-desktop'}
+# under pythonw (UMM Manager.cmd) every console program would flash a window
+NO_WINDOW = {'creationflags': 0x08000000} if sys.platform == 'win32' else {}   # CREATE_NO_WINDOW
+LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1'
 LOG_LINES_MAX = 2000
+
+
+def console_python(exe: str = sys.executable) -> str:
+    """The Python to run runumm with: under pythonw (UMM Manager.cmd) the
+    python.exe beside it, so runumm and its agents get the usual one."""
+    path = Path(exe)
+    if path.name.lower() == 'pythonw.exe' and (path.parent / 'python.exe').exists():
+        return str(path.parent / 'python.exe')
+    return exe
 
 
 class Runumm:
     """runumm for one UMM folder: --json reads, and one action at a time."""
 
-    def __init__(self, folder: Path, python: str = sys.executable,
+    def __init__(self, folder: Path, python: Optional[str] = None,
                  config: Optional[str] = None) -> None:
         self.folder = folder
-        self.python = python
+        self.python = python or console_python()
         self.config = config
         self._lock = threading.Lock()
         self._job: Optional[dict] = None
@@ -69,7 +94,8 @@ class Runumm:
 
     def json(self, what: str, timeout: float = 30) -> dict:
         r = subprocess.run(self.command('--json', what), cwd=str(self.folder),
-                           capture_output=True, text=True, timeout=timeout, env=self.env())
+                           capture_output=True, text=True, timeout=timeout, env=self.env(),
+                           **NO_WINDOW)
         try:
             return json.loads(r.stdout)
         except ValueError:
@@ -97,6 +123,8 @@ class Runumm:
 
     def check(self, action: str, target: Optional[str]) -> Optional[str]:
         """Why this action may not run, or None."""
+        if action in SETUP_JOBS or action in MANAGER_JOBS:
+            return f"{action} takes no agent" if target else None
         if action not in ACTIONS:
             return f"unknown action '{action}'"
         if target is None:
@@ -119,19 +147,31 @@ class Runumm:
             if self._job and self._job['running']:
                 raise RuntimeError(f"busy: {self._job['title']} is still running")
             self._job_counter += 1
-            title = f"{action} {target}" if target else action
+            if action in SETUP_JOBS:
+                argv = self.command(*SETUP_JOBS[action])
+                title = ' '.join(SETUP_JOBS[action])
+            elif action in MANAGER_JOBS:
+                argv = [self.python, str(self.manager_script()), MANAGER_JOBS[action],
+                        '--folder', str(self.folder)]
+                title = action.replace('-', ' ')
+            else:
+                argv = self.command(action, *([target] if target else []))
+                title = f"{action} {target}" if target else action
             job = {'id': self._job_counter, 'title': title, 'running': True,
                    'code': None, 'lines': [], 'started': time.time()}
             self._job = job
-        args = [action] + ([target] if target else [])
-        threading.Thread(target=self._run_job, args=(job, args), daemon=True).start()
+        threading.Thread(target=self._run_job, args=(job, argv), daemon=True).start()
         return self.job_view(job)
 
-    def _run_job(self, job: dict, args: List[str]) -> None:
+    def manager_script(self) -> Path:
+        own = self.folder / 'umm_manager.py'
+        return own if own.exists() else HERE / 'umm_manager.py'
+
+    def _run_job(self, job: dict, argv: List[str]) -> None:
         try:
-            proc = subprocess.Popen(self.command(*args), cwd=str(self.folder),
+            proc = subprocess.Popen(argv, cwd=str(self.folder),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.STDOUT, env=self.env())
+                                    stderr=subprocess.STDOUT, env=self.env(), **NO_WINDOW)
             for raw in proc.stdout:
                 line = raw.decode('utf-8', errors='replace').rstrip()
                 if line.strip():
@@ -152,6 +192,33 @@ class Runumm:
     @staticmethod
     def job_view(job: dict) -> dict:
         return {k: (list(v) if k == 'lines' else v) for k, v in job.items()}
+
+    # ── setup ────────────────────────────────────────────────────────────────
+
+    def setup_check(self) -> dict:
+        """runumm setup check: what is installed and built (changes nothing)."""
+        r = subprocess.run(self.command('setup', 'check'), cwd=str(self.folder),
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           timeout=180, env=self.env(), **NO_WINDOW)
+        lines = [l.rstrip() for l in (r.stdout + r.stderr).splitlines()]
+        return {'code': r.returncode, 'lines': lines}
+
+    def manager_info(self) -> dict:
+        """The Manager itself: its window, and what the Setup page offers."""
+        vpy = venv_python(self.folder)
+        python = str(vpy) if vpy.exists() else self.python
+        linux = sys.platform.startswith('linux')
+        return {
+            'window': WINDOW['open'],
+            'system': sys.platform,
+            'python': self.python,
+            'window_python': python,
+            'webview': has_module(python, 'webview'),
+            'display': has_display(),
+            'linux_packages': LINUX_WINDOW_PACKAGES if linux else None,
+            'desktop_entry': str(desktop_entry_path()) if linux else None,
+            'desktop_installed': linux and desktop_entry_path().exists(),
+        }
 
     # ── agents that run in a terminal ────────────────────────────────────────
 
@@ -181,7 +248,7 @@ class Runumm:
                     'why': 'no desktop to open a terminal on (no DISPLAY)'}
         try:
             launch(argv, cwd=str(self.folder), stdin=subprocess.DEVNULL,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_WINDOW)
         except OSError as exc:
             return {'opened': False, 'command': typed, 'why': f'could not open a terminal: {exc}'}
         return {'opened': True, 'command': typed, 'terminal': argv[0]}
@@ -237,6 +304,159 @@ class Runumm:
         except OSError as exc:
             return {'file': path, 'lines': [], 'error': str(exc)}
         return {'file': path, 'lines': out[-lines:]}
+
+
+WINDOW = {'open': False}       # set once the Manager is in its own window
+
+
+def venv_python(folder: Path) -> Path:
+    """The UMM folder's own Python (.venv), where the window's pywebview goes."""
+    return folder / '.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
+
+
+def has_module(python: str, module: str) -> bool:
+    try:
+        return subprocess.run([python, '-c', f'import {module}'], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=60, **NO_WINDOW).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def has_display(env=os.environ) -> bool:
+    if sys.platform.startswith('linux'):
+        return bool(env.get('DISPLAY') or env.get('WAYLAND_DISPLAY'))
+    return True
+
+
+def install_window(folder: Path) -> int:
+    """pywebview into FOLDER/.venv (made with the system's packages visible,
+    as runumm setup makes it), so the Manager can open in a window."""
+    vpy = venv_python(folder)
+    if not vpy.exists():
+        print(f"Making a virtual environment in {folder / '.venv'}", flush=True)
+        r = subprocess.run([sys.executable, '-m', 'venv', '--system-site-packages',
+                            str(folder / '.venv')])
+        if r.returncode != 0 or not vpy.exists():
+            print("Could not make the virtual environment.", flush=True)
+            if sys.platform.startswith('linux'):
+                print("Install venv support with:  sudo apt-get install -y python3-venv", flush=True)
+            return 1
+    if sys.platform.startswith('linux') and not has_module(str(vpy), 'gi'):
+        print("On Linux the window needs system packages that only an administrator "
+              "can install. In a terminal:", flush=True)
+        print(f"  {LINUX_WINDOW_PACKAGES}", flush=True)
+        print("then press Install the app window again.", flush=True)
+        return 1
+    print(f"{vpy} -m pip install pywebview", flush=True)
+    r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'pywebview'])
+    if r.returncode != 0 or not has_module(str(vpy), 'webview'):
+        print("pip could not install pywebview: the Manager keeps opening in the browser.",
+              flush=True)
+        return 1
+    print("Installed. Close the Manager and open it again: it opens in its own window.",
+          flush=True)
+    return 0
+
+
+def desktop_entry_path() -> Path:
+    data = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')
+    return Path(data) / 'applications' / 'umm-manager.desktop'
+
+
+def install_desktop(folder: Path) -> int:
+    """Linux: UMM Manager in the applications menu, for this folder."""
+    launcher = folder / 'umm-manager'
+    icon = folder / 'umm_manager' / 'icon.png'
+    q = lambda p: '"' + str(p).replace('\\', '\\\\').replace('"', '\\"') + '"'
+    text = "\n".join([
+        '[Desktop Entry]', 'Type=Application', 'Name=UMM Manager',
+        'Comment=Start, stop and look after UMM', f'Exec={q(launcher)}', f'Path={folder}',
+        *( [f'Icon={icon}'] if icon.exists() else [] ),
+        'Terminal=false', 'Categories=Utility;Network;', '']) 
+    path = desktop_entry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding='utf-8')
+    path.chmod(0o755)
+    print(f"Added UMM Manager to the applications menu ({path}).", flush=True)
+    return 0
+
+
+def open_window(url: str, runumm: 'Runumm') -> bool:
+    """The Manager in its own window (pywebview), with menus.  False where
+    there is no pywebview or no desktop: then the browser it is.  Returns
+    when the window is closed."""
+    if not has_display():
+        return False
+    try:
+        import webview
+    except Exception:
+        return False
+    window = webview.create_window('UMM Manager', url, width=1180, height=800,
+                                   min_size=(760, 520))
+
+    def page(cmd: str):
+        return lambda: window.evaluate_js(f"window.ummMenu && ummMenu({json.dumps(cmd)})")
+
+    def console(path: str = ''):
+        def go():
+            try:
+                port = runumm.status().get('gui_port')
+            except Exception:
+                return
+            webbrowser.open(f"http://localhost:{port}{path}")
+        return go
+    menu = None
+    try:
+        from webview.menu import Menu, MenuAction, MenuSeparator
+        menu = [
+            Menu('UMM', [MenuAction('Start UMM', page('start')),
+                         MenuAction('Restart UMM', page('restart')),
+                         MenuAction('Stop UMM', page('stop')),
+                         MenuSeparator(),
+                         MenuAction('Open the console', console()),
+                         MenuAction('Open the Agents page', console('/agents'))]),
+            Menu('Go', [MenuAction('Home', page('page:home')),
+                        MenuAction('Agents', page('page:agents')),
+                        MenuAction('Setup', page('page:setup')),
+                        MenuAction('Logs', page('page:logs'))]),
+        ]
+    except Exception:
+        menu = None
+    WINDOW['open'] = True
+    try:
+        webview.start(menu=menu) if menu else webview.start()
+    except TypeError:                      # a pywebview without menus
+        webview.start()
+    return True
+
+
+# ── one Manager per UMM folder ───────────────────────────────────────────────
+
+def running_manager(folder: Path) -> Optional[str]:
+    """The address of a Manager already running for this folder, if any."""
+    note = folder / '.pids' / 'manager.json'
+    try:
+        d = json.loads(note.read_text(encoding='utf-8'))
+        import http.client
+        c = http.client.HTTPConnection('127.0.0.1', int(d['port']), timeout=2)
+        c.request('GET', '/api/job', headers={'Host': f"127.0.0.1:{d['port']}",
+                                              'X-UMM-Token': d['token']})
+        if c.getresponse().status == 200:
+            return f"http://127.0.0.1:{d['port']}/#token={d['token']}"
+    except Exception:
+        pass
+    return None
+
+
+def note_manager(folder: Path, port: int, token: str) -> Path:
+    pids = folder / '.pids'
+    pids.mkdir(exist_ok=True)
+    note = pids / 'manager.json'
+    fd = os.open(str(note), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w') as f:
+        json.dump({'pid': os.getpid(), 'port': port, 'token': token}, f)
+    return note
 
 
 # Linux terminals, first found wins; each takes the command its own way.
@@ -336,6 +556,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.status())
             elif url.path == '/api/validate':
                 self._json(200, self.runumm.json('validate'))
+            elif url.path == '/api/setup':
+                self._json(200, self.runumm.setup_check())
+            elif url.path == '/api/manager':
+                self._json(200, self.runumm.manager_info())
             elif url.path == '/api/job':
                 self._json(200, {'job': self.runumm.job()})
             elif url.path == '/api/log':
@@ -377,7 +601,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(409, {'error': str(exc)})
 
 
-def make_server(folder: Path, port: int = 0, python: str = sys.executable,
+def make_server(folder: Path, port: int = 0, python: Optional[str] = None,
                 config: Optional[str] = None, token: Optional[str] = None):
     """The Manager's server for this UMM folder (not yet serving), its token."""
     token = token or secrets.token_urlsafe(24)
@@ -400,6 +624,12 @@ def main() -> None:
                    help='Port on 127.0.0.1 (default: any free one)')
     p.add_argument('--no-browser', action='store_true',
                    help='Print the address instead of opening it')
+    p.add_argument('--browser', action='store_true',
+                   help='Open in the browser even when the window (pywebview) is installed')
+    p.add_argument('--install-window', action='store_true',
+                   help="Install pywebview into the folder's .venv, for a window of its own")
+    p.add_argument('--install-desktop', action='store_true',
+                   help='Linux: add UMM Manager to the applications menu')
     p.add_argument('--folder', default=str(HERE), metavar='DIR',
                    help='The UMM folder to manage (default: this one)')
     p.add_argument('--config', default=None, metavar='FILE',
@@ -408,17 +638,46 @@ def main() -> None:
     folder = Path(args.folder).expanduser().resolve()
     if not (folder / 'umm_ctl.py').exists():
         p.error(f"{folder} is not a UMM folder (no umm_ctl.py)")
+    if args.install_window:
+        sys.exit(install_window(folder))
+    if args.install_desktop:
+        sys.exit(install_desktop(folder))
+    other = running_manager(folder)
+    if other:
+        print(f"UMM Manager is already open for {folder}:\n  {other}", flush=True)
+        if not args.no_browser:
+            webbrowser.open(other)
+        return
     srv, token = make_server(folder, args.port, config=args.config)
     url = f"http://127.0.0.1:{srv.server_address[1]}/#token={token}"
+    note = note_manager(folder, srv.server_address[1], token)
     print(f"UMM Manager for {folder}")
     print(f"  {url}")
-    print("  (only this machine can open it; Ctrl-C stops the Manager, not UMM)", flush=True)
-    if not args.no_browser:
-        threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+    print("  (only this machine can open it; closing it stops the Manager, not UMM)", flush=True)
     try:
+        if not args.no_browser and not args.browser:
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            try:
+                windowed = open_window(url, srv.RequestHandlerClass.runumm)
+            except Exception as exc:          # no GUI to be had: the browser it is
+                print(f"  (no window: {exc})", flush=True)
+                windowed = WINDOW['open'] = False
+            if windowed:
+                return
+            webbrowser.open(url)
+            threading.Event().wait()           # the server thread does the work
+        if args.browser:
+            threading.Timer(0.5, webbrowser.open, args=(url,)).start()
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nUMM Manager stopped (UMM itself is left as it was).")
+    finally:
+        srv.shutdown() if WINDOW['open'] else None
+        try:
+            if json.loads(note.read_text(encoding='utf-8')).get('pid') == os.getpid():
+                note.unlink()
+        except (OSError, ValueError):
+            pass
 
 
 if __name__ == '__main__':

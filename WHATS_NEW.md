@@ -73,6 +73,16 @@ Startup Guide, section 1.6, has the details.
   and the send tool get **Open in Terminal**: a terminal window of their
   own (Terminal on macOS, the desktop's terminal on Linux, Windows Terminal
   or a Command Prompt on Windows). Startup Guide, section 2.6.
+- **The UMM Manager as an app**: `UMM Manager.app` (macOS),
+  `UMM Manager.cmd` (Windows) and `umm-manager` (Linux, and the
+  applications menu) open it with a double-click. Its Setup page runs
+  setup with progress (Set up, Set up everything) and installs its own
+  window (pywebview), with menus; without that it opens in the browser.
+  One Manager per UMM folder: opening it again brings up the one running.
+- **`runumm setup --defaults`** answers each question with its default
+  (install what is missing, build what is not built, rebuild nothing).
+  runumm setup also makes the Manager's launchers executable and, on
+  macOS, clears the download's quarantine mark from UMM Manager.app.
 - **Terminal agents show as running.** `runumm start parser` now keeps a
   pid file like a background agent, so `runumm status` shows it running
   and `runumm stop parser` stops it.
