@@ -139,9 +139,12 @@ class Transcriber:
         if isinstance(self.engine, ScriptEngine):
             return self.engine.text_for_chunk()
         frames = frames_of(c['audio'])
-        lead_frames, lead, last_seq, codec = self.tails.get(c['station'], ([], 0.0, 0, None))
-        if c['seq'] <= last_seq or c['codec'] != codec:
-            lead_frames, lead = [], 0.0          # a new source: nothing of the old in front
+        lead_frames, lead, last_seq, codec, end = self.tails.get(c['station'],
+                                                                 ([], 0.0, 0, None, 0.0))
+        if c['seq'] <= last_seq or c['codec'] != codec or abs(c['start'] - end) > 2.0:
+            # a new source, or a gap (the microphone's next recording, a
+            # reconnect): nothing of the old in front
+            lead_frames, lead = [], 0.0
         # keep the end of this chunk for the next one
         tail, secs = [], 0.0
         for frame, dur, _ in reversed(frames):
@@ -149,7 +152,8 @@ class Transcriber:
                 break
             tail.insert(0, frame)
             secs += dur
-        self.tails[c['station']] = (tail, secs, c['seq'], c['codec'])
+        self.tails[c['station']] = (tail, secs, c['seq'], c['codec'],
+                                    c['start'] + c['duration_ms'] / 1000)
         audio = b''.join(lead_frames) + c['audio']
         fd, path = tempfile.mkstemp(suffix='.aac' if c['codec'] == 'aac' else '.mp3')
         try:

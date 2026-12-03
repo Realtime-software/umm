@@ -10,6 +10,36 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.3.4 - not yet released
+
+### New
+
+- **A microphone that records when it hears a sound** (`radio-mic`, 5504
+  Mic), like a sound-triggered recorder: Wait for a sound at the trigger
+  level, keep a few seconds from before it, and record for a set length
+  (Timer) or while the sound lasts (Threshold), with trim and re-trigger.
+  The recordings are AudioChunks of a station of their own, so the
+  transcriber, player and clips work with them. A schedule is two timer
+  messages, `Mic,Wait` and `Mic,Finish`; Loud and Quiet messages let rules
+  react to a sound without recording it. `./runumm start mic` starts it with
+  the recorder, transcriber and player; it needs PyAV and numpy, which
+  `./runumm setup whisper` installs. Its tab shows the level against the
+  trigger, sets it up and sends the schedule.
+- **A recorder** (`radio-recorder`, 5505 Recorder) saves stations, the
+  microphone's recordings and clips to files in `~/UMM Recordings`: the
+  audio as it came, and what was said as `.txt` and `.srt` beside it.
+  `Recorder,Keep Int[index] 1` keeps a station, an hour a file;
+  `Recorder,Settings Int[days] 30` deletes files after a month.
+- The radio's field names (`Int[trigger]`, `Char[word]`) work in
+  `[startup.NAME]` lines and the send tool without `--project`: they are in
+  the top-level `project.conf`.
+
+### Fixed
+
+- The radio transcriber no longer puts the end of one recording in front of
+  the next: it adds the overlap only where a chunk follows on from the last.
+
+
 ## 1.3.3 - 3 December 2026
 
 ### New

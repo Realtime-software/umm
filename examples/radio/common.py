@@ -32,6 +32,13 @@ subscribers can match any of them by name wherever it is):
                   107 ClipMatch    Int[index] clip  Int[station]  Int[seq]
                                    Char[word]  Char[text]
 
+  5504 Mic        the microphone (mic.py): Wait, Record, Stop, Finish, Settings,
+                  MicStatus, Monitor in; MicState, Level, Loud, Quiet,
+                  RecordingStarted, RecordingEnded out, and its recordings as
+                  AudioChunks of a station of its own
+  5505 Recorder   saves stations to files (recorder.py): Keep, Drop, KeepClip,
+                  DropClip, Settings, RecorderStatus in; RecorderState, Saved out
+
 A chunk is a whole number of the stream's own frames, so chunks played one
 after another sound exactly like the stream: nothing is decoded or encoded.
 """
@@ -49,6 +56,8 @@ from umm.types.builtin import IntType, StringType, RawType, UTimeType
 MT_RADIO      = 5500
 MT_TRANSCRIPT = 5501
 MT_CLIP       = 5502
+MT_MIC        = 5504
+MT_RECORDER   = 5505
 
 AUDIO_CHUNK   = 101
 LISTEN        = 102     # to the capture agent: listen to this source
@@ -65,6 +74,29 @@ CLIP_LIST     = 104
 CLIP_AUDIO    = 105
 CLIP_TEXT     = 106
 CLIP_MATCH    = 107
+# Mic (5504)
+MIC_WAIT      = 101     # wait for a sound loud enough, then record
+MIC_RECORD    = 102     # record now
+MIC_STOP      = 103     # stop now: end a recording, stop listening
+MIC_FINISH    = 104     # let a recording end as usual, then stop listening
+MIC_SETTINGS  = 105     # change the settings
+MIC_STATUS    = 106     # say what you are doing
+MIC_STATE     = 107     # what it is doing
+MIC_MONITOR   = 108     # open the microphone for a while just to send its level
+MIC_LEVEL     = 110     # the level, every so often
+MIC_LOUD      = 111     # the sound reached the trigger level
+MIC_QUIET     = 112     # and has been quiet for the countdown since
+MIC_STARTED   = 113     # a recording started
+MIC_ENDED     = 114     # a recording ended
+# Recorder (5505)
+REC_KEEP      = 101     # save a station's audio and transcripts
+REC_DROP      = 102     # stop saving a station
+REC_KEEP_CLIP = 103     # save a clip
+REC_DROP_CLIP = 104
+REC_SETTINGS  = 105     # how long to keep files
+REC_STATUS    = 106
+REC_STATE     = 107     # JSON: what it is saving, and the latest files
+REC_SAVED     = 108     # a file is finished
 
 # Application meta words (named in examples/radio/radio.conf [meta])
 META_SEQ       = 1100   # Int: chunk number, from 1, per capture run
@@ -82,6 +114,27 @@ META_LOOP      = 1111   # Bool: play a file again when it ends
 META_STATE     = 1112   # Char: what the capture agent is doing
 META_STATION_NAME = 1113  # Char: the station's own name for itself
 META_COUNTRY   = 1114   # Char: a country's name or two-letter code, for Search
+# the microphone agent (mic.py) and the recorder (recorder.py)
+META_TRIGGER   = 1115   # Int: the level (0-100) that starts a recording
+META_MODE      = 1116   # Char: timer or threshold
+META_LENGTH    = 1117   # Int: seconds a Timer recording lasts (0: until stopped)
+META_THRESHOLD = 1118   # Int: the level that keeps a Threshold recording going
+META_COUNTDOWN = 1119   # Int: seconds of quiet that end a Threshold recording
+META_PRE       = 1120   # Int: seconds kept from before the trigger
+META_TRIM      = 1121   # Int: seconds after the last sound that end a recording
+META_RETRIGGER = 1122   # Bool: wait for the next sound when a recording ends
+META_EVERY     = 1123   # Int: ms between Level messages (0: none)
+META_DEVICE    = 1124   # Char: the microphone (default, a device, or file:NAME)
+META_LEVEL     = 1125   # Int: the sound level, 0 (silence) to 100 (loudest)
+META_RUN       = 1126   # Int: a run: the recordings of one Wait or Record
+META_NUMBER    = 1127   # Int: a recording's number in its run
+META_CAUSE     = 1128   # Char: what started a recording: trigger or hand
+META_WHY       = 1129   # Char: what ended it: timer, quiet, trim, stop, finish, ended
+META_SECONDS   = 1130   # Int: seconds (Monitor's length)
+META_FILE      = 1131   # Char: a file the recorder saved, inside its folder
+META_DAYS      = 1132   # Int: days the recorder keeps files (0: always)
+META_MINUTES   = 1133   # Int: minutes of a station in one file
+META_CLIP      = 1134   # Int: a clip number, for the recorder
 
 INT, CHAR, RAW, UTIME = IntType(), StringType(), RawType(), UTimeType()
 
@@ -136,6 +189,38 @@ def chunk_from(f: dict) -> Optional[dict]:
             'bitrate': f.get(('Int', META_BITRATE), 0),
             'codec': f.get(('Char', META_CODEC), ''),
             'title': f.get(('Char', META_TITLE), ''), 'audio': audio}
+
+
+# ── sending from threads ───────────────────────────────────────────────────────
+
+class Outbox:
+    """Sends messages in order on a thread of its own, so an agent can send
+    while it holds its own lock: agent.send from another thread waits for the
+    agent's event loop, which may itself be waiting for that lock."""
+
+    def __init__(self, agent, say=print) -> None:
+        import queue
+        import threading
+        self.agent, self.say = agent, say
+        self.q = queue.Queue()
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def send(self, **kw) -> None:
+        self.q.put(kw)
+
+    def run(self) -> None:
+        while True:
+            kw = self.q.get()
+            try:
+                self.agent.send(**kw)
+            except Exception as exc:
+                self.say(f"send failed: {exc}")
+            finally:
+                self.q.task_done()
+
+    def flush(self) -> None:
+        """Wait until everything queued has gone (for tests, and on stopping)."""
+        self.q.join()
 
 
 # ── frames ─────────────────────────────────────────────────────────────────────

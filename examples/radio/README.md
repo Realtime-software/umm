@@ -1,8 +1,9 @@
 # Internet radio as messages
 
-Four agents that turn an internet radio station into UMM messages, play it
-back, write down what is said, and send you the audio when a word you asked
-for is mentioned.
+Agents that turn an internet radio station into UMM messages, play it back,
+write down what is said, send you the audio when a word you asked for is
+mentioned, and save it to files; and a microphone that records when it hears
+a sound, which the same agents play, write down and save.
 
     capture  ->  AudioChunk (10 s each)  ->  player       (one unbroken stream)
                         |
@@ -18,6 +19,12 @@ for is mentioned.
 | player.py | listens | Puts the chunks back together and plays them on a web page (http://localhost:8900/), to a file, or into a program |
 | transcriber.py | 5501 Transcript | Whisper, on this machine: one Transcript per chunk |
 | clipper.py | 5502 Clip | Keeps the last five minutes; on a match, sends the audio from before it to after it |
+| recorder.py | 5505 Recorder | Saves the stations and clips it is told to keep to files, with their transcripts (.txt and .srt) |
+| mic.py | 5504 Mic | A microphone that records when it hears a sound, as AudioChunks of a station of its own (100) |
+
+`./runumm start radio` starts the first five; `./runumm start mic` starts the
+microphone with the recorder, the transcriber and the player (see "The
+microphone and the recorder" below).
 
 
 ## Run it
@@ -138,6 +145,76 @@ send tool.
 
 A Transcript has the same station, seq and start as its AudioChunk, so the
 two can be put side by side, logged by the database agent, or replayed.
+
+    5504,101 Wait         [settings]  wait for a sound at the trigger level, then record
+    5504,102 Record       [settings]  record now
+    5504,103 Stop         end a recording now, stop listening
+    5504,104 Finish       let a recording end as usual, then stop listening
+    5504,105 Settings     settings: Int[trigger] Char[mode] Int[length] Int[threshold]
+                          Int[countdown] Int[pre] Int[trim] Bool[retrigger] Int[station]
+                          Int[duration-ms] Int[bitrate] Int[every] Char[device]
+    5504,106 MicStatus    (the answer is 107 MicState: Char[state], run, number, JSON)
+    5504,108 Monitor      [Int[seconds]]  open the microphone just to send its level
+    5504,110 Level        Int[index] station  Int[level]  Int[trigger]  Char[state]
+    5504,111 Loud         Int[index] station  Int[level]
+    5504,112 Quiet        Int[index] station
+    5504,113 RecordingStarted  Int[index] station  Int[run]  Int[number]  Char[cause]
+                          Int[level]  UTime[start]  Int[pre]
+    5504,114 RecordingEnded    Int[index] station  Int[run]  Int[number]  Char[why]
+                          Int[duration-ms]
+    5505,101 Keep         Int[index] station  [Int[minutes]]
+    5505,102 Drop         [Int[index] station]
+    5505,103 KeepClip     Int[index] clip
+    5505,104 DropClip     [Int[index] clip]
+    5505,105 Settings     Int[days]   delete files older than that (0: keep them)
+    5505,106 RecorderStatus  (the answer is 107 RecorderState, JSON)
+    5505,108 Saved        Char[file]  Int[index] station or clip  UTime[start]
+                          Int[duration-ms]
+
+The field names are in radio.conf and, for [startup.NAME] lines and the send
+tool without --project, in the top-level project.conf.
+
+
+## The microphone and the recorder
+
+mic.py works like a sound-triggered recorder.  Told to Wait, it opens the
+microphone, keeps the last few seconds (Int[pre]), and when the level reaches
+Int[trigger] it starts a recording with them.  In Timer mode the recording
+lasts Int[length] seconds (0: until Stop or Finish); in Threshold mode it lasts
+until the level has stayed below Int[threshold] for Int[countdown] seconds.
+Int[trim] ends one that many seconds after the last sound.  With
+Bool[retrigger] it waits for the next sound afterwards, numbering the
+recordings of one Wait as a run (R3-1, R3-2 ...); Finish lets the current one
+end as usual and closes the microphone, Stop ends it at once.  Settings in a
+Wait or Record are for that session only, so a schedule is two timer messages:
+
+    Timer,Request UTime[start] 22:00 Int[days] 1 Msg{Mic,Wait Bool[retrigger] true}
+    Timer,Request UTime[start] 06:00 Int[days] 1 Msg{Mic,Finish}
+
+The level is the sound's RMS in dBFS plus 100: about 0 for silence, 100 for the
+loudest the microphone takes.  It is relative, so set the trigger against what
+the Mic tab on the agents page shows (Monitor opens the microphone just for
+that).  The recordings go out as AudioChunks of Int[station] (100), titled with
+their run and number, encoded as MP3 by PyAV; RecordingStarted and
+RecordingEnded mark them, and Loud and Quiet say when it heard something,
+recording or not.
+
+It needs PyAV and numpy (runumm setup whisper installs both, and runumm gives
+it that Python).  It reads the microphone with PyAV on a Mac and with arecord
+on Linux.  Char[device] chooses the microphone: ":1" on a Mac, "plughw:1,0" on
+Linux; "file:NAME" plays a file from the folder given with --files as if it
+were the microphone, for trying settings out.
+
+recorder.py writes what it is told to Keep into --dir (default ~/UMM
+Recordings), and nowhere else:
+
+    station-1/2026-12-03/14.00.00.mp3            a radio station, Int[minutes] a file
+    station-100/2026-12-03/22.41.07 R3-2.mp3     the microphone: a file a recording
+    clip-7/2026-12-03/09.15.40.mp3               a clip
+
+with a .txt (each line with its time) and an .srt (subtitles) beside each.  A
+new title in a microphone station's chunks, or a gap of 30 seconds in any
+station, starts a new file.  Saved announces each finished file.
 
 
 ## How it works
