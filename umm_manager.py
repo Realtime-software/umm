@@ -28,9 +28,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import secrets
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 import threading
@@ -44,6 +46,8 @@ from urllib.parse import parse_qs, urlsplit
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
 ACTIONS = ('start', 'stop', 'restart')
+NODES_EVERY = 10.0         # seconds between asking the router which nodes answer
+NODE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
 # runumm setup, as the Setup page's buttons run it: no terminal to ask in, so
 # --defaults (install what is missing, build what is not built); setup all
 # asks nothing anyway
@@ -106,6 +110,10 @@ class Runumm:
         self._job_counter = 0
         self._status: Optional[dict] = None
         self._status_at = 0.0
+        self._nodes: Dict[tuple, dict] = {}     # (node, host): last answer and when
+        self._nodes_at = 0.0
+        self._nodes_busy = False
+        self._nodes_error: Optional[str] = None
 
     def command(self, *args: str) -> List[str]:
         cmd = [self.python, str(self.folder / 'umm_ctl.py')]
@@ -193,6 +201,71 @@ class Runumm:
             self._status, self._status_at = data, time.time()
         return data
 
+    # ── other nodes ──────────────────────────────────────────────────────────
+
+    def nodes(self, fresh: bool = False) -> dict:
+        """The other machines' supervisors on this router (runumm --json
+        nodes), as last heard: asked again in the background every
+        NODES_EVERY seconds, or now when fresh.  A node that stops answering
+        stays in the list, with when it was last heard from."""
+        st = self.status(max_age=5)
+        here = (st.get('node') or '').lower()
+        with self._lock:
+            # a node asks the main node's router; the main node, its own
+            reachable = st.get('router', {}).get('running') or st.get('main') is False
+            due = fresh or time.time() - self._nodes_at >= NODES_EVERY
+            if not reachable:
+                for e in self._nodes.values():
+                    e['answering'] = False
+            elif due and not self._nodes_busy:
+                self._nodes_busy = True
+                threading.Thread(target=self._ask_nodes, daemon=True).start()
+            out = []
+            for (node, host), e in sorted(self._nodes.items()):
+                if node == here and host == socket.gethostname():
+                    continue                  # this machine: its own status says more
+                out.append(dict(e))
+            return {'here': st.get('node'), 'nodes': out, 'checked': self._nodes_at or None,
+                    'checking': self._nodes_busy, 'error': self._nodes_error}
+
+    def _ask_nodes(self) -> None:
+        try:
+            found = self.json('nodes', timeout=30)
+            if not isinstance(found, list):
+                raise RuntimeError('runumm nodes gave no list')
+            now = time.time()
+            with self._lock:
+                seen = set()
+                for e in found:
+                    key = ((e.get('node') or '').lower(), e.get('host') or '')
+                    seen.add(key)
+                    self._nodes[key] = {**e, 'seen': now, 'answering': True}
+                for key, e in self._nodes.items():
+                    if key not in seen:
+                        e['answering'] = False
+                self._nodes_error = None
+        except Exception as exc:
+            with self._lock:
+                for e in self._nodes.values():
+                    e['answering'] = False
+                self._nodes_error = str(exc).splitlines()[-1] if str(exc) else 'runumm nodes failed'
+        finally:
+            with self._lock:
+                self._nodes_at, self._nodes_busy = time.time(), False
+
+    def node_targets(self, node: str) -> Optional[Dict[str, dict]]:
+        """Agents and groups on another node, from its last answer, or None
+        when no node of that name has answered."""
+        with self._lock:
+            e = next((e for (n, _), e in self._nodes.items() if n == node.lower()), None)
+        if e is None:
+            return None
+        rep = e.get('report') or {}
+        out = {a['name']: a for a in rep.get('agents', []) if a.get('name')}
+        for g in rep.get('groups', []):
+            out.setdefault(g['name'], {'group': True, **g})
+        return out
+
     # ── actions ──────────────────────────────────────────────────────────────
 
     def known_targets(self) -> Dict[str, dict]:
@@ -203,8 +276,11 @@ class Runumm:
             out.setdefault(g['name'], {'group': True, **g})
         return out
 
-    def check(self, action: str, target: Optional[str]) -> Optional[str]:
+    def check(self, action: str, target: Optional[str],
+              node: Optional[str] = None) -> Optional[str]:
         """Why this action may not run, or None."""
+        if node is not None:
+            return self.check_node(action, target, node)
         if action in SETUP_JOBS or action in MANAGER_JOBS:
             return f"{action} takes no agent" if target else None
         if action not in ACTIONS:
@@ -220,9 +296,28 @@ class Runumm:
                     f"(./runumm start {target})")
         return None
 
-    def run(self, action: str, target: Optional[str] = None) -> dict:
-        """Start a runumm action in the background; its output is the job's."""
-        why = self.check(action, target)
+    def check_node(self, action: str, target: Optional[str], node: str) -> Optional[str]:
+        if not NODE_NAME.match(node):
+            return f"'{node}' is not a node name"
+        if action not in ACTIONS:
+            return f"'{action}' is not for another node (start, stop or restart)"
+        if not target:
+            return f"{action} on {node} needs an agent or group"
+        known = self.node_targets(node)
+        if known is None:
+            return f"no node named '{node}' has answered"
+        if target not in known:
+            return f"no agent or group named '{target}' on {node}"
+        a = known[target]
+        if a.get('foreground') and action != 'stop':
+            return f"{target} runs in a terminal: start it on {node} itself"
+        return None
+
+    def run(self, action: str, target: Optional[str] = None,
+            node: Optional[str] = None) -> dict:
+        """Start a runumm action in the background; its output is the job's.
+        With node, runumm --node NODE asks that machine's supervisor."""
+        why = self.check(action, target, node)
         if why:
             raise ValueError(why)
         with self._lock:
@@ -236,11 +331,14 @@ class Runumm:
                 argv = [self.python, str(self.manager_script()), MANAGER_JOBS[action],
                         '--folder', str(self.folder)]
                 title = action.replace('-', ' ')
+            elif node:
+                argv = self.command('--node', node, action, target or '')
+                title = f"--node {node} {action} {target}"
             else:
                 argv = self.command(action, *([target] if target else []))
                 title = f"{action} {target}" if target else action
             job = {'id': self._job_counter, 'title': title, 'running': True,
-                   'code': None, 'lines': [], 'started': time.time()}
+                   'code': None, 'lines': [], 'started': time.time(), 'node': node}
             self._job = job
         threading.Thread(target=self._run_job, args=(job, argv), daemon=True).start()
         return self.job_view(job)
@@ -259,6 +357,7 @@ class Runumm:
                 if line.strip():
                     job['lines'].append(line)
             job['code'] = proc.wait()
+            proc.stdout.close()
         except Exception as exc:
             job['lines'].append(f"[Manager] could not run runumm: {exc}")
             job['code'] = -1
@@ -266,6 +365,8 @@ class Runumm:
             job['running'] = False
             with self._lock:
                 self._status = None           # what changed shows at once
+                if job.get('node'):
+                    self._nodes_at = 0.0      # and on the other node
 
     def job(self) -> Optional[dict]:
         with self._lock:
@@ -647,6 +748,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.json('show'))
             elif url.path == '/api/manager':
                 self._json(200, self.runumm.manager_info())
+            elif url.path == '/api/nodes':
+                self._json(200, self.runumm.nodes(fresh=bool(q.get('fresh'))))
             elif url.path == '/api/job':
                 self._json(200, {'job': self.runumm.job()})
             elif url.path == '/api/log':
@@ -688,8 +791,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         try:
             target = body.get('target') or None
+            node = body.get('node') or None
             self._json(200, {'job': self.runumm.run(str(body.get('action')),
-                                                    str(target) if target else None)})
+                                                    str(target) if target else None,
+                                                    str(node) if node else None)})
         except ValueError as exc:
             self._json(400, {'error': str(exc)})
         except RuntimeError as exc:

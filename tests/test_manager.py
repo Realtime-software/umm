@@ -465,5 +465,84 @@ foreground = true
             self.assertEqual(opened[0][-1], str(self.d / 'umm.local.conf'))
 
 
+class StubRunumm(umm_manager.Runumm):
+    """runumm answers made up here: this machine is node 'mac', and the
+    router has 'mac' and 'pi' on it."""
+    def __init__(self, found):
+        super().__init__(ROOT, python=sys.executable)
+        self.found, self.argv = found, None
+
+    def json(self, what, timeout=30):
+        if what == 'status':
+            return {'node': 'mac', 'main': True, 'router': {'running': True}, 'agents': []}
+        return list(self.found)
+
+    def _run_job(self, job, argv):
+        self.argv = argv
+        job['running'], job['code'] = False, 0
+
+
+PI = {'node': 'pi', 'host': 'raspberrypi', 'release': '1.3.4',
+      'report': {'node': 'pi', 'mode': 'restricted', 'groups': [{'name': 'house', 'agents': ['relays']}],
+                 'agents': [{'name': 'relays', 'state': 'stopped', 'mtype': 1300},
+                            {'name': 'monitor', 'state': 'stopped', 'foreground': True}]}}
+
+
+class NodesInManagerTest(unittest.TestCase):
+    """The Manager's view of the other nodes (stage 2 of the nodes design):
+    runumm --json nodes, asked in the background; this machine left out;
+    a node that stops answering kept, with when it was last heard from;
+    Start / Stop / Restart sent with runumm --node, for that node's own
+    agents and groups only."""
+
+    def setUp(self):
+        fd, self.prefs = tempfile.mkstemp(suffix='.json')
+        os.close(fd)
+        os.environ['UMM_MANAGER_PREFS'] = self.prefs
+        me = {'node': 'mac', 'host': umm_manager.socket.gethostname(), 'report': {}}
+        self.rn = StubRunumm([me, PI])
+
+    def tearDown(self):
+        os.environ.pop('UMM_MANAGER_PREFS', None)
+        os.unlink(self.prefs)
+
+    def nodes(self):
+        self.rn.nodes(fresh=True)
+        end = time.time() + 10
+        while self.rn._nodes_busy and time.time() < end:
+            time.sleep(0.05)
+        return self.rn.nodes()
+
+    def test_other_nodes_and_not_this_one(self):
+        d = self.nodes()
+        self.assertEqual(d['here'], 'mac')
+        self.assertEqual([e['node'] for e in d['nodes']], ['pi'])
+        self.assertTrue(d['nodes'][0]['answering'])
+        seen = d['nodes'][0]['seen']
+        self.rn.found = []                           # pi stops answering
+        d = self.nodes()
+        self.assertFalse(d['nodes'][0]['answering'])
+        self.assertEqual(d['nodes'][0]['seen'], seen)
+
+    def test_actions_on_another_node(self):
+        self.nodes()
+        job = self.rn.run('start', 'relays', node='pi')
+        self.assertEqual(job['title'], '--node pi start relays')
+        self.assertEqual(self.rn.argv[-4:], ['--node', 'pi', 'start', 'relays'])
+        self.rn.run('stop', 'house', node='pi')               # a group of pi's
+        self.assertEqual(self.rn.argv[-4:], ['--node', 'pi', 'stop', 'house'])
+        for action, target, node, says in [
+                ('start', 'relays', 'gamma', "no node named 'gamma'"),
+                ('start', 'nothing', 'pi', "no agent or group named 'nothing' on pi"),
+                ('start', '--debug', 'pi', 'no agent or group'),
+                ('start', 'monitor', 'pi', 'runs in a terminal'),
+                ('setup', None, 'pi', 'not for another node'),
+                ('start', None, 'pi', 'needs an agent or group'),
+                ('start', 'relays', '-x', 'not a node name')]:
+            with self.assertRaises(ValueError) as cm:
+                self.rn.run(action, target, node=node)
+            self.assertIn(says, str(cm.exception), (action, target, node))
+
+
 if __name__ == '__main__':
     unittest.main()

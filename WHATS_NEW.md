@@ -101,6 +101,8 @@ Startup Guide, section 1.6, has the details.
   own configuration. Each machine's supervisor sends the startup
   messages of its own agents. `runumm nodes` shows each machine's agents
   with their mtypes and warns when two machines' agents share one.
+  The Manager's Agents page has a section for each machine, with Start,
+  Stop and Restart there too; Home lists the machines.
   Startup Guide, section 6.1.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).

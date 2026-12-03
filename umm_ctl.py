@@ -2726,6 +2726,8 @@ def status_data(cfg: Config) -> dict:
             'log_file': log_file,
             'gui_port': cfg.gui_port,
             'config': [str(p) for p in cfg.config_files],
+            'node': node_name(cfg),
+            'main': router_here(cfg),       # False: a node, on another machine's router
             'router': {'host': cfg.router, 'port': cfg.port, 'id': cfg.router_id,
                        'running': bool(router and router.status() == 'running')},
             'mode': mode_data(cfg),

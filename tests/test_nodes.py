@@ -255,6 +255,32 @@ class NodesTest(unittest.TestCase):
             self.assertEqual(got['code'], nodes.CODE_REFUSED, (action, name, got))
             self.assertIn(says, got['text'], (action, name))
 
+    def test_manager_sees_and_starts_on_another_node(self):
+        # The Manager on alpha (stage 2): beta in its list, alpha (here) not;
+        # Start and Stop on beta's agent by runumm --node beta.
+        import umm_manager
+        os.environ['UMM_MANAGER_PREFS'] = str(self.base / 'prefs.json')    # not the user's
+        try:
+            rn = umm_manager.Runumm(ROOT, python=sys.executable,
+                                    config=str(self.dirs['alpha'] / 'umm.conf'))
+            st = rn.status()
+            self.assertEqual(st['node'], 'alpha')
+            # the test's router has no pid file of alpha's: say it runs
+            rn.status = lambda max_age=1.0: {**st, 'router': {**st['router'], 'running': True}}
+            rn.nodes(fresh=True)
+            self.assertTrue(wait_until(lambda: not rn._nodes_busy, 30))
+            d = rn.nodes()
+            self.assertEqual([e['node'] for e in d['nodes']], ['beta'], d)
+            for action, state in (('start', 'running'), ('stop', 'stopped')):
+                rn.run(action, 'sleeper', node='beta')
+                self.assertTrue(wait_until(lambda: not rn.job()['running'], 120))
+                job = rn.job()
+                self.assertEqual(job['code'], 0, job['lines'])
+                self.assertEqual(self.state('beta'), state)
+            self.assertEqual(self.state('alpha'), 'stopped')
+        finally:
+            os.environ.pop('UMM_MANAGER_PREFS', None)
+
     def test_runumm_node_from_another_folder(self):
         r = self.runumm('alpha', '--node', 'beta', 'status')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
