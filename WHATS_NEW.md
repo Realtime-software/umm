@@ -14,6 +14,22 @@ Startup Guide, section 1.6, has the details.
 
 ### New
 
+- **Open and Restricted modes.** `UMM_RESTRICTED_MODE=OPEN` in the
+  environment (then `./runumm restart`) is for a computer you control: every agent may send
+  everything, there are no identities, and the web console is open to your
+  network with full control, or with a password (`./runumm console-password`).
+  Restricted (`RESTRICTED`, or the variable not set) works as before;
+  `./runumm mode` shows which is in use. Switching
+  changes nothing else: `[permissions]`, identities and keys stay in their
+  files, unenforced in Open mode, and `runumm status` says so. Open mode keeps
+  StartAgent off, umm_cmd's allow list and the console's own-page check. On
+  Windows UMM works only in Open mode, and says so.
+- **Bridges and the modes.** A bridge passes on senders' tiers only from a
+  router that checks identities: router B if it proved an identity there,
+  its own router unless that is in Open mode (`--open-a`): what comes from
+  any other counts as tier open. `open_bridges = no` in `[settings]` is full
+  security: in Restricted mode runumm then starts a bridge only with
+  `--identity-b`, so it joins Restricted systems only.
 - **A microphone that records when it hears a sound** (`radio-mic`, 5504
   Mic), like a sound-triggered recorder: Wait for a sound at the trigger
   level, keep a few seconds from before it, and record for a set length

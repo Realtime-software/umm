@@ -297,6 +297,7 @@ class ClientSession:
         # Security: where the browser is, and who it has logged in as
         self.remote   = False                 # not on this machine
         self.identity: Optional[str] = None   # logged in as (a password identity)
+        self.unlocked = False                 # Open mode: gave the console password
         self._proof_wait: Optional[tuple] = None   # (Event, [proof]) during a login
         self.login_error = ''
 
@@ -560,12 +561,17 @@ class ClientSession:
 class GUIServer:
     def __init__(self, umm_host: str, umm_port: int, gui_port: int,
                  mtype: int = int(MType.GUI), permanent: bool = False,
-                 gui_host: str = 'localhost', auth_port: int = 5310) -> None:
+                 gui_host: str = 'localhost', auth_port: int = 5310,
+                 mode: str = 'restricted', password_hash: str = '') -> None:
         self.umm_host  = umm_host
         self.umm_port  = umm_port
         self.gui_port  = gui_port
         self.gui_host  = gui_host     # interface the console listens on
         self.auth_port = auth_port    # the authenticated link, for console logins
+        # Open mode (security design §11): no identities; a remote console has
+        # full control, unless a console password is set and not yet given
+        self.mode      = mode
+        self.password_hash = password_hash if mode == 'open' else ''
         self.mtype     = mtype        # each browser session's agent uses this
         self.permanent = permanent
         # One ClientSession per connected WebSocket.
@@ -639,7 +645,38 @@ class GUIServer:
 
     def _who(self, session: 'ClientSession') -> dict:
         return {"identity": session.identity, "remote": session.remote,
-                "watch_only": session.remote and not session.identity}
+                "watch_only": self._watch_only(session),
+                "mode": self.mode, "password": bool(self.password_hash),
+                "unlocked": session.unlocked}
+
+    def _watch_only(self, session: 'ClientSession') -> bool:
+        """A console that may watch but not act: from another machine, without
+        a login (Restricted) or without the console password (Open, if set)."""
+        if not session.remote:
+            return False
+        if self.mode == 'open':
+            return bool(self.password_hash) and not session.unlocked
+        return not session.identity
+
+    async def _unlock(self, session: 'ClientSession', password: str) -> None:
+        """Open mode: check the console password against its hash."""
+        from umm.core.console_password import check
+        if not self.password_hash:
+            await self._send_to(session.ws, {"type": "unlock_result", "ok": True,
+                                             "msg": "no console password is set"})
+            return
+        good = await asyncio.get_event_loop().run_in_executor(
+            None, check, password, self.password_hash)
+        if not good:
+            logger.warning("Session %s: wrong console password", session.name)
+            await asyncio.sleep(1.0)          # slows guessing
+            await self._send_to(session.ws, {"type": "unlock_result", "ok": False,
+                                             "msg": "wrong password"})
+            return
+        session.unlocked = True
+        logger.info("Session %s unlocked with the console password", session.name)
+        await self._send_to(session.ws, {"type": "unlock_result", "ok": True})
+        await self._send_status(session, session.connected)
 
     async def handle_cmd(self, cmd: dict, session: 'ClientSession') -> None:
         action = cmd.get("action")
@@ -656,6 +693,17 @@ class GUIServer:
                     pass
                 wait[0].set()
             return
+        if action == "unlock":
+            asyncio.ensure_future(self._unlock(session, str(cmd.get("password", ""))))
+            return
+        if action == "lock":
+            session.unlocked = False
+            await self._send_status(session, session.connected)
+            return
+        if action in ("login", "logout") and self.mode == 'open':
+            await self._send_to(ws, {"type": "login_result", "ok": False, "msg":
+                "UMM is in Open mode: there are no identities to log in as"})
+            return
         if action == "login":
             # run beside the command loop: it must go on reading, to receive
             # the browser's login_proof while the login waits for it
@@ -671,11 +719,13 @@ class GUIServer:
             await self._send_status(session, ok)
             return
         if action in self.ACTING and session.remote and \
-                (action in ("connect", "disconnect") or not session.identity):
+                (action in ("connect", "disconnect") or self._watch_only(session)):
             await self._send_to(ws, {"type": "error", "msg":
-                "This console is on another machine: log in to send messages"
-                if action not in ("connect", "disconnect") else
-                "The router can only be changed from the console's own machine"})
+                "The router can only be changed from the console's own machine"
+                if action in ("connect", "disconnect") else
+                "This console is on another machine: give the console password to send messages"
+                if self.mode == 'open' else
+                "This console is on another machine: log in to send messages"})
             return
 
         if action == "connect":
@@ -1358,9 +1408,17 @@ class GUIServer:
         local = bind in ('localhost', '127.0.0.1', '::1')
         print(f"\nUMM GUI ready  ->  http://localhost:{self.gui_port}"
               f"   (websockets {getattr(websockets, '__version__', '?')})")
-        print("Listening on   ->  " + ('this machine only (gui_host = localhost)' if local
-              else f"{bind or 'every interface'} — open to the network: other machines may watch, "
-                 f"and act only after logging in with a password identity"))
+        if local:
+            where = 'this machine only (gui_host = localhost)'
+        elif self.mode == 'open':
+            where = (f"{bind or 'every interface'} — Open mode: other machines may use it"
+                     + (" after giving the console password" if self.password_hash
+                        else ", with no password"))
+        else:
+            where = (f"{bind or 'every interface'} — open to the network: other machines may "
+                     f"watch, and act only after logging in with a password identity")
+        print(f"Mode           ->  {self.mode.capitalize()}")
+        print("Listening on   ->  " + where)
         print(f"UMM Router     ->  {self.umm_host}:{self.umm_port}")
         print("Each browser tab connects as its own UMM agent.\n")
 
@@ -1382,7 +1440,18 @@ def main() -> None:
                    help='The authenticated link (umm_link --auth) used for console logins')
     p.add_argument('--gui-host', default='localhost', metavar='HOST',
                    help="Interface the console listens on (default: localhost, this "
-                        "machine only; 'all' for every interface — UMM has no login yet)")
+                        "machine only; 'all' for every interface)")
+    import os
+    p.add_argument('--mode', choices=['open', 'restricted'],
+                   default='open' if os.environ.get('UMM_RESTRICTED_MODE', '').strip().lower()
+                   == 'open' else 'restricted',
+                   help='Open: no logins, a remote console has full control (unless '
+                        '--password-file); Restricted: remote consoles watch until they '
+                        'log in with a password identity')
+    p.add_argument('--password-file', metavar='FILE',
+                   default=os.environ.get('UMM_CONSOLE_PASSWORD_FILE') or None,
+                   help='Open mode: the console password\'s scrypt hash '
+                        '(runumm console-password makes it)')
     p.add_argument('--names',    default=None,
                    help='Extra names file to load (in addition to umm_names.conf)')
     p.add_argument('--project',  default=None, action='append', metavar='FILE',
@@ -1404,9 +1473,20 @@ def main() -> None:
                 logger.warning('project %s: %s', pf, w)
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
+    password_hash = ''
+    if args.password_file:
+        from umm.core.console_password import valid
+        try:
+            password_hash = Path(args.password_file).read_text(encoding='utf-8').strip()
+        except OSError as exc:
+            p.error(f"--password-file: {exc}")
+        if not valid(password_hash):
+            p.error(f"--password-file {args.password_file}: not a console password hash "
+                    f"(runumm console-password makes one)")
     server = GUIServer(args.host, args.port, args.gui_port,
                        mtype=args.type, permanent=args.permanent,
-                       gui_host=args.gui_host, auth_port=args.auth_port)
+                       gui_host=args.gui_host, auth_port=args.auth_port,
+                       mode=args.mode, password_hash=password_hash)
     try:
         asyncio.run(server.serve())
     except KeyboardInterrupt:

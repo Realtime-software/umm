@@ -571,6 +571,16 @@ class Config:
     log_dir:       Path          = Path('logs')
     gui_port:      int           = 8765
     gui_host:      str           = 'localhost'  # console interface; 'all' = every one
+    gui_host_set:  bool          = False        # gui_host given, rather than the mode's default
+    # Open or Restricted (security design §11), from the environment
+    # variable UMM_RESTRICTED_MODE: Open ignores [permissions], identities and
+    # sealing; Restricted (the default) enforces them
+    mode:          str           = 'restricted'
+    mode_error:    str           = ''           # a mode that cannot run here
+    mode_note:     str           = ''           # e.g. an unknown value, ignored
+    mode_in_file:  bool          = False        # 'mode =' in [settings]: not used
+    open_bridges:  bool          = True         # Restricted: bridges to Open routers allowed
+    console_password: str        = ''           # Open mode console: scrypt hash, or ''
     auth_port:     int           = 5310   # the authenticated link (umm_link --auth)
     python:        str           = sys.executable   # the Python running runumm
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
@@ -783,6 +793,48 @@ class Config:
                            f"sends them; none is configured")
         return out
 
+    def ignored_in_open(self) -> List[str]:
+        """The Restricted settings present here that Open mode leaves unenforced."""
+        out = []
+        if self.permissions is not None and self.permissions.active:
+            out.append('[permissions]')
+        if (self.config_files and (self.config_files[0].parent / 'identities.conf').exists()) \
+                or any(a.identity for a in self.agents.values()):
+            out.append('identities')
+        if self.key_grants:
+            out.append('[keys]')
+        return out
+
+    def _mode_issues(self) -> List[str]:
+        out = []
+        if self.mode_note:
+            out.append(f"WARN   {self.mode_note} (UMM runs Restricted)")
+        if self.mode_in_file:
+            out.append(f"WARN   mode in [settings] is not used: the mode comes from the "
+                       f"environment variable {MODE_VAR} (OPEN or RESTRICTED)")
+        if self.mode == 'open':
+            ignored = self.ignored_in_open()
+            if ignored:
+                out.append(f"WARN   Open mode: {', '.join(ignored)} present but not enforced "
+                           f"({MODE_VAR}=RESTRICTED enforces them again)")
+            if _is_windows():
+                out.append(f"WARN   {WINDOWS_OPEN_ONLY}")
+        else:
+            if self.console_password:
+                out.append("WARN   console_password is set but only used in Open mode "
+                           "(Restricted mode uses the console login)")
+            if not self.open_bridges:
+                for a in self.agents.values():
+                    if a.module == 'umm.modules.bridge' and '--identity-b' not in a.options:
+                        out.append(f"WARN   [agent.{a.name}] open_bridges = no: the bridge starts "
+                                   f"only with --identity-b NAME (a Restricted far router)")
+        if self.console_password:
+            from umm.core.console_password import valid
+            if not valid(self.console_password):
+                out.append("ERROR  console_password in [settings] is not a console password "
+                           "hash: set it with 'runumm console-password'")
+        return out
+
     def _message_section_issues(self) -> List[str]:
         """[startup.NAME] and [stop.NAME]: each line must be a message the
         send tool can read (or, for a group, a timer or wait line)."""
@@ -817,6 +869,9 @@ class Config:
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
+        if self.mode_error:
+            issues.append(f"ERROR  {self.mode_error}")
+        issues += self._mode_issues()
         issues += self._message_section_issues()
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
@@ -1045,7 +1100,11 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.port      = int(s.get('port',  '5300'))
         cfg.router_id = s.get('router_id', cfg.router_id)
         cfg.gui_port  = int(s.get('gui_port', '8765'))
-        cfg.gui_host  = s.get('gui_host', 'localhost').strip() or 'localhost'
+        cfg.gui_host_set = bool(s.get('gui_host', '').strip())
+        cfg.gui_host  = s.get('gui_host', '').strip() or 'localhost'
+        cfg.mode_in_file = bool(s.get('mode', '').strip())
+        cfg.open_bridges = s.get('open_bridges', 'yes').strip().lower() not in ('no', 'false', 'off', '0')
+        cfg.console_password = s.get('console_password', '').strip()
         cfg.auth_port = int(s.get('auth_port', '5310').strip() or 5310)
         cfg.python    = s.get('python', '').strip() or sys.executable
         cfg.router_b  = s.get('router_b', '').strip()
@@ -1224,7 +1283,72 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             cfg.agents[agent_name] = agent
         else:
             cfg.agents[agent_name].bridge_env = parsed
+    _settle_mode(cfg)
     return cfg
+
+
+WINDOWS_OPEN_ONLY = ("On Windows UMM works only in Open mode: Restricted mode needs Unix "
+                     "sockets, which Windows lacks.")
+
+
+def _console_password_file(cfg: 'Config') -> Optional[str]:
+    """In Open mode with a console password: its hash written to a file of
+    this user's (not on a command line), and that file's path; else None."""
+    path = cfg.pid_dir / 'console-password'
+    if cfg.mode != 'open' or not cfg.console_password:
+        try:
+            path.unlink()
+        except OSError:
+            pass
+        return None
+    cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(cfg.console_password + '\n')
+    return str(path)
+
+
+def export_mode(cfg: 'Config') -> None:
+    """Tell what runumm starts the mode, through the environment: the web
+    console is started by the supervisor from supervisor.conf, so it reads
+    UMM_RESTRICTED_MODE and UMM_CONSOLE_PASSWORD_FILE (its --mode / --password-file
+    defaults) rather than needing them in every supervisor.conf."""
+    os.environ[MODE_VAR] = cfg.mode.upper()
+    pw_file = _console_password_file(cfg)
+    if pw_file:
+        os.environ['UMM_CONSOLE_PASSWORD_FILE'] = pw_file
+    else:
+        os.environ.pop('UMM_CONSOLE_PASSWORD_FILE', None)
+
+
+def _is_windows() -> bool:
+    return sys.platform == 'win32'
+
+
+MODE_VAR = 'UMM_RESTRICTED_MODE'
+
+
+def _settle_mode(cfg: 'Config') -> None:
+    """The mode and the settings whose defaults depend on it (design §11).
+
+    The environment variable UMM_RESTRICTED_MODE says it: OPEN or RESTRICTED
+    (any case).  Not set, or anything else, is RESTRICTED - except on Windows,
+    which can only run Open: there not set means OPEN, and RESTRICTED is an
+    error rather than quietly running Open.  gui_host, when not given, is
+    'all' in Open mode and 'localhost' in Restricted.
+    """
+    raw = os.environ.get(MODE_VAR, '').strip()
+    value = raw.lower()
+    if value not in ('open', 'restricted'):
+        if raw:
+            cfg.mode_note = (f"{MODE_VAR}={raw} is neither OPEN nor RESTRICTED: "
+                             f"ignored")
+        value = 'open' if _is_windows() else 'restricted'
+    cfg.mode = value
+    if cfg.mode == 'restricted' and _is_windows():
+        cfg.mode_error = (WINDOWS_OPEN_ONLY + f" Remove {MODE_VAR}: Windows needs nothing set.")
+    if not cfg.gui_host_set:
+        cfg.gui_host = 'all' if cfg.mode == 'open' else 'localhost'
 
 
 def _parse_bridge_env(key: str, value: str) -> Optional[dict]:
@@ -1393,21 +1517,37 @@ class ProcessManager:
         """['--permissions', FILE] for the router, writing the compiled rules
         from [permissions] into the pid directory; [] if nothing is restricted."""
         perms = self.cfg.permissions
-        if perms is None or not perms.active or '--permissions' in agent.options:
+        if self.cfg.mode == 'open' or perms is None or not perms.active \
+                or '--permissions' in agent.options:
             return []
         path = self.cfg.pid_dir / 'permissions'
         path.write_text(perms.compiled(), encoding='utf-8')
         return ['--permissions', str(path)]
 
     def _agent_port(self, agent: AgentDef) -> int:
-        """An agent with an identity attaches on the authenticated port."""
-        return self.cfg.auth_port if agent.identity else self.cfg.port
+        """An agent with an identity attaches on the authenticated port
+        (in Restricted mode: Open mode has no identities)."""
+        return self.cfg.auth_port if self._uses_identity(agent) else self.cfg.port
 
-    @staticmethod
-    def _identity_args(agent: AgentDef, cmd: List[str]) -> List[str]:
-        if agent.identity and '--identity' not in cmd:
+    def _uses_identity(self, agent: AgentDef) -> bool:
+        return bool(agent.identity) and self.cfg.mode == 'restricted'
+
+    def _identity_args(self, agent: AgentDef, cmd: List[str]) -> List[str]:
+        if self._uses_identity(agent) and '--identity' not in cmd:
             return ['--identity', agent.identity]
         return []
+
+    def mode_refusal(self, agent: AgentDef) -> Optional[str]:
+        """Why this agent is not started in the current mode, or None."""
+        if self.cfg.mode == 'open':
+            if agent.module == 'umm.modules.link' and '--auth' in agent.options:
+                return (f"{agent.display_name} is not started in Open mode: it is the "
+                        f"authenticated port, and Open mode has no identities "
+                        f"(UMM_RESTRICTED_MODE=RESTRICTED to use it)")
+            if agent.module == 'umm.modules.keyservice':
+                return (f"{agent.display_name} is not started in Open mode: the key "
+                        f"service needs identities (UMM_RESTRICTED_MODE=RESTRICTED to use it)")
+        return None
 
     def build_command(self, agent: AgentDef,
                       extra_args: Optional[List[str]] = None) -> List[str]:
@@ -1457,6 +1597,11 @@ class ProcessManager:
                 cmd += ['--gui-host', cfg.gui_host]
             if '--auth-port' not in agent.options:
                 cmd += ['--auth-port', str(cfg.auth_port)]
+            if '--mode' not in agent.options:
+                cmd += ['--mode', cfg.mode]
+            pw_file = _console_password_file(cfg)
+            if pw_file and '--password-file' not in agent.options:
+                cmd += ['--password-file', pw_file]
             cmd += agent.options
             if extra_args:
                 cmd += extra_args
@@ -1542,8 +1687,19 @@ class ProcessManager:
             # lines are matched to an agent by this name)
             if '--name' not in cmd:
                 cmd += ['--name', agent.display_name]
-            if agent.identity and '--identity-a' not in cmd:
+            if self._uses_identity(agent) and '--identity-a' not in cmd:
                 cmd += ['--identity-a', agent.identity]
+            # In Open mode a bridge may join anything; this router checks no
+            # identities, so what the bridge brings from here counts as tier open
+            if self.cfg.mode == 'open' and '--open-a' not in cmd:
+                cmd += ['--open-a']
+            if self.cfg.mode == 'restricted' and not cfg.open_bridges and '--identity-b' not in cmd:
+                raise RuntimeError(
+                    f"Bridge [{agent.name}]: with open_bridges = no a bridge must prove an "
+                    f"identity to the far router (--identity-b NAME, with --router-b at "
+                    f"its authenticated port), so it joins only Restricted systems.  To "
+                    f"bridge to an Open system, remove open_bridges = no from [settings]: "
+                    f"everything from it then counts as tier open.")
             if self.debug and '--debug' not in cmd:
                 cmd += ['--debug']
             return cmd                  # the command line is in remaining_opts
@@ -1627,6 +1783,10 @@ class ProcessManager:
         runs as a child process on Windows since os.execvp is unreliable there).
         This never returns.
         """
+        why = self.mode_refusal(agent)
+        if why:
+            err(why)
+            sys.exit(1)
         cmd = self.build_command(agent, extra_args=extra_args)
         self._log(agent.display_name, f"Starting foreground: {' '.join(cmd)}")
         info(f"Starting {agent.display_name} in foreground...")
@@ -1682,6 +1842,11 @@ class ProcessManager:
             else:
                 info("Stop that system, or give this one a different 'port' "
                      "in umm.conf.")
+            return False
+
+        why = self.mode_refusal(agent)
+        if why:
+            warn(why)
             return False
 
         cmd = self.build_command(agent, extra_args=extra_args)
@@ -2060,6 +2225,9 @@ def _reload_settings(cfg: Config) -> None:
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
               extra_args: Optional[List[str]] = None,
               ask_if_running: bool = True) -> None:
+    if cfg.mode_error:
+        err(cfg.mode_error)
+        return
     mgroup = _message_group(cfg, target)
     if mgroup is not None:
         # A group of messages only: send them, if UMM is running to hear them
@@ -2267,6 +2435,8 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
           f"ID: {cfg.router_id}")
     if len(cfg.config_files) > 1:
         print(f"  Config:   {_config_line(cfg)}")
+    for line in _mode_lines(cfg):
+        print(f"  {line}")
 
     # Bridge summary
     bridge_agents = [a for a in cfg.agents.values()
@@ -2551,28 +2721,37 @@ def _has_module(python: str, module: str) -> bool:
 def _set_local_python(cfg: Config, python: str, section: str = 'settings') -> Path:
     """Set python = ... under [section] (default [settings]) in the local
     overlay, keeping the rest of the file (comments included) as it is."""
+    return _set_local_setting(cfg, 'python', python, section)
+
+
+def _set_local_setting(cfg: Config, key: str, value: Optional[str],
+                       section: str = 'settings') -> Path:
+    """Set key = value under [section] in the local overlay (umm.local.conf),
+    keeping the rest of the file (comments included) as it is; value None
+    removes the line."""
     local = cfg.config_files[1] if len(cfg.config_files) > 1 \
         else default_local_conf(cfg.config_files[0])
     lines = local.read_text(encoding='utf-8').splitlines() if local.exists() else []
-    out, in_settings, done = [], False, False
+    new = None if value is None else f"{key} = {value}"
+    out, in_section, done = [], False, False
     for line in lines:
         stripped = line.strip()
         if stripped.startswith('['):
-            if in_settings and not done:
-                out.append(f"python = {python}")
+            if in_section and not done and new:
+                out.append(new)
                 done = True
-            in_settings = stripped.lower() == f'[{section.lower()}]'
-        elif in_settings and re.match(r'python\s*[=:]', stripped):
-            if not done:
-                out.append(f"python = {python}")
-                done = True
+            in_section = stripped.lower() == f'[{section.lower()}]'
+        elif in_section and re.match(re.escape(key) + r'\s*[=:]', stripped):
+            if not done and new:
+                out.append(new)
+            done = True
             continue
         out.append(line)
-    if in_settings and not done:
-        out.append(f"python = {python}")
+    if in_section and not done and new:
+        out.append(new)
         done = True
-    if not done:
-        out += ['', f'[{section}]', f"python = {python}"]
+    if not done and new:
+        out += ['', f'[{section}]', new]
     local.write_text('\n'.join(out) + '\n', encoding='utf-8')
     if os.name == 'posix':          # validate warns if others can change it
         os.chmod(local, local.stat().st_mode & ~0o022)
@@ -2725,6 +2904,10 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
 def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
+    if _is_windows():
+        warn(WINDOWS_OPEN_ONLY)
+        info("Open mode: every agent may send everything, and the web console is open "
+             "to your network (runumm console-password gives it a password).")
     if target == 'whisper':
         r = _setup_whisper(cfg, yes, '--check' in extra)
         return 0 if r == WHISPER_DECLINED else r
@@ -3235,7 +3418,8 @@ def _cmd_agent_help(args, p) -> None:
 
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
-            'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help']
+            'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
+            'mode', 'console-password']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -3322,6 +3506,101 @@ def _command_help(command: str, p, cfg: Config) -> None:
     for line in textwrap.wrap(', '.join(others), width=74, **wrap):
         print(f"    {line}")
     print()
+
+
+def _mode_lines(cfg: Config) -> List[str]:
+    """What runumm status (and runumm mode) says about the mode."""
+    if cfg.mode_error:
+        return [f"Mode:     {RED}{cfg.mode_error}{RESET}"]
+    note = [f"          {YELLOW}{cfg.mode_note}{RESET}"] if cfg.mode_note else []
+    if cfg.mode == 'restricted':
+        console = 'this machine only' if cfg.gui_host in ('localhost', '127.0.0.1', '::1') \
+            else 'open to the network; remote consoles watch until they log in'
+        return [f"Mode:     {GREEN}Restricted{RESET}   console: {console}"] + note
+    out = []
+    if cfg.gui_host in ('localhost', '127.0.0.1', '::1'):
+        console = 'this machine only'
+    else:
+        ip = _primary_ip() or 'this machine'
+        console = (f"http://{ip}:{cfg.gui_port}, open to the network "
+                   + ('(password set)' if cfg.console_password else
+                      f"{YELLOW}(no password: anyone on the network can use it){RESET}"))
+    out.append(f"Mode:     {YELLOW}Open{RESET} ({MODE_VAR})   console: {console}")
+    ignored = cfg.ignored_in_open()
+    if ignored:
+        out.append(f"          {', '.join(ignored)} present, not enforced: Open mode")
+    if _is_windows():
+        out.append(f"          {WINDOWS_OPEN_ONLY}")
+    return out
+
+
+def cmd_mode(cfg: Config, target: Optional[str]) -> int:
+    """runumm mode: show the mode and how to change it.
+
+    The mode comes from the environment variable UMM_RESTRICTED_MODE (OPEN or
+    RESTRICTED; not set or anything else is RESTRICTED), so only someone on
+    this machine can change it: no message, and no file another agent could
+    write.  Nothing else changes with it: Open ignores [permissions],
+    identities and keys but leaves them where they are."""
+    head("UMM mode")
+    for line in _mode_lines(cfg):
+        print(f"  {line}")
+    print()
+    if _is_windows():
+        # nothing to set: Open is the only mode, and the default, here
+        return 0 if not cfg.mode_error else 1
+    if target is not None:
+        want = target.strip().upper()
+        if want not in ('OPEN', 'RESTRICTED'):
+            err(f"runumm mode {target}: the modes are OPEN and RESTRICTED")
+            return 2
+        info(f"runumm does not change the mode itself: set the environment variable "
+             f"and restart UMM")
+    else:
+        info("To change it, set the environment variable and restart UMM:")
+        want = 'RESTRICTED' if cfg.mode == 'open' else 'OPEN'
+    print(f"    export {MODE_VAR}={want}     (add it to ~/.zshrc or ~/.bashrc to keep it)")
+    print("    ./runumm restart")
+    print()
+    return 0
+
+
+def cmd_console_password(cfg: Config, target: Optional[str]) -> int:
+    """runumm console-password [off]: set (asks twice) or remove the Open-mode
+    console's password.  Kept in umm.local.conf as a scrypt hash."""
+    if target is not None and target.strip().lower() in ('off', '--off', 'remove'):
+        local = _set_local_setting(cfg, 'console_password', None)
+        ok(f"Console password removed from {local.name}")
+    elif target is not None:
+        err("runumm console-password: no argument sets it (asks for it), 'off' removes it")
+        return 2
+    else:
+        import getpass
+        from umm.core.console_password import make_hash, MIN_LENGTH
+        if not sys.stdin.isatty():
+            err("runumm console-password asks for the password: run it in a terminal")
+            return 1
+        try:
+            pw = getpass.getpass("Console password: ")
+            again = getpass.getpass("Again: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return 1
+        if pw != again:
+            err("The two passwords differ: nothing changed")
+            return 1
+        if len(pw) < MIN_LENGTH:
+            err(f"Give at least {MIN_LENGTH} characters: nothing changed")
+            return 1
+        local = _set_local_setting(cfg, 'console_password', make_hash(pw))
+        ok(f"Console password set (a scrypt hash in {local.name})")
+    if cfg.mode != 'open':
+        info("It is used in Open mode only; Restricted mode uses the console login")
+    router = next((a for a in cfg.agents.values() if a.is_router), None)
+    if cfg.mode == 'open' and router and router.status() == 'running':
+        info("The console reads it when it starts: 'runumm restart' (or restart the "
+             "console) to use it now")
+    return 0
 
 
 def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
@@ -3652,6 +3931,14 @@ Commands:
   identity ...        Identities: new NAME [--tier T] [--password], list, show,
                       remove, pending, approve, deny, enroll (Security Guide)
   key ...             Sealing keys: new NAME, list, show NAME, remove NAME
+  mode                Show the mode and how to change it: the environment
+                      variable UMM_RESTRICTED_MODE=OPEN or RESTRICTED (not
+                      set = RESTRICTED), then runumm restart.  Open: no
+                      permissions, identities or sealing, console open to
+                      the network.  Restricted: as configured
+  console-password [off]
+                      Set (asks twice) or remove the Open-mode console's
+                      password
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -3734,7 +4021,8 @@ This machine's own settings (router_id, a bridge address, ...):
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
-                            'killall','cleanstart','identity','key','setup','help'],
+                            'killall','cleanstart','identity','key','setup','help',
+                            'mode','console-password'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -3759,6 +4047,8 @@ This machine's own settings (router_id, a bridge address, ...):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
+    if args.command in ('start', 'restart', 'cleanstart'):
+        export_mode(cfg)
 
     if args.command == 'identity':
         sys.exit(cmd_identity(cfg, args.target, extra_args))
@@ -3766,6 +4056,10 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_key(cfg, args.target, extra_args))
     if args.command == 'setup':
         sys.exit(cmd_setup(cfg, args.target, extra_args))
+    if args.command == 'mode':
+        sys.exit(cmd_mode(cfg, args.target))
+    if args.command == 'console-password':
+        sys.exit(cmd_console_password(cfg, args.target))
 
     if args.command == 'validate':
         cmd_validate(cfg)

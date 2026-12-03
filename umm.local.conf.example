@@ -33,6 +33,9 @@ router_id = 1.1
 # Pi's tank pump (5001) comes here, and this router's commands for the Pi's
 # umm_cmd (9300,101 Run and 9300,105 Kill) go there, with its replies (9300)
 # coming back.
+# What comes from the Pi counts as tier open unless the bridge proves an
+# identity to it: point --router-b at the Pi's port 5310 and add
+# --identity-b NAME (Security Guide, chapter 7).
 [agent.bridge-pi]
 options = --router-b 192.168.1.50:5300
 # Start the bridge with everything else on "runumm start".  Leave this line

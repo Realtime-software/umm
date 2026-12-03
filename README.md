@@ -136,6 +136,11 @@ leading `./` from inside `UMMProject`:
 
 ### Windows
 
+On Windows UMM works only in Open mode: every agent may send everything, and
+the web console is open to your network (`runumm console-password` gives it a
+password). The security in the Security Guide needs Unix sockets, which Windows
+lacks.
+
 Use the `runumm.cmd` batch file. From a Command Prompt or PowerShell opened in
 `UMMProject`:
 
@@ -230,6 +235,8 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm logs` | Show recent log output. |
 | `runumm show` | Show the parsed configuration (agents, groups, bridges). |
 | `runumm validate` | Check `umm.conf` for problems without starting anything. |
+| `runumm mode` | Show the mode. It is set by the environment variable `UMM_RESTRICTED_MODE` (`OPEN` or `RESTRICTED`; not set = Restricted), then `runumm restart`. Restricted (the default on Linux and macOS) enforces `[permissions]` and identities; Open (for a computer you control, and the only mode on Windows) checks nothing and opens the console to your network. See the Security Guide, section 2.6. |
+| `runumm console-password [off]` | Set or remove the password other machines need to use the console in Open mode. |
 | `runumm killall` | Force-kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
 | `runumm cleanstart` | `killall` then `start` - a clean restart. |
 | `runumm help [agent\|group]` | Show help; `runumm help parser` shows the parser's own options, and `runumm help bridge` those of every program in the group. |

@@ -52,6 +52,7 @@ class FlagsTest(unittest.TestCase):
 class _BridgeTest:
     router_b: list = []
     bridge_identity = True
+    bridge_extra: list = []
 
     def setUp(self):
         self.dir = Path(tempfile.mkdtemp(prefix='ummbt'))
@@ -94,7 +95,7 @@ class _BridgeTest:
                        '--key-file-b', str(self.dir / 'bridge.key')]
         else:
             bridge += ['--router-b', f'127.0.0.1:{self.pb}']
-        self.spawn(bridge)
+        self.spawn(bridge + self.bridge_extra)
 
         self.got, self.denied = [], []
         rx = self.agent(self.pb, 'Receiver')
@@ -158,6 +159,16 @@ class _WithIdentity(_BridgeTest):
         self.assertEqual(sorted(self.denied), [1, 2, 2])     # anon 700,1; both 700,2
 
 
+class _OpenA(_BridgeTest):
+    # Router A in Open mode: it checks nobody, so even an identity proven
+    # there (panel's) means nothing on the far side
+    bridge_extra = ['--open-a']
+
+    def test_open_router_raises_no_tier(self):
+        self.assertEqual(self.send_all(), [])
+        self.assertEqual(sorted(self.denied), [1, 1, 2, 2])
+
+
 class _WithoutIdentity(_BridgeTest):
     bridge_identity = False
 
@@ -171,6 +182,10 @@ class PythonRouterBridgeTest(_WithIdentity, unittest.TestCase):
 
 
 class PythonRouterOpenBridgeTest(_WithoutIdentity, unittest.TestCase):
+    router_b = [sys.executable, '-m', 'umm.router']
+
+
+class PythonRouterOpenATest(_OpenA, unittest.TestCase):
     router_b = [sys.executable, '-m', 'umm.router']
 
 

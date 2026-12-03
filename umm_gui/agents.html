@@ -103,6 +103,9 @@ mark{background:var(--warn-bg);color:var(--text);border-radius:3px;padding:0 2px
   <div class="logo">UMM <span>Agents</span></div>
   <div class="dot" id="dot"></div>
   <span class="cl" id="conn">connecting…</span>
+  <span id="unlockBox" style="display:none" title="Open mode: give the console password to send messages from this machine">
+    <input type="password" id="upw" placeholder="console password" autocomplete="current-password" style="width:140px">
+    <button class="btn sm" id="btnU">Unlock</button></span>
   <nav class="pages" aria-label="Other pages">
     <a href="/">Console</a>
     <a href="/feed">Feeds</a>
@@ -171,6 +174,12 @@ function toast(text, err) {
   document.body.appendChild(t); setTimeout(() => t.remove(), err ? 6000 : 2500);
 }
 const wsSend = obj => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+document.getElementById('btnU').onclick = () => {
+  const pw = document.getElementById('upw');
+  if (pw.value) wsSend({action: 'unlock', password: pw.value});
+  pw.value = '';
+};
+document.getElementById('upw').addEventListener('keydown', e => { if (e.key === 'Enter') document.getElementById('btnU').click(); });
 
 // ── messages from the server ────────────────────────────────────────────────
 
@@ -208,7 +217,10 @@ function connect() {
         if (m.metas) metaNames = m.metas;
         if (m.names) typeNames = m.names;
         $('dot').className = 'dot ' + (connected ? 'on' : 'off');
-        $('conn').textContent = connected ? `router ${m.router}` + (m.watch_only ? ' · watch only: log in on the console to send' : '')
+        $('unlockBox').style.display = m.mode === 'open' && m.watch_only ? '' : 'none';
+        $('conn').textContent = connected ? `router ${m.router}` + (m.mode === 'open' ? ' · Open mode' : '')
+                                            + (m.watch_only ? (m.mode === 'open' ? ' · watch only: give the console password to send'
+                                                                                 : ' · watch only: log in on the console to send') : '')
                                           : `not connected to ${m.router}`;
         if (connected) listAgents();
         break;
@@ -225,6 +237,7 @@ function connect() {
         if (w) w({ok: m.ok, msg: m.msg || `sent ${m.line}`});
         break;
       }
+      case 'unlock_result': toast(m.ok ? 'Unlocked: this page can send' : 'Not unlocked: ' + m.msg, !m.ok); break;
       case 'error': {
         const w = Object.keys(sendWaiters)[0];
         if (w !== undefined) { sendWaiters[w]({ok: false, msg: m.msg}); delete sendWaiters[w]; }

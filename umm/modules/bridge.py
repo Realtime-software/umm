@@ -46,7 +46,10 @@ Tiers (security): a forwarded copy is marked with its original sender's tier
 on the source router (MsgFlag.RELAY_TIER); the destination router uses the
 lower of that and the bridge's own tier there, set by ``--identity-a`` /
 ``--identity-b``.  The bridge keeps each agent's tier from ListAgents and
-AgentFacts.
+AgentFacts.  What it brings from router B counts as tier open unless it
+proved an identity to B (only a Restricted router checks identities), and
+what it brings from A counts as tier open with ``--open-a`` (A is in Open
+mode, so it checks nobody): an Open router cannot raise anyone's tier.
 
 Liveness: TCP keepalive on both connections (``--keepalive`` seconds), so
 a vanished router or network is noticed without any messages on the bus;
@@ -198,6 +201,7 @@ class RouterSide:
         self.label, self.host, self.port, self.mtype = label, host, port, mtype
         self.name, self.reconnect_delay, self.keepalive = name, reconnect_delay, keepalive
         self.identity, self.key_file = identity, key_file
+        self.trusted = True          # pass on its agents' tiers (set by the bridge)
         self.agent: Optional[UMMAgent] = None
         self.on_reconnect = None
         # Each agent's tier on this router (attach id → tier), to mark copies
@@ -374,7 +378,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                  forwards_to_a: Optional[List[Tuple[int, int]]] = None,
                  forwards_to_b: Optional[List[Tuple[int, int]]] = None,
                  identity_a: Optional[str] = None, key_file_a: Optional[str] = None,
-                 identity_b: Optional[str] = None, key_file_b: Optional[str] = None) -> None:
+                 identity_b: Optional[str] = None, key_file_b: Optional[str] = None,
+                 open_a: bool = False) -> None:
         self.host_a, self.port_a, self.mtype_a = host_a, port_a, mtype_a
         self.host_b, self.port_b, self.mtype_b = host_b, port_b, mtype_b
         self._debug_startup = debug
@@ -384,6 +389,11 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             'B': RouterSide('B', host_b, port_b, mtype_b, name, reconnect_delay,
                             identity_b, key_file_b, keepalive),
         }
+        # Whose tiers the bridge passes on.  Router B: only if the bridge
+        # proved an identity to it (so B checks identities: Restricted).
+        # Router A, the bridge's own: unless --open-a says it is in Open mode.
+        self._sides['A'].trusted = bool(identity_a) or not open_a
+        self._sides['B'].trusted = bool(identity_b)
         self._lock = threading.RLock()
         self._forwards: Dict[Tuple[str, int, int], Forward] = {}
         for to, specs in (('A', forwards_to_a or []), ('B', forwards_to_b or [])):
@@ -580,6 +590,10 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         carried = relay_tier(msg.flags)
         if carried and _RANK[carried] < _RANK[tier]:
             tier = carried
+        if not src.trusted:
+            # Nothing says that router checks who its agents are (an Open-mode
+            # router checks nobody), so what comes from it counts as tier open
+            tier = 'open'
         dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], BRIDGE_CH,
                        with_relay_tier(0, tier))
         self._note_router((site, node), src.label)
@@ -676,6 +690,10 @@ def _main() -> None:
                     help='Prove this identity to router B (point --router-b at its '
                          'authenticated port): the most B trusts what comes from A')
     ap.add_argument('--key-file-b', metavar='FILE', help='Its key (default keys/NAME.key)')
+    ap.add_argument('--open-a', action='store_true',
+                    help='Router A is in Open mode (it checks no identities): what comes '
+                         'from it counts as tier open.  runumm gives it in Open mode.  '
+                         'What comes from B counts as tier open unless --identity-b')
     # Options of the earlier bridge, still accepted so old configurations start
     for old in ('--hb-interval', '--hb-timeout', '--reconcile-interval'):
         ap.add_argument(old, type=float, default=None, help=argparse.SUPPRESS)
@@ -707,7 +725,8 @@ def _main() -> None:
                           mtype_a=args.mtype_a, mtype_b=args.mtype_b, debug=args.debug,
                           name=args.name, keepalive=args.keepalive,
                           identity_a=args.identity_a, key_file_a=args.key_file_a,
-                          identity_b=args.identity_b, key_file_b=args.key_file_b)
+                          identity_b=args.identity_b, key_file_b=args.key_file_b,
+                          open_a=args.open_a)
     try:
         bridge.run()
     except KeyboardInterrupt:

@@ -708,18 +708,39 @@ document.getElementById('btnEnrClose').onclick=()=>{
 
 // ── login (security): the browser derives the key from the password and signs
 //    the challenge; the password never leaves this page ──────────────────────
-let loggedIn=null;
+let loggedIn=null,openMode=false,lockable=false,unlocked=false;
 function note(t,bad){const n=document.getElementById('note');n.textContent=t||'';n.style.color=bad?'var(--danger)':'';n.title=t||'';
   clearTimeout(note._t);if(t)note._t=setTimeout(()=>{n.textContent=''},10000)}
 function showWho(m){
   loggedIn=m.identity||null;
   const who=document.getElementById('who'),btn=document.getElementById('btnL');
+  const box=document.getElementById('loginBox');
+  openMode=m.mode==='open';
+  if(openMode){
+    // Open mode: no identities; a console password, if one is set, unlocks a remote console
+    lockable=!!(m.remote&&m.password);unlocked=!!m.unlocked;
+    document.getElementById('ln').style.display='none';
+    document.getElementById('lpw').style.display=lockable&&!unlocked?'':'none';
+    btn.style.display=lockable?'':'none';
+    btn.textContent=unlocked?'Lock':'Unlock';
+    box.title='Open mode: no identities. A console on another machine gives the console password (runumm console-password) to send messages';
+    who.textContent='Open mode'+(m.watch_only?' · watch only':'');
+    who.style.color=m.watch_only?'var(--danger)':'';
+    return;
+  }
+  document.getElementById('ln').style.display='';btn.style.display='';
   const show=!loggedIn;['ln','lpw'].forEach(id=>document.getElementById(id).style.display=show?'':'none');
   who.textContent=loggedIn?('logged in as '+loggedIn):(m.watch_only?'watch only':'');
   who.style.color=m.watch_only?'var(--danger)':'';
   btn.textContent=loggedIn?'Log out':'Log in';
 }
 document.getElementById('btnL').onclick=()=>{
+  if(openMode){
+    if(unlocked){snd({action:'lock'});return}
+    const pw=document.getElementById('lpw');
+    if(!pw.value){note('Give the console password',true);return}
+    note('Checking password…');snd({action:'unlock',password:pw.value});pw.value='';return;
+  }
   if(loggedIn){snd({action:'logout'});return}
   const name=document.getElementById('ln').value.trim();
   if(!name||!document.getElementById('lpw').value){note('Give an identity and its password',true);return}
@@ -741,6 +762,7 @@ function answerChallenge(m){
 
 function handle(m){
   if(m.type==='login_challenge'){answerChallenge(m);return}
+  if(m.type==='unlock_result'){note(m.ok?'Unlocked: this console can send':('Not unlocked: '+m.msg),!m.ok);return}
   if(m.type==='login_result'){note(m.ok?('Logged in as '+m.identity):('Login refused: '+m.msg),!m.ok);return}
   if(m.type==='error'){note(m.msg,true);return}
   if(m.type==='status'){showWho(m);
