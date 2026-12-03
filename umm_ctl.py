@@ -482,6 +482,7 @@ class AgentDef:
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
     python:        Optional[str] = None   # this agent's own interpreter (else [settings] python)
+    copy_of:       Optional[str] = None   # made by runumm copy (UMM Manager's Add another)
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
     # Runtime state
@@ -1218,6 +1219,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             pid_file      = pid_file,
             identity      = identity,
             python        = agent_python,
+            copy_of       = s.get('copy_of', '').strip() or None,
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
             startup_messages = [v.strip() for k, v in s.items()
@@ -2613,7 +2615,8 @@ def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
          'groups': list(agent.groups), 'after': agent.after, 'manual': agent.is_manual,
          'mtype': agent.agent_type, 'restart': agent.restart,
          'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity,
-         'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor'}
+         'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor',
+         'copy_of': agent.copy_of}
     if with_state:
         d.update(agent.state())
     return d
@@ -2636,7 +2639,8 @@ def mode_data(cfg: Config) -> dict:
             'open_bridges': cfg.open_bridges,
             'console': {'host': cfg.gui_host, 'port': cfg.gui_port, 'network': not local,
                         'address': None if local else f"http://{_primary_ip() or 'localhost'}:{cfg.gui_port}",
-                        'password': bool(cfg.console_password) and cfg.mode == 'open'}}
+                        'password': bool(cfg.console_password) and cfg.mode == 'open',
+                        'password_set': bool(cfg.console_password)}}
 
 
 def status_data(cfg: Config) -> dict:
@@ -2941,21 +2945,39 @@ def _set_local_python(cfg: Config, python: str, section: str = 'settings') -> Pa
     return _set_local_setting(cfg, 'python', python, section)
 
 
+def _local_path(cfg: Config) -> Path:
+    return cfg.config_files[1] if len(cfg.config_files) > 1 \
+        else default_local_conf(cfg.config_files[0])
+
+
 def _set_local_setting(cfg: Config, key: str, value: Optional[str],
                        section: str = 'settings') -> Path:
     """Set key = value under [section] in the local overlay (umm.local.conf),
     keeping the rest of the file (comments included) as it is; value None
     removes the line."""
-    local = cfg.config_files[1] if len(cfg.config_files) > 1 \
-        else default_local_conf(cfg.config_files[0])
-    lines = local.read_text(encoding='utf-8').splitlines() if local.exists() else []
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    local.write_text(_with_setting(text, key, value, section), encoding='utf-8')
+    if os.name == 'posix':          # validate warns if others can change it
+        os.chmod(local, local.stat().st_mode & ~0o022)
+    return local
+
+
+def _with_setting(text: str, key: str, value: Optional[str], section: str = 'settings') -> str:
+    """TEXT (a config file) with key = value under [section]: the key's line
+    replaced, or added at the end of the section, or the section added;
+    value None removes the line.  Everything else is kept as it is."""
+    lines = text.splitlines()
     new = None if value is None else f"{key} = {value}"
     out, in_section, done = [], False, False
     for line in lines:
         stripped = line.strip()
         if stripped.startswith('['):
             if in_section and not done and new:
-                out.append(new)
+                gap = 0                       # before the blank lines that end the section
+                while gap < len(out) and not out[len(out) - 1 - gap].strip():
+                    gap += 1
+                out.insert(len(out) - gap, new)
                 done = True
             in_section = stripped.lower() == f'[{section.lower()}]'
         elif in_section and re.match(re.escape(key) + r'\s*[=:]', stripped):
@@ -2968,11 +2990,182 @@ def _set_local_setting(cfg: Config, key: str, value: Optional[str],
         out.append(new)
         done = True
     if not done and new:
-        out += ['', f'[{section}]', new]
-    local.write_text('\n'.join(out) + '\n', encoding='utf-8')
-    if os.name == 'posix':          # validate warns if others can change it
-        os.chmod(local, local.stat().st_mode & ~0o022)
-    return local
+        out += ([''] if out and out[-1].strip() else []) + [f'[{section}]', new]
+    return '\n'.join(out) + '\n'
+
+
+def _write_local_checked(cfg: Config, text: str, what: str) -> int:
+    """Write TEXT as umm.local.conf only if runumm can read it and it brings
+    no new errors (runumm validate); the old file is kept as .bak.  For
+    runumm set and runumm copy (and so the UMM Manager's forms)."""
+    local = _local_path(cfg)
+    old = local.read_text(encoding='utf-8') if local.exists() else None
+    if old == text:
+        ok(f"{what}: {local.name} already says so (nothing changed)")
+        return 0
+    trial = local.with_name(local.name + '.new')
+    trial.write_text(text, encoding='utf-8')
+    try:
+        try:
+            after = parse_config(cfg.config_files[0], trial)
+        except (configparser.Error, ValueError) as exc:
+            err(f"Not saved: {local.name} would not read: "
+                f"{config_error(exc) if isinstance(exc, configparser.Error) else exc}")
+            return 1
+        before = {i for i in cfg.validate() if i.startswith('ERROR')}
+        new = [i for i in after.validate() if i.startswith('ERROR') and i not in before]
+        if new:
+            for e in new:
+                err(e[7:].strip())
+            err(f"Not saved: {what} would bring {'that error' if len(new) == 1 else 'those errors'}")
+            return 1
+        if old is not None:
+            local.with_name(local.name + '.bak').write_text(old, encoding='utf-8')
+        os.replace(str(trial), str(local))
+        if os.name == 'posix':
+            os.chmod(local, 0o644 if old is None else local.stat().st_mode & ~0o022)
+    finally:
+        if trial.exists():
+            trial.unlink()
+    ok(f"{what} ({local.name}{'; the old one is ' + local.name + '.bak' if old is not None else ''})")
+    return 0
+
+
+SET_KEY = re.compile(r'^(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)\.)?([A-Za-z_][A-Za-z0-9_]*)$')
+
+
+def cmd_set(cfg: Config, words: List[str]) -> int:
+    """runumm set KEY=VALUE ...: settings in umm.local.conf.  KEY is a
+    [settings] key, or SECTION.KEY (agent.bridge-pi.options); KEY= removes
+    the line, so umm.conf's value applies again.  Saved only if runumm can
+    read the result and it brings no new errors; the old file is kept."""
+    if not words:
+        err("runumm set KEY=VALUE ...   (KEY is a [settings] key or SECTION.KEY; KEY= removes it)")
+        return 2
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    said = []
+    for w in words:
+        if '=' not in w:
+            err(f"{w!r}: give KEY=VALUE (KEY= removes the line)")
+            return 2
+        key, value = w.split('=', 1)
+        m = SET_KEY.match(key.strip())
+        if not m or '\n' in value or '\r' in value:
+            err(f"{key!r} is not a key runumm set can write")
+            return 2
+        section, name = (m.group(1) or 'settings'), m.group(2)
+        if section.lower().startswith(('startup.', 'stop.')):
+            err("Start-up and stop messages are lines, not keys: edit umm.local.conf for those")
+            return 2
+        value = value.strip()
+        text = _with_setting(text, name, value or None, section)
+        said.append(f"{section}.{name} = {value}" if value else f"{section}.{name} removed")
+    r = _write_local_checked(cfg, text, '; '.join(said))
+    router = next((a for a in cfg.agents.values() if a.is_router), None)
+    if r == 0 and router and router.status() == 'running':
+        info("UMM is running: what it reads at start takes effect at 'runumm restart'")
+    return r
+
+
+COPY_NAME = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
+
+
+def _display_from(name: str) -> str:
+    return ''.join(part[:1].upper() + part[1:] for part in re.split(r'[-_]', name) if part)
+
+
+def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
+    """runumm copy SOURCE NAME MTYPE [--group G]: another copy of an agent
+    (another timer, another umm_cmd), under its own name and mtype, as an
+    [agent.NAME] section in umm.local.conf.  runumm copy --remove NAME
+    removes a copy this made (only those: copy_of marks them)."""
+    if '--remove' in extra or source == '--remove':
+        name = source if source != '--remove' else (extra[0] if extra and extra[0] != '--remove' else None)
+        a = cfg.agents.get(name or '')
+        if a is None or not a.copy_of:
+            err(f"{name!r} is not a copy made by runumm copy: nothing removed")
+            return 1
+        if a.status() == 'running':
+            err(f"{name} is running: runumm stop {name} first")
+            return 1
+        local = _local_path(cfg)
+        lines = local.read_text(encoding='utf-8').splitlines()
+        out, skip = [], False
+        for line in lines:
+            st = line.strip()
+            if st.startswith('['):
+                skip = st.lower() == f'[agent.{name}]'
+                if skip:
+                    while out and (not out[-1].strip() or out[-1].lstrip().startswith('# A copy of')):
+                        out.pop()
+                    continue
+            if not skip:
+                out.append(line)
+        return _write_local_checked(cfg, '\n'.join(out) + '\n', f"Removed the copy {name}")
+    args = [w for w in extra if w != '--group']
+    group = None
+    if '--group' in extra:
+        i = extra.index('--group')
+        group = extra[i + 1] if i + 1 < len(extra) else None
+        args = [w for j, w in enumerate(extra) if j not in (i, i + 1)]
+    if source is None or len(args) != 2:
+        err("runumm copy SOURCE NAME MTYPE [--group GROUP]   (runumm copy --remove NAME)")
+        return 2
+    name, mtype = args
+    src = cfg.agents.get(source)
+    if src is None:
+        err(f"No agent named {source!r}")
+        return 1
+    if src.is_router or src.module in ('umm.modules.supervisor', 'umm.modules.bridge'):
+        err(f"{source} is not one to copy: there is one of it")
+        return 1
+    if not COPY_NAME.match(name):
+        err(f"{name!r}: a name of lower-case letters, digits and -, starting with a letter")
+        return 1
+    if name in cfg.agents:
+        err(f"There is already an agent named {name}")
+        return 1
+    try:
+        mt = int(mtype)
+    except ValueError:
+        err(f"{mtype!r} is not an mtype (a number)")
+        return 1
+    if not 100 <= mt <= 65535:
+        err("Give an mtype from 100 to 65535 (2-99 are UMM's own services)")
+        return 1
+    used = {a.agent_type: a.name for a in cfg.agents.values() if a.agent_type is not None}
+    if mt in used:
+        err(f"mtype {mt} is {used[mt]}'s: choose another")
+        return 1
+    if group is not None and not re.match(r'^[A-Za-z0-9_-]+$', group):
+        err(f"{group!r} is not a group name")
+        return 1
+    import shlex
+    keys = [('module', src.module), ('name', _display_from(name)), ('type', str(mt)),
+            ('after', 'manual'), ('copy_of', source)]
+    if group:
+        keys.append(('group', group))
+    if src.options:
+        keys.append(('options', ' '.join(shlex.quote(o) for o in src.options)))
+    if src.binary:
+        keys.append(('binary', 'true'))
+    if src.foreground:
+        keys.append(('foreground', 'true'))
+    if src.restart != 'never':
+        keys += [('restart', src.restart), ('restart_delay', f"{src.restart_delay:g}")]
+    if src.python:
+        keys.append(('python', src.python))
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    width = max(len(k) for k, _ in keys)
+    block = [f"# A copy of {source}, made by runumm copy (runumm copy --remove {name} removes it)",
+             f"[agent.{name}]"] + [f"{k:<{width}} = {v}" for k, v in keys]
+    text = text.rstrip('\n') + ('\n\n' if text.strip() else '') + '\n'.join(block) + '\n'
+    r = _write_local_checked(cfg, text, f"Added {name}, a copy of {source} with mtype {mt}")
+    if r == 0:
+        info(f"Start it with: runumm start {name}")
+    return r
 
 
 def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
@@ -3660,7 +3853,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password']
+            'mode', 'console-password', 'set', 'copy']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -3806,7 +3999,7 @@ def cmd_mode(cfg: Config, target: Optional[str]) -> int:
     return 0
 
 
-def cmd_console_password(cfg: Config, target: Optional[str]) -> int:
+def cmd_console_password(cfg: Config, target: Optional[str], extra: Optional[List[str]] = None) -> int:
     """runumm console-password [off]: set (asks twice) or remove the Open-mode
     console's password.  Kept in umm.local.conf as a scrypt hash."""
     if target is not None and target.strip().lower() in ('off', '--off', 'remove'):
@@ -3818,15 +4011,20 @@ def cmd_console_password(cfg: Config, target: Optional[str]) -> int:
     else:
         import getpass
         from umm.core.console_password import make_hash, MIN_LENGTH
-        if not sys.stdin.isatty():
-            err("runumm console-password asks for the password: run it in a terminal")
+        if extra and '--stdin' in extra:
+            # the UMM Manager: one line on standard input, never an argument
+            pw = again = sys.stdin.readline().rstrip('\r\n')
+        elif not sys.stdin.isatty():
+            err("runumm console-password asks for the password: run it in a terminal "
+                "(or give it on standard input with --stdin)")
             return 1
-        try:
-            pw = getpass.getpass("Console password: ")
-            again = getpass.getpass("Again: ")
-        except (EOFError, KeyboardInterrupt):
-            print()
-            return 1
+        else:
+            try:
+                pw = getpass.getpass("Console password: ")
+                again = getpass.getpass("Again: ")
+            except (EOFError, KeyboardInterrupt):
+                print()
+                return 1
         if pw != again:
             err("The two passwords differ: nothing changed")
             return 1
@@ -4181,8 +4379,16 @@ Commands:
                       permissions, identities or sealing, console open to
                       the network.  Restricted: as configured
   console-password [off]
-                      Set (asks twice) or remove the Open-mode console's
-                      password
+                      Set (asks twice; --stdin reads it from standard input)
+                      or remove the Open-mode console's password
+  set KEY=VALUE ...   Settings in umm.local.conf: a [settings] key, or
+                      SECTION.KEY (agent.bridge-pi.options); KEY= removes it.
+                      Saved only if it reads and brings no new errors; the
+                      old file is kept as umm.local.conf.bak
+  copy SOURCE NAME MTYPE [--group G]
+                      Another copy of an agent (a second timer, umm_cmd) under
+                      its own name and mtype, in umm.local.conf; copy --remove
+                      NAME removes one
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -4269,7 +4475,7 @@ This machine's own settings (router_id, a bridge address, ...):
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
-                            'mode','console-password'],
+                            'mode','console-password','set','copy'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -4290,7 +4496,8 @@ This machine's own settings (router_id, a bridge address, ...):
         _cmd_agent_help(args, p)
         return
 
-    if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup'):
+    if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
+                                           'console-password', 'set', 'copy'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -4317,7 +4524,11 @@ This machine's own settings (router_id, a bridge address, ...):
     if args.command == 'mode':
         sys.exit(cmd_mode(cfg, args.target))
     if args.command == 'console-password':
-        sys.exit(cmd_console_password(cfg, args.target))
+        sys.exit(cmd_console_password(cfg, args.target, extra_args))
+    if args.command == 'set':
+        sys.exit(cmd_set(cfg, ([args.target] if args.target else []) + extra_args))
+    if args.command == 'copy':
+        sys.exit(cmd_copy(cfg, args.target, extra_args))
 
     if args.command == 'validate':
         cmd_validate(cfg)

@@ -67,6 +67,19 @@ h3{font-size:13px;margin:16px 0 6px;color:var(--text2);text-transform:uppercase;
 .btn:hover:not(:disabled){background:var(--surface2)}
 .btn.p{background:var(--accent);border-color:var(--accent);color:#fff}
 .btn.d{color:var(--danger);border-color:var(--danger)}
+.form{display:grid;grid-template-columns:minmax(150px,max-content) minmax(0,1fr);gap:8px 14px;align-items:center;margin:8px 0}
+.form label{color:var(--text2)}
+.form .h{grid-column:1/-1;font-size:12px;color:var(--text3);margin-top:-4px}
+input.in,select.in{font:13px var(--mono);padding:5px 8px;border:1px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text);width:100%;max-width:340px}
+input.in.changed{border-color:var(--accent);background:var(--accent-bg)}
+.choice{display:flex;gap:10px;flex-wrap:wrap}
+.choice .opt{flex:1 1 220px;border:1px solid var(--border2);border-radius:8px;padding:10px 12px;cursor:pointer}
+.choice .opt.on{border-color:var(--accent);background:var(--accent-bg)}
+.choice .opt.dis{cursor:default;opacity:.6}
+.out{font:12px var(--mono);white-space:pre-wrap;margin-top:8px}
+.out .e{color:var(--danger)}
+dialog{border:1px solid var(--border2);border-radius:10px;background:var(--surface);color:var(--text);padding:18px 20px;max-width:460px;width:92vw}
+dialog::backdrop{background:rgba(0,0,0,.35)}
 .btn:disabled{opacity:.45;cursor:default}
 .btn.sm{padding:3px 10px;font-size:12px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -101,10 +114,13 @@ a.link{color:var(--info);cursor:pointer}
     <a data-page="home" class="on">Home</a>
     <a data-page="agents">Agents</a>
     <a data-page="setup">Setup</a>
+    <a data-page="security">Security</a>
+    <a data-page="settings">Settings</a>
     <a data-page="logs">Logs</a>
   </nav>
   <main id="main"></main>
   <aside id="side"></aside>
+  <dialog id="dlg"></dialog>
 </div>
 <div id="job"><div class="row"><span class="t" id="jtitle"></span><span id="jstate" class="hint"></span>
   <div class="grow"></div><button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
@@ -177,7 +193,7 @@ function confirmStop(a) {
 async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
   if (busy()) setTimeout(pollJob, 400);
-  else { issuesCache = null; setupCache = null; loadManager(); refresh(); }
+  else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); }
 }
 function showJob() {
   if (!job) return;
@@ -232,6 +248,178 @@ function home() {
   <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>
   ${M && !M.window && !M.webview && M.display ? `<div class="card"><h2>A window of its own</h2>
     <p class="hint">The Manager is in your browser. It can have a window of its own: <a class="link" data-go="setup">Setup</a>, Install the app window.</p></div>` : ''}`;
+}
+
+// ── security ───────────────────────────────────────────────────────────────
+let SH = null;                    // runumm --json show: settings, bridges
+let showing = null;
+function loadShow() {
+  if (!showing) showing = api('/api/show').then(d => { SH = d; lastMain = null; render(); return d; })
+    .catch(e => toast(e.message)).finally(() => { showing = null; });
+  return showing;
+}
+const bridges = () => SH ? SH.agents.filter(a => a.module === 'umm.modules.bridge') : [];
+const optValue = (opts, name) => { const i = (opts || []).indexOf(name); return i >= 0 ? opts[i + 1] || '' : ''; };
+function securityPage() {
+  if (!SH) loadShow();
+  const m = S.mode, b = busy() ? 'disabled' : '', up = S.router.running;
+  let choose;
+  if (m.windows) choose = '<p><b>Open</b>: the only mode on Windows.</p>';
+  else if (M && M.env_mode) choose = `<p class="hint">Set by <span class="mono">${esc(m.variable)}=${esc(M.env_mode)}</span> where the Manager was started: change it there.</p>`;
+  else choose = `<div class="choice">
+      <div class="opt ${m.mode === 'restricted' ? 'on' : ''}" data-mode="restricted"><b>Restricted</b><br>
+        <span class="hint">Permissions and identities as configured. For a shared or commercial system.</span></div>
+      <div class="opt ${m.mode === 'open' ? 'on' : ''}" data-mode="open"><b>Open</b><br>
+        <span class="hint">Every agent may send everything; the console is open to your network. For a computer you control.</span></div></div>
+    <p class="hint">The Manager starts UMM in this mode${up ? ': switching restarts UMM' : ''}. runumm in a terminal goes by ${esc(m.variable)} there.</p>`;
+  const ne = m.mode === 'open' && m.not_enforced && m.not_enforced.length
+    ? `<p class="hint">Not enforced in Open mode: ${m.not_enforced.map(esc).join('; ')}</p>` : '';
+  const c = m.console;
+  const br = bridges();
+  return `<h1>Security</h1>
+  <div class="card"><h2>Mode</h2>${choose}${ne}
+    ${m.error ? `<div class="why">${esc(m.error)}</div>` : ''}${m.note ? `<div class="why">${esc(m.note)}</div>` : ''}</div>
+  <div class="card"><h2>Console password</h2>
+    <p>${c.password_set ? 'Set.' : 'Not set.'} In Open mode, browsers on other machines need it to use the console${m.mode === 'open' ? '' : ' (Restricted mode uses the console login instead)'}.
+      ${c.network ? `The console is at <span class="mono">${esc(c.address)}</span>.` : ''}</p>
+    <div class="form"><label for="pw1">New password</label><input class="in" type="password" id="pw1" autocomplete="new-password">
+      <label for="pw2">Again</label><input class="in" type="password" id="pw2" autocomplete="new-password">
+      <span class="h">At least 8 characters. It goes to runumm, which keeps only a hash of it.</span></div>
+    <div class="row"><button class="btn p" data-pw="set" ${b}>Set password</button>
+      ${c.password_set ? `<button class="btn d" data-pw="off" ${b}>Remove it</button>` : ''}</div>
+    <div class="out" id="pwout"></div></div>
+  <div class="card"><h2>Bridges</h2>
+    ${!SH ? '<p class="hint">Asking...</p>' : br.length ? br.map(a => {
+      const far = optValue(a.options, '--router-b'), id = optValue(a.options, '--identity-b');
+      return `<div class="why" style="color:var(--text)"><b>${esc(a.name)}</b> to <span class="mono">${esc(far || 'not set')}</span>:
+        ${id ? `proves identity ${esc(id)}, so what comes back keeps its tier` : 'no identity, so what comes back counts as tier open'}</div>`; }).join('')
+      : '<p class="hint">No bridges in the configuration.</p>'}
+    <p>Bridges without an identity are <b>${m.open_bridges ? 'allowed' : 'refused'}</b> in Restricted mode.</p>
+    <div class="row"><button class="btn" data-set="open_bridges=${m.open_bridges ? 'no' : 'yes'}" ${b}>${m.open_bridges ? 'Refuse them' : 'Allow them'}</button></div>
+    <p class="hint">Where each bridge goes is on the Settings page. Identities: <span class="mono">./runumm identity list</span> (Security Guide).</p>
+    <div class="out" id="brout"></div></div>`;
+}
+async function chooseMode(mode) {
+  if (!S || S.mode.mode === mode) return;
+  const up = S.router.running;
+  const what = mode === 'open'
+    ? 'Open mode: every agent may send everything (no permissions or identities), and the console is open to your network' +
+      (S.mode.console.password_set ? '.' : ', with no password: set one below.')
+    : 'Restricted mode: permissions and identities as configured; the console on this machine only, unless gui_host says otherwise.';
+  if (!confirm(what + (up ? '\n\nUMM restarts to switch.' : '\n\nIt applies when UMM next starts.'))) return;
+  try { await api('/api/mode', {mode}); } catch (e) { toast(e.message); return; }
+  if (up) run('restart', null); else { toast('Saved: UMM starts in ' + mode + ' mode'); refresh(); }
+}
+async function setPassword(off) {
+  const out = $('pwout');
+  let body = {off: true};
+  if (!off) {
+    const a = $('pw1').value, b = $('pw2').value;
+    if (a !== b) { out.innerHTML = '<span class="e">The two passwords differ.</span>'; return; }
+    if (a.length < 8) { out.innerHTML = '<span class="e">Give at least 8 characters.</span>'; return; }
+    body = {password: a};
+  } else if (!confirm('Remove the console password?')) return;
+  try { const r = await api('/api/console-password', body); showOut(out, r);
+    if (r.code === 0) { $('pw1').value = $('pw2').value = ''; toast(off ? 'Console password removed' : 'Console password set'); refresh(); }
+  } catch (e) { out.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
+}
+function showOut(el, r) {
+  if (!el) { toast(r.lines.join(' ')); return; }
+  el.innerHTML = r.lines.map(l => /^\[ERR\]|Not saved/.test(l) ? `<span class="e">${esc(l)}</span>` : esc(l)).join('\n');
+}
+
+// ── settings ───────────────────────────────────────────────────────────────
+const FIELDS = [
+  ['router_id', 'Router identity', 'site.node, as 1.1: give every router you bridge its own'],
+  ['port', 'Router port', 'where agents attach'],
+  ['gui_port', 'Console port', 'the web console and Agents page'],
+  ['gui_host', 'Console listens on', 'localhost = this machine only; all = your network too'],
+  ['log_dir', 'Log folder', ''],
+];
+function settingsPage() {
+  if (!SH) loadShow();
+  const b = busy() ? 'disabled' : '';
+  if (!SH) return '<h1>Settings</h1><div class="card"><p class="hint">Asking runumm...</p></div>';
+  const st = SH.settings;
+  return `<h1>Settings</h1>
+  <div class="card"><h2>This UMM</h2>
+    <div class="form">${FIELDS.map(([k, label, h]) => `<label for="f_${k}">${label}</label>
+      <input class="in" id="f_${k}" data-key="${k}" data-was="${esc(String(st[k] ?? ''))}">${h ? `<span class="h">${h}</span>` : ''}`).join('')}</div></div>
+  ${bridges().length ? `<div class="card"><h2>Bridges</h2><div class="form">${bridges().map(a => {
+      const far = optValue(a.options, '--router-b');
+      return `<label for="b_${esc(a.name)}">${esc(a.name)} goes to</label>
+        <input class="in" id="b_${esc(a.name)}" data-bridge="${esc(a.name)}" data-was="${esc(far)}" placeholder="host:port">`; }).join('')}
+      <span class="h">The other router's address, as 192.168.1.50:5300.</span></div></div>` : ''}
+  <div class="card"><div class="row">
+    <button class="btn p" id="ssave" ${b}>Save</button>
+    <button class="btn" id="sedit">Edit umm.local.conf...</button>
+    ${S.router.running ? `<button class="btn" data-run="restart" ${b}>Restart UMM</button>` : ''}</div>
+    <p class="hint">Saved to <span class="mono">${esc(M ? M.local_conf : 'umm.local.conf')}</span>, this machine's settings over umm.conf, only if runumm
+      can read the result and it brings no new errors; the old file is kept as umm.local.conf.bak. UMM reads them when it starts.
+      Empty a field to go back to umm.conf's value.</p>
+    <div class="out" id="sout"></div></div>`;
+}
+function fillSettings() {
+  document.querySelectorAll('#main input[data-was]').forEach(i => {
+    if (i === document.activeElement) return;
+    i.value = i.dataset.was; i.oninput = () => i.classList.toggle('changed', i.value !== i.dataset.was);
+  });
+  const sv = $('ssave'); if (sv) sv.onclick = saveSettings;
+  const ed = $('sedit'); if (ed) ed.onclick = () => api('/api/edit-local', {}).then(d => toast('Opened ' + d.file)).catch(e => toast(e.message));
+}
+const quoteOpt = o => /[\s"'\\]/.test(o) ? "'" + o.replace(/'/g, "'\\''") + "'" : o;
+async function saveSettings() {
+  const changes = {};
+  document.querySelectorAll('#main input[data-key]').forEach(i => { if (i.value.trim() !== i.dataset.was) changes[i.dataset.key] = i.value.trim(); });
+  document.querySelectorAll('#main input[data-bridge]').forEach(i => {
+    if (i.value.trim() === i.dataset.was) return;
+    const a = SH.agents.find(x => x.name === i.dataset.bridge), opts = [...(a.options || [])], k = opts.indexOf('--router-b');
+    if (k >= 0) { if (i.value.trim()) opts[k + 1] = i.value.trim(); else opts.splice(k, 2); }
+    else if (i.value.trim()) opts.push('--router-b', i.value.trim());
+    changes[`agent.${a.name}.options`] = opts.map(quoteOpt).join(' ');
+  });
+  const out = $('sout');
+  if (!Object.keys(changes).length) { out.textContent = 'Nothing changed.'; return; }
+  try { const r = await api('/api/set', {changes}); showOut(out, r);
+    if (r.code === 0) { SH = null; issuesCache = null; await loadShow(); refresh(); showOut($('sout'), r); toast('Saved'); }
+  } catch (e) { out.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
+}
+
+// ── another copy of an agent ───────────────────────────────────────────────
+function freeMtype(from) {
+  const used = new Set(S.agents.map(a => a.mtype).filter(x => x != null));
+  let n = Math.max(from || 1000, 100) + 1;
+  while (used.has(n)) n++;
+  return n;
+}
+function copyDialog(name) {
+  const a = S.agents.find(x => x.name === name); if (!a) return;
+  let base = name.replace(/-?\d+$/, ''), n = 2;
+  while (S.agents.some(x => x.name === `${base}-${n}`)) n++;
+  const d = $('dlg');
+  d.innerHTML = `<h2>Another ${esc(a.name)}</h2>
+    <p class="hint">A copy of ${esc(a.display_name)} (${esc(a.module)}) under its own name and mtype, with the same options.
+      It goes in umm.local.conf; it gets no start-up messages: send it its own.</p>
+    <div class="form"><label for="c_name">Name</label><input class="in" id="c_name" value="${esc(base)}-${n}">
+      <label for="c_mt">mtype</label><input class="in" id="c_mt" value="${freeMtype(a.mtype)}">
+      <label for="c_gr">Group</label><select class="in" id="c_gr"><option value="">none (start it on its own)</option>
+        ${S.groups.map(g => `<option>${esc(g.name)}</option>`).join('')}</select>
+      <span class="h">In a group, Start group starts it too.</span></div>
+    <div class="out" id="c_out"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="c_no">Cancel</button><button class="btn p" id="c_ok">Add</button></div>`;
+  $('c_no').onclick = () => d.close();
+  $('c_ok').onclick = async () => {
+    const body = {source: name, name: $('c_name').value.trim(), mtype: $('c_mt').value.trim(), group: $('c_gr').value};
+    try { const r = await api('/api/copy', body); showOut($('c_out'), r);
+      if (r.code === 0) { d.close(); sel = body.name; toast(`Added ${body.name}`); SH = null; refresh(); }
+    } catch (e) { $('c_out').innerHTML = `<span class="e">${esc(e.message)}</span>`; }
+  };
+  d.showModal();
+}
+async function uncopy(name) {
+  if (!confirm(`Remove ${name} from umm.local.conf?`)) return;
+  try { const r = await api('/api/uncopy', {name}); if (r.code === 0) { sel = null; toast(`Removed ${name}`); SH = null; refresh(); } else toast(r.lines.join(' ')); }
+  catch (e) { toast(e.message); }
 }
 
 // ── setup ──────────────────────────────────────────────────────────────────
@@ -339,6 +527,10 @@ function sidePanel() {
       <b>Restart</b><span>${esc(a.restart || 'never')}</span>
       ${a.pid ? `<b>PID</b><span class="mono">${a.pid}</span>` : ''}
     </div>
+    ${a.copy_of ? `<p class="hint">A copy of <a class="link" data-sel="${esc(a.copy_of)}">${esc(a.copy_of)}</a>, made with Add another.
+        <button class="btn sm d" data-uncopy="${esc(a.name)}" ${running || b ? 'disabled' : ''}>Remove</button></p>` : ''}
+    ${!a.router && !a.supervisor && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
+        <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
     ${a.groups.length && !a.router && !a.supervisor ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
     ${S.router.running ? `<p><a class="link" href="http://localhost:${S.gui_port}/agents" target="_blank">Open the Agents page</a></p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
@@ -383,8 +575,17 @@ function render() {
   const keepScroll = $('main').scrollTop;
   if (page === 'logs' && $('lout')) { /* keep the log as it is */ }
   else {
-    const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : page === 'setup' ? setupPage() : logsPage();
-    if (html !== lastMain) { lastMain = html; $('main').innerHTML = html; } else { sidePanel(); return; }
+    const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : page === 'setup' ? setupPage()
+      : page === 'security' ? securityPage() : page === 'settings' ? settingsPage() : logsPage();
+    if (html !== lastMain) {
+      // what is typed in the page's fields survives the redraw
+      const typed = {}, focus = document.activeElement && document.activeElement.id;
+      document.querySelectorAll('#main input[id]').forEach(i => { if (i.value !== (i.dataset.was ?? i.defaultValue)) typed[i.id] = i.value; });
+      lastMain = html; $('main').innerHTML = html;
+      if (page === 'settings') fillSettings();
+      for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
+      if (focus && $(focus)) $(focus).focus();
+    } else { sidePanel(); return; }
     $('main').scrollTop = keepScroll;
     if (page === 'home') loadIssues();
     if (page === 'setup') loadSetup();
@@ -420,6 +621,17 @@ document.addEventListener('click', e => {
   if (nav) { go(nav.dataset.page); return; }
   const g = e.target.closest('[data-go]');
   if (g) { go(g.dataset.go); return; }
+  const md = e.target.closest('[data-mode]');
+  if (md) { if (!busy()) chooseMode(md.dataset.mode); return; }
+  const pw = e.target.closest('[data-pw]');
+  if (pw && !pw.disabled) { setPassword(pw.dataset.pw === 'off'); return; }
+  const st = e.target.closest('[data-set]');
+  if (st && !st.disabled) { const [k, v] = st.dataset.set.split('=');
+    api('/api/set', {changes: {[k]: v}}).then(r => { showOut($('brout'), r); refresh(); }).catch(er => toast(er.message)); return; }
+  const cp = e.target.closest('[data-copy]');
+  if (cp && !cp.disabled) { copyDialog(cp.dataset.copy); return; }
+  const uc = e.target.closest('[data-uncopy]');
+  if (uc && !uc.disabled) { uncopy(uc.dataset.uncopy); return; }
   const sc = e.target.closest('[data-setup-check]');
   if (sc && !sc.disabled) { loadSetup(true); return; }
   const f = e.target.closest('[data-fold]');

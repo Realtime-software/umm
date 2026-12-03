@@ -79,6 +79,21 @@ Startup Guide, section 1.6, has the details.
   setup with progress (Set up, Set up everything) and installs its own
   window (pywebview), with menus; without that it opens in the browser.
   One Manager per UMM folder: opening it again brings up the one running.
+- **UMM Manager: Security and Settings pages.** Choose Open or Restricted
+  mode for what the Manager starts (kept in `~/.umm/manager.json`;
+  `UMM_RESTRICTED_MODE` where it was started still wins), set or remove
+  the console password, see each bridge and allow or refuse bridges
+  without an identity; change the router identity, ports, console
+  address, log folder and bridge addresses. **Add another...** in an
+  agent's panel makes a second copy of it (another timer, another
+  umm_cmd) under its own name and mtype.
+- **`runumm set KEY=VALUE`** changes `umm.local.conf`, keeping the rest of
+  it; it saves only if runumm can read the result and it brings no new
+  errors, and keeps the old file as `umm.local.conf.bak`.
+- **`runumm copy SOURCE NAME MTYPE`** adds another copy of an agent to
+  `umm.local.conf`; `runumm copy NAME --remove` removes it.
+- `runumm console-password --stdin` takes the password on standard input
+  (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default
   (install what is missing, build what is not built, rebuild nothing).
   runumm setup also makes the Manager's launchers executable and, on

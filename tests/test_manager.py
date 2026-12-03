@@ -64,6 +64,7 @@ class ManagerTest(unittest.TestCase):
         log.write_text('2026-12-03 10:00:00  [sleeper       ]  hello\n'
                        '2026-12-03 10:00:01  [router        ]  other\n')
         (cls.d / 'logs' / 'current').write_text(str(log))
+        os.environ['UMM_MANAGER_PREFS'] = str(cls.d / 'prefs.json')     # not the user's
         cls.srv, cls.token = umm_manager.make_server(ROOT, config=str(cls.d / 'umm.conf'))
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
@@ -71,6 +72,7 @@ class ManagerTest(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.srv.shutdown()
+        os.environ.pop('UMM_MANAGER_PREFS', None)
         shutil.rmtree(cls.d, ignore_errors=True)
 
     def req(self, method, path, body=None, token=True, host=None, origin=None):
@@ -373,6 +375,94 @@ foreground = true
         self.assertIn(b'\r\n', cmd)
         self.assertNotIn(b'\n', cmd.replace(b'\r\n', b''))    # CRLF throughout
         self.assertIn(b'pythonw', cmd)
+
+    # ── stage 4: settings, mode, password, copies ────────────────────────────
+
+    def local(self) -> Path:
+        return self.d / 'umm.local.conf'
+
+    def test_settings_are_written_checked_and_kept(self):
+        self.local().write_text('# mine\n[settings]\nport = 59997   # the test router\n')
+        code, r = self.req('POST', '/api/set', {'changes': {'gui_port': '59111', 'router_id': '3.4'}})
+        self.assertEqual((code, r['code']), (200, 0), r)
+        text = self.local().read_text()
+        self.assertIn('# mine', text)
+        self.assertIn('port = 59997   # the test router', text)
+        self.assertIn('gui_port = 59111', text)
+        self.assertTrue((self.d / 'umm.local.conf.bak').exists())
+        show = self.req('GET', '/api/show')[1]
+        self.assertEqual(show['settings']['gui_port'], 59111)
+        # a value runumm cannot read is not saved
+        code, r = self.req('POST', '/api/set', {'changes': {'port': 'lots'}})
+        self.assertNotEqual(r['code'], 0)
+        self.assertTrue(any('Not saved' in l for l in r['lines']), r['lines'])
+        self.assertIn('port = 59997', self.local().read_text())
+        # empty: back to umm.conf's value
+        r = self.req('POST', '/api/set', {'changes': {'gui_port': ''}})[1]
+        self.assertEqual(r['code'], 0, r)
+        self.assertNotIn('gui_port', self.local().read_text())
+        # what runumm set may be given
+        for bad in ({'changes': {'--debug': '1'}}, {'changes': {'port': '1\nx = 2'}},
+                    {'changes': {'startup.radio.x': '1'}}, {'changes': {}}):
+            code, r = self.req('POST', '/api/set', bad)
+            self.assertTrue(code == 400 or r.get('code'), (bad, code, r))
+
+    def test_another_copy_of_an_agent(self):
+        code, r = self.req('POST', '/api/copy', {'source': 'sleeper', 'name': 'sleeper-2',
+                                                 'mtype': '1601', 'group': 'tools'})
+        self.assertEqual(r['code'], 0, r)
+        st = self.req('GET', '/api/status')[1]
+        c = next(a for a in st['agents'] if a['name'] == 'sleeper-2')
+        self.assertEqual((c['copy_of'], c['mtype'], c['groups'], c['manual']),
+                         ('sleeper', 1601, ['tools'], True))
+        r = self.req('POST', '/api/copy', {'source': 'sleeper', 'name': 'sleeper-3', 'mtype': '1601'})[1]
+        self.assertNotEqual(r['code'], 0)
+        self.assertTrue(any("sleeper-2's" in l for l in r['lines']), r['lines'])
+        r = self.req('POST', '/api/copy', {'source': 'router', 'name': 'router-2', 'mtype': '1602'})[1]
+        self.assertNotEqual(r['code'], 0)
+        self.assertEqual(self.req('POST', '/api/copy', {'source': 'sleeper', 'name': '--x',
+                                                        'mtype': '1603'})[0], 400)
+        # only copies are removed
+        self.assertNotEqual(self.req('POST', '/api/uncopy', {'name': 'sleeper'})[1]['code'], 0)
+        r = self.req('POST', '/api/uncopy', {'name': 'sleeper-2'})[1]
+        self.assertEqual(r['code'], 0, r)
+        st = self.req('GET', '/api/status')[1]
+        self.assertFalse(any(a['name'] == 'sleeper-2' for a in st['agents']))
+        self.assertNotIn('sleeper-2', self.local().read_text() if self.local().exists() else '')
+
+    def test_console_password_goes_by_stdin(self):
+        code, r = self.req('POST', '/api/console-password', {'password': 'short'})
+        self.assertNotEqual(r['code'], 0)
+        code, r = self.req('POST', '/api/console-password', {'password': 'a good long one'})
+        self.assertEqual(r['code'], 0, r)
+        text = self.local().read_text()
+        self.assertIn('console_password = scrypt:', text)
+        self.assertNotIn('a good long one', text)
+        self.assertNotIn('a good long one', ' '.join(r['lines']))
+        st = self.req('GET', '/api/status')[1]
+        self.assertTrue(st['mode']['console']['password_set'])
+        self.assertEqual(self.req('POST', '/api/console-password', {'off': True})[1]['code'], 0)
+        self.assertNotIn('console_password', self.local().read_text())
+
+    @unittest.skipIf(os.environ.get('UMM_RESTRICTED_MODE') or sys.platform == 'win32',
+                     'the mode is fixed here')
+    def test_mode_choice_is_the_managers(self):
+        code, r = self.req('POST', '/api/mode', {'mode': 'open'})
+        self.assertEqual(code, 200, r)
+        self.assertEqual(json.loads((self.d / 'prefs.json').read_text())['mode'], 'open')
+        self.assertEqual(self.req('GET', '/api/status')[1]['mode']['mode'], 'open')
+        self.assertEqual(self.req('GET', '/api/manager')[1]['chosen_mode'], 'open')
+        self.req('POST', '/api/mode', {'mode': 'restricted'})
+        self.assertEqual(self.req('GET', '/api/status')[1]['mode']['mode'], 'restricted')
+        self.assertEqual(self.req('POST', '/api/mode', {'mode': 'wide'})[0], 400)
+
+    def test_edit_local_opens_the_file(self):
+        rn = self.runumm_here()
+        opened = []
+        if sys.platform != 'win32':
+            d = rn.edit_local(launch=lambda argv: opened.append(argv))
+            self.assertEqual(d['file'], str(self.d / 'umm.local.conf'))
+            self.assertEqual(opened[0][-1], str(self.d / 'umm.local.conf'))
 
 
 if __name__ == '__main__':

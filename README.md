@@ -242,6 +242,8 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm validate` | Check `umm.conf` for problems without starting anything. |
 | `runumm mode` | Show the mode. It is set by the environment variable `UMM_RESTRICTED_MODE` (`OPEN` or `RESTRICTED`; not set = Restricted), then `runumm restart`. Restricted (the default on Linux and macOS) enforces `[permissions]` and identities; Open (for a computer you control, and the only mode on Windows) checks nothing and opens the console to your network. See the Security Guide, section 2.6. |
 | `runumm console-password [off]` | Set or remove the password other machines need to use the console in Open mode. |
+| `runumm set KEY=VALUE ...` | Change settings in `umm.local.conf` (a `[settings]` key, or `SECTION.KEY`; `KEY=` removes it), saved only if it reads and brings no new errors; the old file is kept as `umm.local.conf.bak`. |
+| `runumm copy SOURCE NAME MTYPE` | Another copy of an agent (a second timer, a second umm_cmd) under its own name and mtype, in `umm.local.conf`; `runumm copy NAME --remove` removes it. |
 | `runumm killall` | Force-kill stray processes of this UMM system (use if something is stuck). `runumm killall all` kills every UMM process on the machine. |
 | `runumm cleanstart` | `killall` then `start` - a clean restart. |
 | `runumm help [agent\|group]` | Show help; `runumm help parser` shows the parser's own options, and `runumm help bridge` those of every program in the group. |

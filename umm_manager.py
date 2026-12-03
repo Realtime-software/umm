@@ -52,6 +52,34 @@ SETUP_JOBS = {'setup': ['setup', '--defaults'], 'setup-all': ['setup', 'all']}
 MANAGER_JOBS = {'install-window': '--install-window', 'install-desktop': '--install-desktop'}
 # under pythonw (UMM Manager.cmd) every console program would flash a window
 NO_WINDOW = {'creationflags': 0x08000000} if sys.platform == 'win32' else {}   # CREATE_NO_WINDOW
+MODE_VAR = 'UMM_RESTRICTED_MODE'
+# set where the Manager was started: then that wins, and the Manager does not
+# offer to change it (design section 5)
+ENV_MODE = os.environ.get(MODE_VAR)
+
+
+def prefs_path() -> Path:
+    """The Manager's own preferences: the user's, outside every UMM folder."""
+    return Path(os.environ.get('UMM_MANAGER_PREFS') or Path.home() / '.umm' / 'manager.json')
+
+
+def load_prefs() -> dict:
+    try:
+        d = json.loads(prefs_path().read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_prefs(**changes) -> dict:
+    d = load_prefs()
+    d.update(changes)
+    path = prefs_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(d, indent=2) + '\n', encoding='utf-8')
+    return d
+
+
 LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1'
 LOG_LINES_MAX = 2000
 
@@ -90,7 +118,61 @@ class Runumm:
         env = dict(os.environ)
         env['NO_COLOR'] = '1'                 # plain text in the job's output
         env['PYTHONUNBUFFERED'] = '1'         # its lines as they come
+        # the mode the user chose here, for what the Manager starts, unless
+        # the environment the Manager came from says
+        mode = load_prefs().get('mode')
+        if not ENV_MODE and mode in ('open', 'restricted'):
+            env[MODE_VAR] = mode.upper()
         return env
+
+    def run_now(self, args: List[str], stdin_text: Optional[str] = None) -> dict:
+        """A short runumm command (set, copy, console-password), waited for;
+        not while an action runs.  stdin_text goes to its standard input,
+        never on its command line."""
+        with self._lock:
+            if self._job and self._job['running']:
+                raise RuntimeError(f"busy: {self._job['title']} is still running")
+        r = subprocess.run(self.command(*args), cwd=str(self.folder), input=stdin_text or '',
+                           capture_output=True, text=True, timeout=120, env=self.env(),
+                           **NO_WINDOW)
+        with self._lock:
+            self._status = None
+        return {'code': r.returncode,
+                'lines': [l.rstrip() for l in (r.stdout + r.stderr).splitlines() if l.strip()]}
+
+    def set_mode(self, mode: str) -> dict:
+        if mode not in ('open', 'restricted'):
+            raise ValueError("the mode is 'open' or 'restricted'")
+        if ENV_MODE:
+            raise ValueError(f"{MODE_VAR}={ENV_MODE} where the Manager was started: "
+                             "change it there")
+        if sys.platform == 'win32':
+            raise ValueError("On Windows UMM works only in Open mode")
+        save_prefs(mode=mode)
+        with self._lock:
+            self._status = None
+        return {'mode': mode}
+
+    def local_conf(self) -> Path:
+        if self.config:
+            conf = Path(self.config)
+            conf = conf if conf.is_absolute() else self.folder / conf
+            return conf.with_name(conf.stem + '.local' + conf.suffix)
+        return self.folder / 'umm.local.conf'
+
+    def edit_local(self, launch=subprocess.Popen) -> dict:
+        """Open umm.local.conf in the user's text editor (made if missing)."""
+        path = self.local_conf()
+        if not path.exists():
+            path.write_text("# This machine's settings, laid over umm.conf "
+                            "(umm.local.conf.example has examples).\n", encoding='utf-8')
+        if sys.platform == 'win32':
+            os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
+        elif sys.platform == 'darwin':
+            launch(['open', '-t', str(path)])
+        else:
+            launch(['xdg-open', str(path)])
+        return {'file': str(path)}
 
     def json(self, what: str, timeout: float = 30) -> dict:
         r = subprocess.run(self.command('--json', what), cwd=str(self.folder),
@@ -218,6 +300,9 @@ class Runumm:
             'linux_packages': LINUX_WINDOW_PACKAGES if linux else None,
             'desktop_entry': str(desktop_entry_path()) if linux else None,
             'desktop_installed': linux and desktop_entry_path().exists(),
+            'env_mode': ENV_MODE,
+            'chosen_mode': load_prefs().get('mode'),
+            'local_conf': str(self.local_conf()),
         }
 
     # ── agents that run in a terminal ────────────────────────────────────────
@@ -558,6 +643,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.json('validate'))
             elif url.path == '/api/setup':
                 self._json(200, self.runumm.setup_check())
+            elif url.path == '/api/show':
+                self._json(200, self.runumm.json('show'))
             elif url.path == '/api/manager':
                 self._json(200, self.runumm.manager_info())
             elif url.path == '/api/job':
@@ -582,6 +669,14 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._json(400, {'error': 'not JSON'})
             return
+        if url.path in POST_NOW:
+            try:
+                self._json(200, POST_NOW[url.path](self.runumm, body))
+            except ValueError as exc:
+                self._json(400, {'error': str(exc)})
+            except RuntimeError as exc:
+                self._json(409, {'error': str(exc)})
+            return
         if url.path == '/api/terminal':
             try:
                 self._json(200, self.runumm.terminal(str(body.get('target'))))
@@ -599,6 +694,64 @@ class Handler(BaseHTTPRequestHandler):
             self._json(400, {'error': str(exc)})
         except RuntimeError as exc:
             self._json(409, {'error': str(exc)})
+
+
+def _text(body: dict, key: str, required: bool = True) -> Optional[str]:
+    v = body.get(key)
+    if v is None or v == '':
+        if required:
+            raise ValueError(f"{key} is needed")
+        return None
+    if not isinstance(v, (str, int)):
+        raise ValueError(f"{key}: not text")
+    v = str(v)
+    if '\n' in v or '\r' in v or v.startswith('-'):
+        raise ValueError(f"{key}: not a value runumm takes")
+    return v
+
+
+def _set(rn: Runumm, body: dict) -> dict:
+    changes = body.get('changes')
+    if not isinstance(changes, dict) or not changes:
+        raise ValueError('changes is needed')
+    words = []
+    for k, v in changes.items():
+        if not isinstance(k, str) or not k or '=' in k or k.startswith('-'):
+            raise ValueError(f"{k!r} is not a key")
+        v = '' if v is None else str(v)
+        if '\n' in v or '\r' in v:
+            raise ValueError(f"{k}: one line only")
+        words.append(f"{k}={v}")
+    return rn.run_now(['set', *words])
+
+
+def _copy(rn: Runumm, body: dict) -> dict:
+    args = ['copy', _text(body, 'source'), _text(body, 'name'), _text(body, 'mtype')]
+    group = _text(body, 'group', required=False)
+    return rn.run_now(args + (['--group', group] if group else []))
+
+
+def _uncopy(rn: Runumm, body: dict) -> dict:
+    return rn.run_now(['copy', _text(body, 'name'), '--remove'])
+
+
+def _console_password(rn: Runumm, body: dict) -> dict:
+    if body.get('off'):
+        return rn.run_now(['console-password', 'off'])
+    pw = body.get('password')
+    if not isinstance(pw, str) or not pw or '\n' in pw or '\r' in pw:
+        raise ValueError('give the password')
+    return rn.run_now(['console-password', '--stdin'], stdin_text=pw + '\n')
+
+
+POST_NOW = {
+    '/api/set': _set,
+    '/api/copy': _copy,
+    '/api/uncopy': _uncopy,
+    '/api/console-password': _console_password,
+    '/api/mode': lambda rn, body: rn.set_mode(str(body.get('mode'))),
+    '/api/edit-local': lambda rn, body: rn.edit_local(),
+}
 
 
 def make_server(folder: Path, port: int = 0, python: Optional[str] = None,
