@@ -74,6 +74,7 @@ UMM use the microphone.
 from __future__ import annotations
 
 import collections
+import errno
 import json
 import shutil
 import signal
@@ -144,6 +145,26 @@ def check(s: dict) -> str:
 
 
 # ── the microphone and the encoder (PyAV and numpy, loaded only when used) ────
+
+STANDARD_RATES = (8000, 11025, 16000, 22050, 24000, 32000, 44100, 48000, 88200, 96000,
+                  176400, 192000)
+
+
+def measured_rate(frames, time_base: float, said: int) -> int:
+    """The sample rate frames really come at: (pts, samples) of each, in
+    order, timed by their pts.  The first frame is left out (a device's first
+    may come late), and the answer is the nearest standard rate.  Without
+    timestamps, the rate the device said."""
+    pts = [(p, n) for p, n in frames[1:] if p is not None]
+    if len(pts) < 3 or not time_base:
+        return said
+    span = (pts[-1][0] - pts[0][0]) * time_base
+    if span <= 0:
+        return said
+    rate = sum(n for _, n in pts[:-1]) / span
+    best = min(STANDARD_RATES, key=lambda r: abs(r - rate))
+    return best if abs(best - rate) / rate < 0.03 else int(round(rate))
+
 
 class SourceError(Exception):
     pass
@@ -228,12 +249,32 @@ class Source:
         resampler = av.AudioResampler(format='s16', layout='mono', rate=RATE)
         self._pending, self.t = self.np.zeros(0, dtype=self.np.int16), time.time()
         t0 = self.t
+        stream = container.streams.audio[0]
+        said = stream.rate
+        rate, early = (said if paced else None), []
         try:
-            for frame in container.decode(audio=0):
+            for frame in self.frames(container):
                 if self.stopping.is_set():
                     return
-                for out in resampler.resample(frame):
-                    self.blocks_out(out.to_ndarray().reshape(-1), self.t)
+                if rate is None:
+                    # A Mac's microphone may say one rate and send another
+                    # (192000 said, 96000 sent): believe the frames' own
+                    # timestamps, over the first 40 frames.
+                    early.append(frame)
+                    if len(early) < 40:
+                        continue
+                    rate = measured_rate([(f.pts, f.samples) for f in early],
+                                         float(stream.time_base or 0), said)
+                    if rate != said:
+                        print(f"[MIC] the microphone says {said} Hz but sends {rate} Hz: "
+                              f"using {rate}", flush=True)
+                    todo, early = early, []
+                else:
+                    todo = [frame]
+                for f in todo:
+                    f.sample_rate = rate
+                    for out in resampler.resample(f):
+                        self.blocks_out(out.to_ndarray().reshape(-1), self.t)
                 if paced:                      # a file goes at the microphone's pace
                     wait = self.t - time.time()
                     if wait > 0 and self.stopping.wait(wait):
@@ -242,6 +283,28 @@ class Source:
             container.close()
         if not self.stopping.is_set() and paced:
             raise SourceError(f'the file ended ({self.t - t0:.0f} s)')
+
+    def frames(self, container):
+        """The audio frames, waiting when there are none yet: a live device
+        (avfoundation on a Mac) answers "try again" (EAGAIN, errno 35) until
+        it has sound, which is not an error."""
+        stream = container.streams.audio[0]
+        packets = container.demux(stream)
+        tries = 0
+        while not self.stopping.is_set():
+            try:
+                packet = next(packets)
+            except StopIteration:
+                return
+            except OSError as exc:              # av.error.BlockingIOError is one
+                if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK) or tries > 10000:
+                    raise
+                tries += 1                      # up to about 10 s of no sound at all
+                time.sleep(0.001)
+                packets = container.demux(stream)
+                continue
+            tries = 0
+            yield from packet.decode()
 
     def read_arecord(self, dev: str) -> None:
         cmd = ['arecord', '-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', str(RATE)]

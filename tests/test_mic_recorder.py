@@ -254,6 +254,15 @@ class MicTest(unittest.TestCase):
         self.assertEqual(M.settings_from(f), {'trigger': 45, 'mode': 'threshold',
                                               'retrigger': True})
 
+    def test_the_rate_comes_from_the_frames_timestamps(self):
+        # a Mac microphone that says 192000 Hz and sends 96000: 512 samples
+        # every 5.333 ms, in microseconds, the first frame late
+        frames = [(0, 512)] + [(45000 + i * 5333, 512) for i in range(40)]
+        self.assertEqual(M.measured_rate(frames, 1e-6, 192000), 96000)
+        frames = [(i * 1024, 1024) for i in range(40)]          # pts in samples, 1/44100
+        self.assertEqual(M.measured_rate(frames, 1 / 44100, 44100), 44100)
+        self.assertEqual(M.measured_rate([(None, 512)] * 40, 1e-6, 48000), 48000)
+
     def test_a_failed_microphone_says_why(self):
         self.mic.wait({})
         src = self.mic.source
