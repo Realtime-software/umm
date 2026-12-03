@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UMM Manager</title>
+<style>
+:root{
+  --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;
+  --border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.22);
+  --text:#2c2c2a;--text2:#5f5e5a;--text3:#888780;
+  --accent:#1d9e75;--accent-bg:#e1f5ee;--accent-dk:#0f6e56;
+  --danger:#e24b4a;--danger-bg:#fcebeb;
+  --warn:#ba7517;--warn-bg:#fbf1e1;--info:#185fa5;--info-bg:#e6f1fb;
+  --grey:#9a9993;--grey-bg:#ecebe6;
+  --mono:'SF Mono','Fira Mono','Consolas',monospace;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ubuntu,sans-serif;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#1b1c1e;--surface:#232427;--surface2:#2b2c30;
+  --border:rgba(255,255,255,0.10);--border2:rgba(255,255,255,0.20);
+  --text:#e4e3de;--text2:#b5b4ae;--text3:#8a8984;
+  --accent:#3cbf93;--accent-bg:#1d3a30;--accent-dk:#2fa67e;
+  --danger:#f06b6a;--danger-bg:#3a2222;
+  --warn:#e0a24a;--warn-bg:#3a2f1e;--info:#6aa8e8;--info-bg:#1e2c3c;
+  --grey:#77766f;--grey-bg:#2e2f33;
+}}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%}
+body{font:14px/1.45 var(--sans);background:var(--bg);color:var(--text);display:flex;flex-direction:column}
+header{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var(--surface);border-bottom:1px solid var(--border)}
+.logo{font-weight:700;font-size:16px}.logo span{font-weight:400;color:var(--text2)}
+.badge{font-size:12px;padding:2px 9px;border-radius:10px;background:var(--surface2);color:var(--text2);white-space:nowrap}
+.badge.open{background:var(--warn-bg);color:var(--warn)}
+.badge.restricted{background:var(--accent-bg);color:var(--accent-dk)}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--grey);flex:none}
+.dot.running{background:var(--accent)}.dot.failed{background:var(--danger)}
+.dot.partial,.dot.restarting{background:var(--warn)}
+.grow{flex:1}
+.folder{color:var(--text3);font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40vw}
+.wrap{flex:1;display:flex;min-height:0}
+nav{width:150px;background:var(--surface);border-right:1px solid var(--border);padding:12px 8px;flex:none}
+nav a{display:block;padding:7px 12px;border-radius:6px;color:var(--text2);text-decoration:none;cursor:pointer}
+nav a.on{background:var(--accent-bg);color:var(--accent-dk);font-weight:600}
+main{flex:1;overflow:auto;padding:18px 22px;min-width:0}
+aside{width:330px;flex:none;border-left:1px solid var(--border);background:var(--surface);overflow:auto;padding:16px 18px;display:none}
+aside.show{display:block}
+h1{font-size:20px;margin:0 0 14px}
+h2{font-size:15px;margin:0}
+h3{font-size:13px;margin:16px 0 6px;color:var(--text2);text-transform:uppercase;letter-spacing:.04em}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:12px}
+.card-h{display:flex;align-items:center;gap:10px}
+.card-h .n{color:var(--text3);font-size:12px}
+.chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
+.card.folded .chips{display:none}
+.fold{cursor:pointer;color:var(--text3);user-select:none;width:14px;text-align:center}
+.chip{border:1px solid var(--border2);border-radius:16px;padding:4px 12px 4px 10px;cursor:pointer;display:flex;align-items:center;gap:7px;
+  background:var(--grey-bg);color:var(--text2);font:inherit;font-size:13px;user-select:none}
+.chip .dot{width:8px;height:8px}
+.chip.running{background:var(--accent-bg);color:var(--accent-dk);border-color:var(--accent)}
+.chip.failed{background:var(--danger-bg);color:var(--danger);border-color:var(--danger)}
+.chip.restarting{background:var(--warn-bg);color:var(--warn);border-color:var(--warn)}
+.chip.sel{outline:2px solid var(--info);outline-offset:1px}
+.chip.busy{opacity:.55}
+.chip:disabled{cursor:default}
+.btn{border:1px solid var(--border2);background:var(--surface);color:var(--text);border-radius:7px;padding:5px 13px;font:inherit;cursor:pointer}
+.btn:hover:not(:disabled){background:var(--surface2)}
+.btn.p{background:var(--accent);border-color:var(--accent);color:#fff}
+.btn.d{color:var(--danger);border-color:var(--danger)}
+.btn:disabled{opacity:.45;cursor:default}
+.btn.sm{padding:3px 10px;font-size:12px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.big{font-size:22px;font-weight:600}
+.kv{display:grid;grid-template-columns:120px 1fr;gap:4px 10px;font-size:13px}
+.kv b{font-weight:500;color:var(--text3)}
+.mono{font-family:var(--mono);font-size:12px}
+.why{color:var(--danger);font-size:13px;margin-top:6px}
+.hint{color:var(--text3);font-size:12px}
+.issues div{font-size:13px;margin:3px 0}
+.issues .e{color:var(--danger)}.issues .w{color:var(--warn)}
+pre.log{background:var(--surface2);border-radius:8px;padding:10px;font:12px/1.4 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:60vh;overflow:auto;margin:6px 0}
+#job{border-top:1px solid var(--border);background:var(--surface);padding:8px 18px;display:none}
+#job.show{display:block}
+#job pre{max-height:150px;margin:6px 0 2px}
+#job .t{font-weight:600}
+.toast{position:fixed;bottom:16px;right:16px;background:var(--danger);color:#fff;padding:9px 14px;border-radius:8px;display:none;max-width:420px}
+a.link{color:var(--info);cursor:pointer}
+.empty{color:var(--text3);padding:30px 0;text-align:center}
+</style>
+</head>
+<body>
+<header>
+  <div class="logo">UMM <span>Manager</span></div>
+  <div class="dot" id="hdot"></div><span id="hstate" class="badge">...</span>
+  <span id="hmode" class="badge"></span>
+  <div class="grow"></div>
+  <span class="folder" id="hfolder"></span>
+</header>
+<div class="wrap">
+  <nav>
+    <a data-page="home" class="on">Home</a>
+    <a data-page="agents">Agents</a>
+    <a data-page="logs">Logs</a>
+  </nav>
+  <main id="main"></main>
+  <aside id="side"></aside>
+</div>
+<div id="job"><div class="row"><span class="t" id="jtitle"></span><span id="jstate" class="hint"></span>
+  <div class="grow"></div><button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
+<div class="toast" id="toast"></div>
+
+<script>
+'use strict';
+// The token comes in the address's #fragment (never sent to a server); keep
+// it for this window and take it out of the address bar.
+const TOKEN = (() => {
+  const m = location.hash.match(/token=([\w-]+)/);
+  if (m) { sessionStorage.setItem('ummToken', m[1]); history.replaceState(null, '', location.pathname); }
+  return sessionStorage.getItem('ummToken') || '';
+})();
+const $ = id => document.getElementById(id);
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', headers: {'X-UMM-Token': TOKEN,
+    ...(body ? {'Content-Type': 'application/json'} : {})}, body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({error: 'no answer'}));
+  if (!r.ok) throw new Error(d.error || r.statusText);
+  return d;
+}
+function toast(t, ms) { const e = $('toast'); e.textContent = t; e.style.display = 'block';
+  clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", ms || 6000); }
+
+let S = null, page = 'home', sel = null, job = null, folded = JSON.parse(localStorage.getItem('ummFolded') || '{}');
+const STATE_WORD = {running: 'running', stopped: 'not running', failed: 'failed', finished: 'finished', restarting: 'restarting'};
+
+function exitText(e) {
+  if (!e) return '';
+  let t = e.code < 0 ? `killed by signal ${-e.code}` : `exit ${e.code}`;
+  if (e.time) t += ' at ' + new Date(e.time * 1000).toLocaleTimeString();
+  if (e.gave_up) t += `, gave up after ${e.restarts} restarts in a minute`;
+  else if (e.restarts) t += `, restarted ${e.restarts} time${e.restarts === 1 ? '' : 's'}`;
+  return t;
+}
+function since(t) {
+  if (!t) return '';
+  const s = Math.max(0, Date.now() / 1000 - t);
+  return s < 90 ? `${Math.round(s)} s` : s < 5400 ? `${Math.round(s / 60)} min` : `${(s / 3600).toFixed(1)} h`;
+}
+function groupState(agents) {
+  const st = agents.map(a => a.state);
+  if (st.includes('failed')) return 'failed';
+  if (st.length && st.every(s => s === 'running')) return 'running';
+  if (st.some(s => s === 'running' || s === 'restarting')) return 'partial';
+  return 'stopped';
+}
+function busy() { return job && job.running; }
+
+// ── actions ────────────────────────────────────────────────────────────────
+async function run(action, target) {
+  if (busy()) { toast('Wait for "' + job.title + '" to finish'); return; }
+  try { const d = await api('/api/run', {action, target}); job = d.job; showJob(); pollJob(); }
+  catch (e) { toast(e.message); }
+}
+async function openTerminal(name) {
+  try {
+    const d = await api('/api/terminal', {target: name});
+    if (d.opened) toast(`Opened ${name} in a terminal window`);
+    else toast(`${d.why}. Type this in a terminal, in the UMM folder: ${d.command}`, 12000);
+  } catch (e) { toast(e.message); }
+}
+function confirmStop(a) {
+  if (a.router || a.supervisor)
+    return confirm(`Stop ${a.name}? Everything else ${a.router ? 'talks through it' : 'it started stops with it'}.`);
+  return true;
+}
+async function pollJob() {
+  try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
+  if (busy()) setTimeout(pollJob, 400); else { issuesCache = null; refresh(); }
+}
+function showJob() {
+  if (!job) return;
+  $('job').classList.add('show');
+  $('jtitle').textContent = 'runumm ' + job.title;
+  $('jstate').textContent = job.running ? 'running...' : (job.code === 0 ? 'done' : `ended with code ${job.code}`);
+  $('jstate').style.color = !job.running && job.code ? 'var(--danger)' : '';
+  const o = $('jout'); o.textContent = job.lines.join('\n'); o.scrollTop = o.scrollHeight;
+  render();
+}
+$('jhide').onclick = () => $('job').classList.remove('show');
+
+// ── pages ──────────────────────────────────────────────────────────────────
+function header() {
+  const up = S.router.running;
+  $('hdot').className = 'dot ' + (up ? 'running' : '');
+  $('hstate').textContent = up ? 'UMM running' : 'UMM stopped';
+  const m = S.mode;
+  $('hmode').className = 'badge ' + m.mode;
+  $('hmode').textContent = m.mode === 'open' ? 'Open mode' : 'Restricted mode';
+  $('hmode').title = m.mode === 'open' ? 'No checks between agents; console open to the network' : 'Permissions and identities as configured';
+  $('hfolder').textContent = S.folder; $('hfolder').title = S.folder;
+}
+
+function home() {
+  const up = S.router.running, ag = S.agents;
+  const running = ag.filter(a => a.state === 'running').length;
+  const failed = ag.filter(a => a.state === 'failed');
+  const c = S.mode.console, consoleUrl = `http://localhost:${S.gui_port}`;
+  return `<h1>Home</h1>
+  <div class="card"><div class="row"><div class="dot ${up ? 'running' : ''}" style="width:14px;height:14px"></div>
+    <div class="big">${up ? 'UMM is running' : 'UMM is stopped'}</div></div>
+    <p class="hint">${S.version || ''} &middot; router ${esc(S.router.host)}:${S.router.port} (id ${esc(S.router.id)})
+      &middot; ${running} agent${running === 1 ? '' : 's'} running</p>
+    <div class="row">
+      <button class="btn p" data-run="start" ${up || busy() ? 'disabled' : ''}>Start UMM</button>
+      <button class="btn" data-run="restart" ${!up || busy() ? 'disabled' : ''}>Restart</button>
+      <button class="btn d" data-run="stop" ${!up || busy() ? 'disabled' : ''}>Stop</button>
+    </div></div>
+  ${failed.length ? `<div class="card"><h2 style="color:var(--danger)">Failed</h2>${failed.map(a =>
+    `<div class="why"><a class="link" data-sel="${esc(a.name)}">${esc(a.name)}</a>: ${esc(exitText(a.exit))}</div>`).join('')}</div>` : ''}
+  <div class="card"><h2>Web pages</h2>
+    <p class="hint">${up ? 'The console and the Agents page, where you watch messages and use each agent.' : 'Available once UMM is running.'}</p>
+    <div class="row"><a class="btn ${up ? '' : 'disabled'}" ${up ? `href="${consoleUrl}" target="_blank"` : ''}>Open console</a>
+      <a class="btn" ${up ? `href="${consoleUrl}/agents" target="_blank"` : ''}>Open Agents page</a></div>
+    <p class="hint">${c.network ? `Open to the network at ${esc(c.address)}${c.password ? ' (password set)' : ' (no password)'}` : 'This machine only.'}</p></div>
+  <div class="card"><h2>Mode</h2>
+    <p>${S.mode.mode === 'open' ? '<b>Open</b>: every agent may send everything, and the console is open to your network.'
+      : '<b>Restricted</b>: permissions and identities as configured.'}</p>
+    ${S.mode.error ? `<div class="why">${esc(S.mode.error)}</div>` : ''}${S.mode.note ? `<div class="why">${esc(S.mode.note)}</div>` : ''}
+    <p class="hint">${S.mode.windows ? 'On Windows UMM works only in Open mode.' : `Set by ${esc(S.mode.variable)} (OPEN or RESTRICTED) when UMM starts.`}</p></div>
+  <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>`;
+}
+
+function agentsPage() {
+  if (!S.agents.length) return '<h1>Agents</h1><div class="empty">No agents in umm.conf</div>';
+  const by = n => S.agents.find(a => a.name === n);
+  const groups = S.groups.filter(g => g.agents.length).map(g => ({name: g.name, agents: g.agents.map(by).filter(Boolean)}));
+  const core = groups.find(g => g.name === 'core');
+  const rest = groups.filter(g => g.name !== 'core').sort((a, b) => a.name.localeCompare(b.name));
+  const grouped = new Set(groups.flatMap(g => g.agents.map(a => a.name)));
+  const other = S.agents.filter(a => !grouped.has(a.name));
+  const cards = [...(core ? [core] : []), ...rest, ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])];
+  const up = S.router.running;
+  return `<h1>Agents</h1>
+    <p class="hint">Grey: not running &middot; green: running &middot; amber: restarting &middot; red: failed.
+      Click an agent for details; double-click to start or stop it.${up ? '' : ' Start UMM (Home) to start agents.'}</p>
+    ${cards.map(g => card(g, up || g.name === 'core')).join('')}`;
+}
+function card(g, enabled) {
+  const st = groupState(g.agents), isFolded = folded[g.name];
+  const anyUp = g.agents.some(a => a.state === 'running' || a.state === 'restarting');
+  const canGroup = !g.plain && S.groups.some(x => x.name === g.name);
+  return `<div class="card ${isFolded ? 'folded' : ''}"><div class="card-h">
+    <span class="fold" data-fold="${esc(g.name)}">${isFolded ? '&#9656;' : '&#9662;'}</span>
+    <div class="dot ${st}"></div><h2>${esc(title(g.name))}</h2><span class="n">${g.agents.length}</span>
+    <div class="grow"></div>
+    ${canGroup && g.name !== 'core' ? (anyUp
+      ? `<button class="btn sm d" data-run="stop" data-target="${esc(g.name)}" ${busy() ? 'disabled' : ''}>Stop group</button>`
+      : `<button class="btn sm p" data-run="start" data-target="${esc(g.name)}" ${!enabled || busy() ? 'disabled' : ''}>Start group</button>`) : ''}
+    </div><div class="chips">${g.agents.map(a => chip(a, enabled)).join('')}</div></div>`;
+}
+function title(n) { return n === 'other' ? 'Other' : n.charAt(0).toUpperCase() + n.slice(1); }
+function chip(a, enabled) {
+  const st = a.state === 'finished' ? 'stopped' : a.state;
+  return `<button class="chip ${st} ${sel === a.name ? 'sel' : ''} ${busy() ? 'busy' : ''}" data-sel="${esc(a.name)}"
+    title="${esc(a.display_name)}: ${esc(STATE_WORD[a.state] || a.state)}${a.exit ? ' - ' + esc(exitText(a.exit)) : ''}"
+    ${!enabled && a.state !== 'running' ? 'data-off="1"' : ''}><span class="dot ${st}"></span>${esc(a.name)}</button>`;
+}
+
+function sidePanel() {
+  const a = S.agents.find(x => x.name === sel);
+  const side = $('side');
+  if (!a) { side.classList.remove('show'); lastSide = null; return; }
+  side.classList.add('show');
+  const up = S.router.running || a.router, b = busy();
+  const running = a.state === 'running' || a.state === 'restarting';
+  const fg = a.foreground;
+  const html = `<div class="row"><div class="dot ${a.state === 'finished' ? '' : a.state}"></div><h2>${esc(a.name)}</h2>
+      <div class="grow"></div><button class="btn sm" id="sclose">&times;</button></div>
+    <p class="hint">${esc(a.display_name)} &middot; ${esc(a.module)}</p>
+    <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
+    ${a.exit ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(exitText(a.exit))}</div>` : ''}
+    <div class="row" style="margin:12px 0">
+      ${fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
+        ${running ? `<button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${b ? 'disabled' : ''}>Stop</button>` : ''}
+        <span class="hint">It runs in a terminal window of its own.</span>` : `
+      <button class="btn p sm" data-run="start" data-target="${esc(a.name)}" ${running || !up || b ? 'disabled' : ''}>Start</button>
+      <button class="btn sm" data-run="restart" data-target="${esc(a.name)}" ${!running || b ? 'disabled' : ''}>Restart</button>
+      <button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${!running || b ? 'disabled' : ''}>Stop</button>`}
+    </div>
+    ${!up && !a.router ? '<p class="hint">Start UMM first (Home).</p>' : ''}
+    <div class="kv">
+      <b>Groups</b><span>${a.groups.length ? a.groups.map(esc).join(', ') : '-'}</span>
+      <b>mtype</b><span>${a.mtype == null ? '-' : a.mtype}</span>
+      <b>Starts</b><span>${a.manual ? 'when asked (manual)' : a.after && a.after !== '-' ? 'with UMM, after ' + esc(a.after) : 'with UMM'}</span>
+      <b>Restart</b><span>${esc(a.restart || 'never')}</span>
+      ${a.pid ? `<b>PID</b><span class="mono">${a.pid}</span>` : ''}
+    </div>
+    ${a.groups.length && !a.router && !a.supervisor ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
+    ${S.router.running ? `<p><a class="link" href="http://localhost:${S.gui_port}/agents" target="_blank">Open the Agents page</a></p>` : ''}
+    <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
+  if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
+  lastSide = html; side.innerHTML = html;
+  $('sclose').onclick = () => { sel = null; render(); };
+  sideLog();
+}
+function sideLog() {
+  if (!sel) return;
+  const name = sel;
+  api('/api/log?lines=60&agent=' + encodeURIComponent(name)).then(d => {
+    const e = $('slog'); if (!e || sel !== name) return;
+    const text = d.lines.length ? d.lines.join('\n') : '(nothing in the current log)';
+    if (e.textContent !== text) { e.textContent = text; e.scrollTop = e.scrollHeight; }
+  }).catch(() => {});
+}
+
+let logAgent = '';
+function logsPage() {
+  return `<h1>Logs</h1><div class="row"><label>Agent <select id="lsel"><option value="">all</option>
+    ${S.agents.map(a => `<option ${a.name === logAgent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    <button class="btn sm" id="lref">Refresh</button><span class="hint mono">${esc(S.log_file || 'no log yet')}</span></div>
+    <pre class="log" id="lout" style="max-height:72vh">...</pre>`;
+}
+function loadLog() {
+  api('/api/log?lines=500' + (logAgent ? '&agent=' + encodeURIComponent(logAgent) : '')).then(d => {
+    const e = $('lout'); if (!e) return;
+    const atEnd = e.scrollTop + e.clientHeight >= e.scrollHeight - 20 || e.textContent === '...';
+    e.textContent = d.lines.length ? d.lines.join('\n') : '(empty)';
+    if (atEnd) e.scrollTop = e.scrollHeight;
+  }).catch(e => toast(e.message));
+}
+
+// ── drawing and wiring ─────────────────────────────────────────────────────
+// Each poll draws the page again as text, but the page is replaced only when
+// that text has changed: a button under the pointer stays the same button.
+let lastMain = null, lastSide = null;
+function render() {
+  if (!S) return;
+  header();
+  const keepScroll = $('main').scrollTop;
+  if (page === 'logs' && $('lout')) { /* keep the log as it is */ }
+  else {
+    const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : logsPage();
+    if (html !== lastMain) { lastMain = html; $('main').innerHTML = html; } else { sidePanel(); return; }
+    $('main').scrollTop = keepScroll;
+    if (page === 'home') loadIssues();
+    if (page === 'logs') { $('lsel').onchange = e => { logAgent = e.target.value; loadLog(); }; $('lref').onclick = loadLog; loadLog(); }
+  }
+  sidePanel();
+}
+let issuesCache = null;
+function loadIssues(force) {
+  const show = v => { const e = $('issues'); if (!e) return;
+    e.innerHTML = v.errors.length || v.warnings.length
+      ? v.errors.map(x => `<div class="e">&#10007; ${esc(x)}</div>`).join('') + v.warnings.map(x => `<div class="w">&#9888; ${esc(x)}</div>`).join('')
+      : '<span class="hint">umm.conf and umm.local.conf are valid.</span>'; };
+  if (issuesCache && !force) { show(issuesCache); return; }
+  api('/api/validate').then(v => { issuesCache = v; show(v); }).catch(() => {});
+}
+document.addEventListener('click', e => {
+  const nav = e.target.closest('nav a');
+  if (nav) { page = nav.dataset.page; document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x === nav));
+    $('main').innerHTML = ''; lastMain = null; render(); return; }
+  const f = e.target.closest('[data-fold]');
+  if (f) { folded[f.dataset.fold] = !folded[f.dataset.fold]; localStorage.setItem('ummFolded', JSON.stringify(folded)); render(); return; }
+  const t = e.target.closest('[data-term]');
+  if (t && !t.disabled) { openTerminal(t.dataset.term); return; }
+  const r = e.target.closest('[data-run]');
+  if (r && !r.disabled) {
+    const target = r.dataset.target || null, a = target && S.agents.find(x => x.name === target);
+    if (r.dataset.run === 'stop' && !target && !confirm('Stop UMM? Every agent stops.')) return;
+    if (r.dataset.run === 'stop' && a && !confirmStop(a)) return;
+    run(r.dataset.run, target); return;
+  }
+  const s = e.target.closest('[data-sel]');
+  if (s) { sel = s.dataset.sel; if (page === 'home') { page = 'agents';
+    document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x.dataset.page === 'agents')); }
+    render(); }
+});
+document.addEventListener('dblclick', e => {
+  const s = e.target.closest('.chip');
+  if (!s || busy()) return;
+  const a = S.agents.find(x => x.name === s.dataset.sel);
+  if (!a) return;
+  if (a.foreground) { if (S.router.running && a.state !== 'running') openTerminal(a.name); return; }
+  if (a.state === 'running' || a.state === 'restarting') { if (confirmStop(a)) run('stop', a.name); }
+  else if (!s.dataset.off) run('start', a.name);
+});
+
+async function refresh() {
+  try { S = await api('/api/status'); render(); }
+  catch (e) { if (/not allowed/.test(e.message)) { $('main').innerHTML =
+    '<div class="empty">Open the Manager from the address it printed when it started.</div>'; return 'stop'; }
+    toast(e.message); }
+}
+(async function loop() {
+  if (await refresh() === 'stop') return;
+  if (page === 'logs') loadLog(); else sideLog();
+  setTimeout(loop, busy() ? 1000 : 2500);
+})();
+api('/api/job').then(d => { if (d.job && d.job.running) { job = d.job; showJob(); pollJob(); } }).catch(() => {});
+</script>
+</body>
+</html>

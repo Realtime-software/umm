@@ -64,6 +64,18 @@ Startup Guide, section 1.6, has the details.
 - **`--json`** on `runumm status`, `show`, `validate`, `mode` and `version`
   prints the same information as JSON, for scripts and the coming UMM
   Manager app.
+- **UMM Manager** (first version): `python3 umm_manager.py` opens a page
+  in your browser to start, stop and watch UMM without the command line:
+  Home (start, restart, stop, failures, the mode, configuration problems),
+  Agents (a card per group, each agent a button coloured by its state, with
+  its details and log beside it) and Logs. It runs runumm for you and
+  listens on this machine only, with a token in its address. The parser
+  and the send tool get **Open in Terminal**: a terminal window of their
+  own (Terminal on macOS, the desktop's terminal on Linux, Windows Terminal
+  or a Command Prompt on Windows). Startup Guide, section 2.6.
+- **Terminal agents show as running.** `runumm start parser` now keeps a
+  pid file like a background agent, so `runumm status` shows it running
+  and `runumm stop parser` stops it.
 
 ### Fixed
 

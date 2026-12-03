@@ -1820,6 +1820,11 @@ class ProcessManager:
         Start an agent in the foreground (replaces current process on Unix,
         runs as a child process on Windows since os.execvp is unreliable there).
         This never returns.
+
+        Its pid goes in its pid file, as a background agent's does, so status
+        shows it running (in the Manager too) and ``runumm stop NAME`` stops
+        it.  On Unix exec keeps this process's pid; a stale file is removed
+        by status once the agent has gone.
         """
         why = self.mode_refusal(agent)
         if why:
@@ -1830,9 +1835,19 @@ class ProcessManager:
         info(f"Starting {agent.display_name} in foreground...")
         info(f"Command: {' '.join(cmd)}")
         print()
+        def note_pid(pid: int) -> None:
+            if agent.pid_file:
+                try:
+                    agent.pid_file.parent.mkdir(parents=True, exist_ok=True)
+                    agent.pid_file.write_text(str(pid), encoding='utf-8')
+                    agent.forget_exit()
+                    Path(str(agent.pid_file) + '.stop').unlink(missing_ok=True)
+                except OSError:
+                    pass
         if sys.platform == 'win32':
             import subprocess as _sp
             proc = _sp.Popen(cmd)
+            note_pid(proc.pid)
             try:
                 result = proc.wait()
             except KeyboardInterrupt:
@@ -1843,8 +1858,13 @@ class ProcessManager:
                     result = proc.wait(timeout=10)
                 except Exception:
                     result = 0
+            try:
+                agent.pid_file.unlink()
+            except (OSError, AttributeError):
+                pass
             sys.exit(result)
         else:
+            note_pid(os.getpid())
             os.execvp(cmd[0], cmd)
 
     def start(self, agent: AgentDef, wait: float = 1.0,
@@ -2592,7 +2612,8 @@ def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
     d = {'name': agent.name, 'display_name': agent.display_name, 'module': agent.module,
          'groups': list(agent.groups), 'after': agent.after, 'manual': agent.is_manual,
          'mtype': agent.agent_type, 'restart': agent.restart,
-         'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity}
+         'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity,
+         'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor'}
     if with_state:
         d.update(agent.state())
     return d
@@ -2620,8 +2641,15 @@ def mode_data(cfg: Config) -> dict:
 
 def status_data(cfg: Config) -> dict:
     router = next((a for a in cfg.agents.values() if a.is_router), None)
+    log_file = None
+    try:
+        log_file = (cfg.log_dir / 'current').read_text(encoding='utf-8').strip() or None
+    except OSError:
+        pass
     return {**_release(),
             'folder': str(Path(__file__).resolve().parent),
+            'log_file': log_file,
+            'gui_port': cfg.gui_port,
             'config': [str(p) for p in cfg.config_files],
             'router': {'host': cfg.router, 'port': cfg.port, 'id': cfg.router_id,
                        'running': bool(router and router.status() == 'running')},
