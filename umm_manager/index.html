@@ -42,6 +42,10 @@ header{display:flex;align-items:center;gap:14px;padding:10px 18px;background:var
 nav{width:150px;background:var(--surface);border-right:1px solid var(--border);padding:12px 8px;flex:none}
 nav a{display:block;padding:7px 12px;border-radius:6px;color:var(--text2);text-decoration:none;cursor:pointer}
 nav a.on{background:var(--accent-bg);color:var(--accent-dk);font-weight:600}
+nav .sep{border-top:1px solid var(--border);margin:10px 4px 8px}
+nav .navh{font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;padding:0 12px 4px}
+nav a.web::after{content:" \2197";color:var(--text3)}
+nav a.web.off{color:var(--text3);cursor:default}
 main{flex:1;overflow:auto;padding:18px 22px;min-width:0}
 aside{width:330px;flex:none;border-left:1px solid var(--border);background:var(--surface);overflow:auto;padding:16px 18px;display:none}
 aside.show{display:block}
@@ -133,6 +137,10 @@ a.link{color:var(--info);cursor:pointer}
     <a data-page="settings">Settings</a>
     <a data-page="files">Files</a>
     <a data-page="logs">Logs</a>
+    <div class="sep"></div>
+    <div class="navh">Web pages</div>
+    <a class="web" data-web="" title="The console: messages and every agent">Console</a>
+    <a class="web" data-web="/agents" title="The Agents page: a panel for each agent">Agents page</a>
   </nav>
   <main id="main"></main>
   <aside id="side"></aside>
@@ -304,6 +312,9 @@ $('jhide').onclick = () => $('job').classList.remove('show');
 // ── pages ──────────────────────────────────────────────────────────────────
 function header() {
   const up = upHere();
+  document.querySelectorAll('nav a.web').forEach(a => {
+    a.classList.toggle('off', !up); a.title = up ? a.title.replace(/ \(UMM is not running\)$/, '')
+      : a.title.replace(/( \(UMM is not running\))?$/, ' (UMM is not running)'); });
   $('hdot').className = 'dot ' + (up ? 'running' : '');
   $('hstate').textContent = up ? 'UMM running' : 'UMM stopped';
   const m = S.mode;
@@ -319,7 +330,7 @@ function home() {
   const failed = ag.filter(a => a.state === 'failed');
   const failedElsewhere = otherNodes().filter(e => e.answering)
     .flatMap(e => ((e.report || {}).agents || []).filter(a => a.state === 'failed').map(a => [e, a]));
-  const c = S.mode.console, consoleUrl = `http://localhost:${S.gui_port}`;
+  const c = S.mode.console;
   return `<h1>Home</h1>
   <div class="card"><div class="row"><div class="dot ${up ? 'running' : ''}" style="width:14px;height:14px"></div>
     <div class="big">${up ? 'UMM is running' : 'UMM is stopped'}</div></div>
@@ -336,8 +347,8 @@ function home() {
     `<div class="why"><a class="link" data-sel="${esc(a.name)}" data-node="${esc(e.node)}">${esc(a.name)}</a> on ${esc(e.node)}${a.why ? ': ' + esc(a.why) : ''}</div>`).join('')}</div>` : ''}
   <div class="card"><h2>Web pages</h2>
     <p class="hint">${up ? 'The console and the Agents page, where you watch messages and use each agent.' : 'Available once UMM is running.'}</p>
-    <div class="row"><a class="btn ${up ? '' : 'disabled'}" ${up ? `href="${consoleUrl}" target="_blank"` : ''}>Open console</a>
-      <a class="btn" ${up ? `href="${consoleUrl}/agents" target="_blank"` : ''}>Open Agents page</a></div>
+    <div class="row"><button class="btn" data-web="" ${up ? '' : 'disabled'}>Open console</button>
+      <button class="btn" data-web="/agents" ${up ? '' : 'disabled'}>Open Agents page</button></div>
     <p class="hint">${c.network ? `Open to the network at ${esc(c.address)}${c.password ? ' (password set)' : ' (no password)'}` : 'This machine only.'}</p></div>
   <div class="card"><h2>Mode</h2>
     <p>${S.mode.mode === 'open' ? '<b>Open</b>: every agent may send everything, and the console is open to your network.'
@@ -922,12 +933,33 @@ function loadIssues(force) {
 function go(p) {
   if (page === 'files' && p !== 'files' && fileDirty() && !confirm(`Leave your changes to ${fileName}?`)) return;
   if (p === 'files' && page !== 'files') FL = null;      // the list afresh
-  page = p; document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x.dataset.page === p));
+  page = p; document.querySelectorAll('nav a[data-page]').forEach(x => x.classList.toggle('on', x.dataset.page === p));
   $('main').innerHTML = ''; lastMain = null; render();
+}
+// The console's pages: in a window of their own when the Manager has one,
+// else a tab of their own.  One already open is brought forward as it is.
+// The tab is opened at once (a browser lets only a click open one): a named
+// tab already showing the page belongs to UMM's own address, so reading its
+// address fails; a new one is blank, and is then pointed at the page.
+async function openWeb(path) {
+  if (!S || !upHere()) { toast('Start UMM first: the web pages are part of it'); return; }
+  let tab = null;
+  if (!(M && M.window)) {
+    tab = window.open('', 'umm' + (path || '/console').replace('/', '-'));
+    let blank = true;
+    try { blank = !tab || tab.location.href === 'about:blank'; } catch (e) { blank = false; }
+    if (!blank) { tab.focus(); return; }
+  }
+  try {
+    const r = await api('/api/open-web', {path});
+    if (r.window) { if (tab) tab.close(); return; }
+    if (tab) tab.location = r.url; else window.open(r.url, '_blank');
+  } catch (e) { if (tab) tab.close(); toast(e.message); }
 }
 // the window's menus (UMM Manager app) call this
 window.ummMenu = cmd => {
   if (cmd.startsWith('page:')) { go(cmd.slice(5)); return; }
+  if (cmd.startsWith('web:')) { openWeb(cmd.slice(4)); return; }
   if (!S || busy()) { toast('Wait for the current action to finish'); return; }
   const up = upHere();
   if (cmd === 'start' && up) { toast('UMM is already running'); return; }
@@ -937,7 +969,9 @@ window.ummMenu = cmd => {
   run(cmd, null);
 };
 document.addEventListener('click', e => {
-  const nav = e.target.closest('nav a');
+  const wb = e.target.closest('[data-web]');
+  if (wb) { if (!wb.disabled) openWeb(wb.dataset.web); return; }
+  const nav = e.target.closest('nav a[data-page]');
   if (nav) { go(nav.dataset.page); return; }
   const fi = e.target.closest('[data-file]');
   if (fi) { openFile(fi.dataset.file); return; }

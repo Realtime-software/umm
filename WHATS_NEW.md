@@ -190,6 +190,12 @@ Startup Guide, section 1.6, has the details.
   the window also needs GTK's WebKit (python3-gi and gir1.2-webkit2-4.1):
   the Manager now checks for it, and **Install in a terminal** installs it
   with sudo, which asks for your password, before pywebview.
+- **The console in a window of its own.** The Manager's left panel has
+  the web pages, the console and the Agents page, on every page. With the
+  Manager in its window, each opens in a window of its own; in the browser
+  they open in a tab. Opening one that is open brings it forward as it is.
+  A Page menu has Back, Forward and Reload for these windows. The windows keep their pages' settings (as a browser
+  does) in ~/.umm/webview.
 - **An updated Manager replaces an older one.** In the browser, closing
   the tab leaves the Manager running, and opening it again showed that
   one. Now, if UMM has been updated since it started, the older Manager is
@@ -200,6 +206,10 @@ Startup Guide, section 1.6, has the details.
 
 ### Fixed
 
+- **The console's Capabilities link** went to a page that was never there
+  (capability_viewer.html not found). What each agent takes and sends is
+  on the Agents page, in its tab: the link is gone, and /capabilities
+  goes to the Agents page.
 - **The Manager's window on Linux.** It was garbled on a Raspberry Pi
   (WebKitGTK's GPU renderer, worst over VNC: now turned off for the
   window) and then empty (the page stopped where it used the browser's

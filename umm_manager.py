@@ -711,6 +711,56 @@ class Runumm:
 
 
 WINDOW = {'open': False}       # set once the Manager is in its own window
+# the console's pages, each in a window of its own once the Manager has one
+WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents'}
+WEB_WINDOWS: Dict[str, object] = {}
+WEB_LOCK = threading.Lock()
+
+
+def webview_storage() -> Path:
+    """Where the windows keep their pages' storage (as a browser would), so
+    localStorage works in them: without it the window on Linux has none."""
+    return Path(os.environ.get('UMM_MANAGER_PREFS') or Path.home() / '.umm' / 'manager.json'
+                ).parent / 'webview'
+
+
+def open_web(runumm: 'Runumm', path: str) -> dict:
+    """The console (path '') or the Agents page ('/agents'): in a window of
+    its own when the Manager has one, one window each; else the address,
+    for the page to open in the browser."""
+    if path not in WEB_PAGES:
+        raise ValueError(f"{path!r}: not one of the console's pages")
+    st = runumm.status()
+    port = st.get('gui_port')
+    if not port:
+        raise ValueError('UMM has no console port')
+    url = f"http://localhost:{port}{path}"
+    if not WINDOW['open']:
+        return {'window': False, 'url': url}
+    import webview
+    with WEB_LOCK:
+        w = WEB_WINDOWS.get(path)
+        if w is not None:
+            try:
+                # already open: brought forward as it is, not loaded again;
+                # unless it has gone on to another page (Chess, say): then
+                # back to this one
+                here = urlsplit(w.get_current_url() or '').path.rstrip('/')
+                if here != path.rstrip('/'):
+                    w.load_url(url)
+                w.restore()
+                w.show()
+                return {'window': True, 'url': url}
+            except Exception:
+                WEB_WINDOWS.pop(path, None)
+        w = webview.create_window(WEB_PAGES[path], url, width=1280, height=820,
+                                  min_size=(640, 420), text_select=True, zoomable=True)
+        WEB_WINDOWS[path] = w
+        try:
+            w.events.closed += lambda: WEB_WINDOWS.pop(path, None)
+        except Exception:
+            pass
+    return {'window': True, 'url': url}
 
 
 def venv_python(folder: Path) -> Path:
@@ -845,19 +895,35 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
     except Exception:
         return False
     window = webview.create_window('UMM Manager', url, width=1180, height=800,
-                                   min_size=(760, 520))
+                                   min_size=(760, 520), text_select=True)
 
     def page(cmd: str):
-        return lambda: window.evaluate_js(f"window.ummMenu && ummMenu({json.dumps(cmd)})")
+        def go():
+            window.evaluate_js(f"window.ummMenu && ummMenu({json.dumps(cmd)})")
+            if cmd.startswith('page:'):
+                # used from a page's window: the Manager comes forward, or
+                # the change happens out of sight
+                try:
+                    window.restore()
+                    window.show()
+                except Exception:
+                    pass
+        return go
 
-    def console(path: str = ''):
+    def in_front(js: str):
+        # Back, Forward, Reload: in the window being used (a page window has
+        # no buttons of its own)
         def go():
             try:
-                port = runumm.status().get('gui_port')
+                w = webview.active_window() or window
+                w.evaluate_js(js)
             except Exception:
-                return
-            webbrowser.open(f"http://localhost:{port}{path}")
+                pass
         return go
+
+    def console(path: str = ''):
+        # through the page, which says so if UMM is not running
+        return page('web:' + path)
     menu = None
     try:
         from webview.menu import Menu, MenuAction, MenuSeparator
@@ -871,15 +937,31 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
                         MenuAction('Setup', page('page:setup')),
+                        MenuAction('Security', page('page:security')),
+                        MenuAction('Settings', page('page:settings')),
                         MenuAction('Files', page('page:files')),
-                        MenuAction('Logs', page('page:logs'))]),
+                        MenuAction('Logs', page('page:logs')),
+                        MenuSeparator(),
+                        MenuAction('Console', console()),
+                        MenuAction('Agents page', console('/agents'))]),
+            Menu('Page', [MenuAction('Back', in_front('history.back()')),
+                          MenuAction('Forward', in_front('history.forward()')),
+                          MenuAction('Reload', in_front('location.reload()'))]),
         ]
     except Exception:
         menu = None
     WINDOW['open'] = True
+    # kept storage (cookies, localStorage) for the Manager's and the console's
+    # pages, as in a browser
+    store = webview_storage()
     try:
-        webview.start(menu=menu) if menu else webview.start()
-    except TypeError:                      # a pywebview without menus
+        store.mkdir(parents=True, exist_ok=True)
+        opts = {'private_mode': False, 'storage_path': str(store)}
+    except OSError:
+        opts = {}
+    try:
+        webview.start(menu=menu, **opts) if menu else webview.start(**opts)
+    except TypeError:                      # an older pywebview
         webview.start()
     return True
 
@@ -1223,6 +1305,7 @@ POST_NOW = {
     '/api/file': lambda rn, body: rn.save_file(str(body.get('name') or ''), body.get('text'),
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
+    '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),
 }
 
 

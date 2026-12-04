@@ -1258,7 +1258,6 @@ class GUIServer:
         conv_path        = Path(__file__).parent / 'conveyor.html'
         tank_path        = Path(__file__).parent / 'tank_gui.html'
         chess_path       = Path(__file__).parent / 'chess.html'
-        cap_viewer_path  = Path(__file__).parent / 'capability_viewer.html'
         from umm.capability import BUILTIN_CAPABILITIES
 
         # ── websockets API compatibility ──────────────────────────────────────
@@ -1375,9 +1374,11 @@ class GUIServer:
                 return html_response(b'<h1>Not found</h1>', 404)
 
             elif path in ('/capabilities', '/capability_viewer.html'):
-                if cap_viewer_path.exists():
-                    return html_response(cap_viewer_path.read_bytes())
-                return html_response(b'<h1>capability_viewer.html not found</h1>', 404)
+                # what each agent takes and sends is on the Agents page (its
+                # tab); the old address goes there
+                return html_response(b'<!DOCTYPE html><meta http-equiv="refresh" content="0; url=/agents">'
+                                     b'<script>location.replace("/agents")</script>'
+                                     b'<a href="/agents">The Agents page</a>')
 
             elif path.startswith('/capability/'):
                 try:

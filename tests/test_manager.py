@@ -651,6 +651,14 @@ foreground = true
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_web_pages_open_in_the_browser_without_a_window(self):
+        code, d = self.req('POST', '/api/open-web', {'path': '/agents'})
+        self.assertEqual(code, 200)
+        self.assertFalse(d['window'])                  # no window here: the page opens it
+        self.assertRegex(d['url'], r'^http://localhost:\d+/agents$')
+        self.assertEqual(self.req('POST', '/api/open-web', {'path': '/etc'})[0], 400)
+        self.assertEqual(umm_manager.webview_storage(), self.d / 'webview')   # beside the prefs
+
     def test_reopen_in_the_window(self):
         called = threading.Event()
         was = umm_manager.REOPEN['do']
