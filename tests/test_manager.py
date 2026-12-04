@@ -13,6 +13,8 @@ The UMM Manager's server (umm_manager.py, design stage 2).
 """
 
 import http.client
+import io
+from contextlib import redirect_stdout
 import json
 import os
 import shutil
@@ -575,6 +577,55 @@ foreground = true
             self.assertEqual(self.req('POST', '/api/window-offer', {'answer': 'no'})[0], 200)
             self.assertFalse(rn.manager_info()['offer_window'])
         umm_manager.save_prefs(window_offer=None)
+
+    def test_linux_window_needs_webkit(self):
+        from unittest import mock
+        py = sys.executable
+        with mock.patch.object(umm_manager, 'has_module', return_value=True), \
+                mock.patch.object(umm_manager, 'has_webkit', return_value=False):
+            self.assertFalse(umm_manager.window_ready(py, 'linux'))     # pywebview alone
+            self.assertTrue(umm_manager.window_ready(py, 'darwin'))
+        folder = Path(tempfile.mkdtemp(prefix='ummwin'))
+        try:
+            (folder / '.venv' / 'bin').mkdir(parents=True)
+            (folder / '.venv' / 'bin' / 'python3').symlink_to(py)
+            out = io.StringIO()
+            with mock.patch.object(umm_manager.sys, 'platform', 'linux'), \
+                    mock.patch.object(umm_manager, 'has_webkit', return_value=False), \
+                    mock.patch.object(umm_manager.subprocess, 'run') as run, \
+                    redirect_stdout(out):
+                self.assertEqual(umm_manager.install_window(folder, ask=False), 1)
+            run.assert_not_called()                       # nobody to type the password
+            self.assertIn('gir1.2-webkit2-4.1', out.getvalue())
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_window_install_in_a_terminal(self):
+        rn = self.runumm_here('/usr/bin/python3')
+        launched = []
+        r = rn.terminal('', system='linux', window=True,
+                        launch=lambda argv, **kw: launched.append(argv))
+        if not r['opened']:                     # no terminal program on this machine
+            self.assertEqual(r['command'], './umm-manager --install-window')
+            return
+        self.assertTrue(launched)
+        script = self.d / '.pids' / 'install-window.sh'
+        self.assertIn('umm-manager --install-window', script.read_text())
+        self.assertIn('read _', script.read_text())
+
+    def test_file_stamp_follows_the_disk(self):
+        folder = Path(tempfile.mkdtemp(prefix='ummstamp'))
+        try:
+            (folder / 'a.conf').write_text('one\n')
+            rn = umm_manager.Runumm(folder)
+            f = rn.read_file('a.conf')
+            self.assertEqual(rn.file_stamp('a.conf')['stamp'], f['stamp'])
+            (folder / 'a.conf').write_text('two\n')         # as a text editor would
+            self.assertNotEqual(rn.file_stamp('a.conf')['stamp'], f['stamp'])
+            with self.assertRaises(ValueError):
+                rn.file_stamp('../x.conf')
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
 
     def test_reopen_in_the_window(self):
         called = threading.Event()

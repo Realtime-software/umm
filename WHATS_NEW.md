@@ -181,11 +181,15 @@ Startup Guide, section 1.6, has the details.
   folder, and edits them in the page. umm.conf and umm.local.conf are saved
   only if runumm can use them and they bring no new errors; every file's
   old copy is kept as NAME.bak; a file changed on disk since it was opened
-  is not overwritten. **Text editor...** opens one in your own editor.
+  is not overwritten. **Text editor...** opens one in your own editor,
+  and what you save there shows in the page at once.
 - **The Manager offers its window.** Started in the browser without the
   app window installed, the Manager asks once whether to install it; after
   **Install** it closes and opens again in a window of its own. **Don't ask
-  again** keeps the browser (Setup still installs the window).
+  again** keeps the browser (Setup still installs the window). On Linux
+  the window also needs GTK's WebKit (python3-gi and gir1.2-webkit2-4.1):
+  the Manager now checks for it, and **Install in a terminal** installs it
+  with sudo, which asks for your password, before pywebview.
 - **Terminal agents show as running.** `runumm start parser` now keeps a
   pid file like a background agent, so `runumm status` shows it running
   and `runumm stop parser` stops it.

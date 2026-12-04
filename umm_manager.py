@@ -270,6 +270,13 @@ class Runumm:
         text = '' if data is None else data.decode('utf-8', errors='replace').replace('\r\n', '\n')
         return {'name': name, 'text': text, 'stamp': self._stamp(data), 'exists': data is not None}
 
+    def file_stamp(self, name: str) -> dict:
+        """The file as it is on disk now (changed in a text editor?)."""
+        try:
+            return {'stamp': self._stamp(self._file(name).read_bytes())}
+        except FileNotFoundError:
+            return {'stamp': ''}
+
     def save_file(self, name: str, text: str, stamp: str) -> dict:
         """Save a file edited on the Files page.  Refused if it changed on disk
         since it was read (stamp).  The old one is kept as NAME.bak.  umm.conf
@@ -578,7 +585,8 @@ class Runumm:
             'system': sys.platform,
             'python': self.python,
             'window_python': python,
-            'webview': has_module(python, 'webview'),
+            'webview': window_ready(python),
+            'webkit': has_webkit(python) if linux else None,
             'display': has_display(),
             'linux_packages': LINUX_WINDOW_PACKAGES if linux else None,
             'desktop_entry': str(desktop_entry_path()) if linux else None,
@@ -589,13 +597,14 @@ class Runumm:
             # offer the window when the Manager starts in the browser
             'offer_window': (not WINDOW['open'] and not BROWSER_CHOSEN['yes'] and has_display()
                              and load_prefs().get('window_offer') != 'no'
-                             and not has_module(python, 'webview')),
+                             and not window_ready(python)),
         }
 
     # ── agents that run in a terminal ────────────────────────────────────────
 
     def terminal(self, target: str, system: Optional[str] = None,
-                 launch=subprocess.Popen, install: bool = False) -> dict:
+                 launch=subprocess.Popen, install: bool = False,
+                 window: bool = False) -> dict:
         """Open a terminal window running ``runumm start TARGET``, for the
         agents that need one (the parser, the send tool).
 
@@ -608,7 +617,14 @@ class Runumm:
         known = self.known_targets()
         a = known.get(target)
         system = system or sys.platform
-        if install:
+        if window:
+            # the app window's system packages and pywebview, where sudo can
+            # ask for the password
+            launcher = self.folder / ('umm-manager.cmd' if system == 'win32' else 'umm-manager')
+            script = self.terminal_script('window', system, argv=[str(launcher), '--install-window'])
+            typed = './umm-manager --install-window'
+            target = 'window'
+        elif install:
             # installing what TARGET needs, where sudo can ask for the password
             if target and a is None:
                 raise ValueError(f"no agent or group named '{target}'")
@@ -634,10 +650,13 @@ class Runumm:
         return {'opened': True, 'command': typed, 'terminal': argv[0]}
 
     def terminal_script(self, target: str, system: str,
-                        args: Optional[List[str]] = None) -> Path:
+                        args: Optional[List[str]] = None,
+                        argv: Optional[List[str]] = None) -> Path:
+        """argv: a command of its own instead of runumm's."""
         pids = self.folder / '.pids'
         pids.mkdir(exist_ok=True)
-        cmd = self.command(*(args or ['start', target]))
+        cmd = argv or self.command(*(args or ['start', target]))
+        args = args or (['window'] if argv else None)
         umm_vars = {k: v for k, v in os.environ.items()
                     if k.startswith('UMM_') and k.replace('_', '').isalnum()}
         if system == 'win32':
@@ -653,7 +672,9 @@ class Runumm:
                  f'cd {shlex.quote(str(self.folder))} || exit 1']
         lines += [f'export {k}={shlex.quote(v)}' for k, v in sorted(umm_vars.items())]
         lines += [' '.join(shlex.quote(c) for c in cmd),
-                  'echo', ("printf 'UMM: finished. Press Enter to close, then Start in the "
+                  'echo', ("printf 'UMM: finished. Press Enter to close. The UMM Manager "
+                           "opens in its window by itself.'" if argv else
+                           "printf 'UMM: finished. Press Enter to close, then Start in the "
                            "UMM Manager.'" if args else
                            "printf 'UMM: %s has stopped. Press Enter to close.' "
                            + shlex.quote(target)), 'read _']
@@ -706,15 +727,48 @@ def has_module(python: str, module: str) -> bool:
         return False
 
 
+# GTK's WebKit for Python, which pywebview needs on Linux (python3-gi alone
+# is not enough: without gir1.2-webkit2 pywebview falls back to nothing)
+WEBKIT_CHECK = ("import gi\n"
+                "for v in ('4.1', '4.0'):\n"
+                "    try:\n"
+                "        gi.require_version('WebKit2', v)\n"
+                "        raise SystemExit(0)\n"
+                "    except ValueError:\n"
+                "        pass\n"
+                "raise SystemExit(1)\n")
+
+
+def has_webkit(python: str) -> bool:
+    """Linux: whether PYTHON can load GTK's WebKit, for the window."""
+    try:
+        return subprocess.run([python, '-c', WEBKIT_CHECK], stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=60).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def window_ready(python: str, system: str = sys.platform) -> bool:
+    """Whether the Manager can open in a window with PYTHON."""
+    if not has_module(python, 'webview'):
+        return False
+    return has_webkit(python) if system.startswith('linux') else True
+
+
 def has_display(env=os.environ) -> bool:
     if sys.platform.startswith('linux'):
         return bool(env.get('DISPLAY') or env.get('WAYLAND_DISPLAY'))
     return True
 
 
-def install_window(folder: Path) -> int:
+def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     """pywebview into FOLDER/.venv (made with the system's packages visible,
-    as runumm setup makes it), so the Manager can open in a window."""
+    as runumm setup makes it), so the Manager can open in a window.  On
+    Linux it first needs GTK's WebKit: with someone at a terminal (ask) it
+    installs that with sudo apt-get, which asks for the password."""
+    if ask is None:
+        ask = sys.stdin.isatty()
     vpy = venv_python(folder)
     if not vpy.exists():
         print(f"Making a virtual environment in {folder / '.venv'}", flush=True)
@@ -725,17 +779,27 @@ def install_window(folder: Path) -> int:
             if sys.platform.startswith('linux'):
                 print("Install venv support with:  sudo apt-get install -y python3-venv", flush=True)
             return 1
-    if sys.platform.startswith('linux') and not has_module(str(vpy), 'gi'):
-        print("On Linux the window needs system packages that only an administrator "
-              "can install. In a terminal:", flush=True)
+    if sys.platform.startswith('linux') and not has_webkit(str(vpy)):
+        print("On Linux the window needs GTK's WebKit, system packages that only an "
+              "administrator can install:", flush=True)
         print(f"  {LINUX_WINDOW_PACKAGES}", flush=True)
-        print("then press Install the app window again.", flush=True)
-        return 1
+        if not (ask and shutil.which('apt-get')):
+            print("Type that in a terminal, then install the app window again "
+                  "(or press Install in a terminal in the Manager).", flush=True)
+            return 1
+        r = subprocess.run(shlex.split(LINUX_WINDOW_PACKAGES))
+        if r.returncode != 0 or not has_webkit(str(vpy)):
+            print("They were not installed: the Manager keeps opening in the browser.",
+                  flush=True)
+            return 1
     print(f"{vpy} -m pip install pywebview", flush=True)
     r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'pywebview'])
     if r.returncode != 0 or not has_module(str(vpy), 'webview'):
         print("pip could not install pywebview: the Manager keeps opening in the browser.",
               flush=True)
+        return 1
+    if sys.platform.startswith('linux') and not window_ready(str(vpy)):
+        print("pywebview is installed but cannot open a window here.", flush=True)
         return 1
     print("Installed. Close the Manager and open it again: it opens in its own window.",
           flush=True)
@@ -956,6 +1020,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.files())
             elif url.path == '/api/file':
                 self._json(200, self.runumm.read_file((q.get('name') or [''])[0]))
+            elif url.path == '/api/file-stamp':
+                self._json(200, self.runumm.file_stamp((q.get('name') or [''])[0]))
             elif url.path == '/api/log':
                 n = min(int((q.get('lines') or ['300'])[0]), LOG_LINES_MAX)
                 self._json(200, self.runumm.log((q.get('agent') or [None])[0], n))
@@ -1000,7 +1066,8 @@ class Handler(BaseHTTPRequestHandler):
                 install = bool(body.get('install'))
                 target = body.get('target') or None
                 self._json(200, self.runumm.terminal(str(target) if target else '',
-                                                     install=install))
+                                                     install=install,
+                                                     window=bool(body.get('window'))))
             except ValueError as exc:
                 self._json(400, {'error': str(exc)})
             return

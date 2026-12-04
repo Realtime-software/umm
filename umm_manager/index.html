@@ -536,9 +536,10 @@ function setupPage() {
     : !M.display ? '<p class="hint">No desktop here (no DISPLAY): the Manager can only be a page, opened from another machine\'s browser through an SSH tunnel.</p>'
     : `<p>The Manager is in your browser. Installed, it opens in a window of its own, with menus.
          It installs pywebview into <span class="mono">.venv</span> in the UMM folder.</p>
-       ${linux ? `<p class="hint">On Linux the window first needs system packages, which only an administrator can install. In a terminal:<br>
-         <span class="mono">${esc(M.linux_packages)}</span></p>` : ''}
-       <div class="row"><button class="btn p" data-run="install-window" ${b}>Install the app window</button></div>`;
+       ${linux && M.webkit === false ? `<p class="hint">On Linux the window first needs GTK's WebKit, system packages that only an administrator can install:
+         <span class="mono">${esc(M.linux_packages)}</span>. <b>Install in a terminal</b> installs them (sudo asks for your password) and then the window.</p>` : ''}
+       <div class="row">${linux && M.webkit === false ? `<button class="btn p" id="winterm" ${b}>Install in a terminal</button>`
+         : `<button class="btn p" data-run="install-window" ${b}>Install the app window</button>`}</div>`;
   return `<h1>Setup</h1>
   <div class="card"><h2>Set up</h2>
     <p><b>Set up</b> installs the Python packages UMM needs and builds the parts whose tools are on this machine
@@ -757,12 +758,35 @@ function fillFile() {
   t.oninput = () => { fileText = t.value; t.classList.toggle('changed', fileDirty()); };
   t.onkeydown = e => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); saveFile(); } };
   $('fsave').onclick = saveFile;
-  $('frevert').onclick = () => { if (!fileDirty() || confirm('Undo your changes?')) { fileText = fileWas; fillFile(); $('fout').innerHTML = ''; } };
+  $('frevert').onclick = () => { if (!fileDirty() || confirm('Undo your changes?')) {
+    if (fileWarned) { fileWarned = ''; fileText = fileWas; openFile(fileName, true); return; }
+    fileText = fileWas; fillFile(); $('fout').innerHTML = ''; } };
   $('fext').onclick = () => {
     if (fileDirty()) { toast('Save or undo your changes first'); return; }
-    api('/api/edit-file', {name: fileName}).then(d => toast(`Opened ${d.file}. Click ${fileName} here again afterwards to see the changes.`, 9000))
+    api('/api/edit-file', {name: fileName}).then(d => toast(`Opened ${d.file}. What you save there shows here.`, 8000))
       .catch(e => toast(e.message)); };
 }
+// A file changed on disk (in the text editor): shown here at once, unless
+// there are changes typed here, which are then not overwritten.
+let fileWarned = '';
+async function checkFile() {
+  if (page !== 'files' || fileName === null || document.hidden) return;
+  const name = fileName;
+  let d; try { d = await api('/api/file-stamp?name=' + encodeURIComponent(name)); } catch (e) { return; }
+  if (name !== fileName || d.stamp === fileStamp) return;
+  if (!fileDirty()) {
+    try { const f = await api('/api/file?name=' + encodeURIComponent(name));
+      if (name !== fileName || fileDirty()) return;
+      fileText = fileWas = f.text; fileStamp = f.stamp; fillFile();
+      const o = $('fout'); if (o) o.innerHTML = '<span class="hint">Changed outside the Manager: this is the file as it is now.</span>';
+    } catch (e) { }
+  } else if (fileWarned !== d.stamp) {
+    fileWarned = d.stamp;
+    const o = $('fout'); if (o) o.innerHTML = `<span class="w">&#9888; ${esc(name)} has also changed outside the Manager. Save is refused;
+      Undo changes shows it as it is now (copy what you typed first).</span>`;
+  }
+}
+window.addEventListener('focus', checkFile);
 async function saveFile() {
   const o = $('fout');
   if (!fileDirty()) { o.innerHTML = '<span class="hint">No changes.</span>'; return; }
@@ -798,21 +822,38 @@ function offerWindow() {
       ${M.system.startsWith('linux') ? `On Linux it first needs system packages that only an administrator can install:
       <span class="mono">${esc(M.linux_packages)}</span>` : ''}</p>
     <div class="row" style="justify-content:flex-end"><button class="btn" id="w_never">Don't ask again</button>
-      <button class="btn" id="w_later">Not now</button><button class="btn p" id="w_ok" autofocus>Install</button></div>`;
+      <button class="btn" id="w_later">Not now</button><button class="btn p" id="w_ok" autofocus>${needsTerminal() ? 'Install in a terminal' : 'Install'}</button></div>`;
   $('w_never').onclick = () => { d.close(); api('/api/window-offer', {answer: 'no'}).catch(() => {});
     toast('The browser it is. Setup, The app window, installs it whenever you like.', 8000); };
   $('w_later').onclick = () => d.close();
   $('w_ok').onclick = () => {
     d.close();
+    if (needsTerminal()) { installWindowInTerminal(); return; }
     afterJob = async () => {
       if (!(job && job.code === 0)) { toast('The window was not installed: see the output', 10000); return; }
-      try { await api('/api/reopen', {}); } catch (e) { toast(e.message); return; }
-      document.body.innerHTML = `<div class="empty" style="padding-top:20vh"><h2>The Manager has moved to its own window.</h2>
-        <p>You can close this tab.</p></div>`;
+      reopenInWindow();
     };
     run('install-window');
   };
   d.showModal();
+}
+// Linux without GTK's WebKit: sudo has to ask for the password, so in a terminal
+function needsTerminal() { return M && M.system.startsWith('linux') && M.webkit === false; }
+async function reopenInWindow() {
+  try { await api('/api/reopen', {}); } catch (e) { toast(e.message); return; }
+  document.body.innerHTML = `<div class="empty" style="padding-top:20vh"><h2>The Manager has moved to its own window.</h2>
+    <p>You can close this tab.</p></div>`;
+}
+async function installWindowInTerminal() {
+  let r; try { r = await api('/api/terminal', {window: true}); } catch (e) { toast(e.message); return; }
+  if (!r.opened) { toast(`${r.why}. Type this in a terminal, in the UMM folder: ${r.command}`, 12000); return; }
+  toast('Installing in a terminal window: type your password there. The Manager moves to its window when it has finished.', 12000);
+  const until = Date.now() + 15 * 60 * 1000;
+  (async function wait() {
+    let m; try { m = await api('/api/manager'); } catch (e) { m = null; }
+    if (m && m.webview) { reopenInWindow(); return; }
+    if (Date.now() < until) setTimeout(wait, 3000);
+  })();
 }
 
 let logAgent = '';
@@ -907,6 +948,7 @@ document.addEventListener('click', e => {
   if (cp && !cp.disabled) { copyDialog(cp.dataset.copy); return; }
   const uc = e.target.closest('[data-uncopy]');
   if (uc && !uc.disabled) { uncopy(uc.dataset.uncopy); return; }
+  if (e.target.closest('#winterm') && !e.target.closest('#winterm').disabled) { installWindowInTerminal(); return; }
   const sc = e.target.closest('[data-setup-check]');
   if (sc && !sc.disabled) { loadSetup(true); return; }
   const f = e.target.closest('[data-fold]');
@@ -957,6 +999,7 @@ async function refresh() {
   if (await refresh() === 'stop') return;
   loadNodes();
   if (page === 'logs') loadLog(); else sideLog();
+  checkFile();
   setTimeout(loop, busy() ? 1000 : 2500);
 })();
 loadManager();
