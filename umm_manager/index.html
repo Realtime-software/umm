@@ -280,9 +280,14 @@ async function startChecked(action, target) {
   };
   d.showModal();
 }
+// the options last typed for a terminal agent, kept for next time
+function termOptions(name) { return LOCAL.getItem('ummOptions:' + name) || ''; }
 async function openTerminal(name) {
   try {
-    const d = await api('/api/terminal', {target: name});
+    const box = $('topts');
+    const options = box && box.dataset.agent === name ? box.value.trim() : termOptions(name);
+    LOCAL.setItem('ummOptions:' + name, options);
+    const d = await api('/api/terminal', {target: name, options});
     if (d.opened) toast(`Opened ${name} in a terminal window`);
     else toast(`${d.why}. Type this in a terminal, in the UMM folder: ${d.command}`, 12000);
   } catch (e) { toast(e.message); }
@@ -695,7 +700,16 @@ function sidePanel() {
     <div class="row" style="margin:12px 0">
       ${fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
         ${running ? `<button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${b ? 'disabled' : ''}>Stop</button>` : ''}
-        <span class="hint">It runs in a terminal window of its own.</span>` : `
+        <span class="hint">It runs in a terminal window of its own.</span>
+      </div>
+      <div class="field" style="margin:0 0 12px">
+        <label class="hint" for="topts">Options for this start</label>
+        <input id="topts" class="in mono" data-agent="${esc(a.name)}" spellcheck="false" autocomplete="off"
+               autocapitalize="off" autocorrect="off"
+               placeholder="${a.name.startsWith('parser') ? 'such as --project examples/tankLevel/tank.conf  or  --channel 1' : 'such as --project examples/tankLevel/tank.conf'}">
+        <div class="hint">Added after its options in umm.conf. Enter opens it.
+          <a class="link" id="thelp">Its options...</a></div>
+        <pre class="log" id="thelptext" style="display:none;max-height:260px;white-space:pre;overflow:auto;font-size:11px"></pre>` : `
       <button class="btn p sm" data-run="start" data-target="${esc(a.name)}" ${running || !up || b ? 'disabled' : ''}>Start</button>
       <button class="btn sm" data-run="restart" data-target="${esc(a.name)}" ${!running || b ? 'disabled' : ''}>Restart</button>
       <button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${!running || b ? 'disabled' : ''}>Stop</button>`}
@@ -716,8 +730,23 @@ function sidePanel() {
     ${S.router.running ? `<p><a class="link" href="http://localhost:${S.gui_port}/agents" target="_blank">Open the Agents page</a></p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
   if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
+  const had = document.activeElement && document.activeElement.id === 'topts';
+  const typed = $('topts') ? $('topts').value : null;
   lastSide = html; side.innerHTML = html;
   $('sclose').onclick = () => { sel = null; render(); };
+  const opts = $('topts');
+  if (opts) {
+    opts.value = typed !== null && opts.dataset.agent === a.name ? typed : termOptions(a.name);
+    if (had) opts.focus();
+    opts.onkeydown = e => { if (e.key === 'Enter' && upHere() && a.state !== 'running') openTerminal(a.name); };
+    $('thelp').onclick = async () => {
+      const pre = $('thelptext');
+      if (pre.style.display !== 'none') { pre.style.display = 'none'; return; }
+      pre.style.display = ''; pre.textContent = '...';
+      try { pre.textContent = (await api('/api/agent-help?target=' + encodeURIComponent(a.name))).text; }
+      catch (e) { pre.textContent = e.message; }
+    };
+  }
   sideLog();
 }
 function sideLog() {

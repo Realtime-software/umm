@@ -103,6 +103,21 @@ class TestParse(unittest.TestCase):
             server.build_tlvs([{'type_id': 11, 'value': ''}])
 
 
+    def test_typographic_quotes(self):
+        """A Mac turns "text" into \u201ctext\u201d as you type: they count as quotes."""
+        def text(line):
+            return send.parse_message(line)[2][0].value
+        self.assertEqual(text('20,1 Char \u201cTest message"'), b'Test message\x00')
+        self.assertEqual(text('20,1 Char \u201cTest message\u201d'), b'Test message\x00')
+        self.assertEqual(text('20,1 Char \u2018a b\u2019'), b'a b\x00')
+        self.assertEqual(text('20,1 Char don\u2019t'), 'don\u2019t\x00'.encode())
+        # inside plain quotes they are only text
+        self.assertEqual(text('20,1 Char "He said \u201chi\u201d"'),
+                         'He said \u201chi\u201d\x00'.encode())
+        _, _, _, fields = inner(send.parse_message('2,101 UTime 5 Msg{20,1 Char \u201ca b\u201d}')[2][-1])
+        self.assertEqual(fields[0].value, b'a b\x00')
+
+
 class TestSendIt(unittest.TestCase):
     def test_interactive_session_survives_a_bad_line_and_sends_a_msg(self):
         port = free_port()

@@ -348,7 +348,7 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
         # Get value (handle quoted strings)
         value_bytes = b''
         if i < len(args):
-            val_str = args[i]
+            val_str = _plain_quotes(args[i])
             i += 1
             if val_str.startswith('"') and val_str.endswith('"'):
                 val_str = val_str[1:-1]
@@ -792,12 +792,28 @@ def _parse_timer_line(agent: UMMAgent, tokens: List[str]) -> None:
                        target_tlv_args, count=count, timer_mtype=timer_mtype)
 
 
+# Typographic ("smart") quotes, which a Mac or a word processor puts in for
+# you, count as plain ones: a value opened with one closes with a typographic
+# or a plain quote.  Inside plain quotes they are only text.
+_DQ = '"\u201c\u201d\u201e'
+_SQ = "'\u2018\u2019"
+_WORD = re.compile('"[^"]*"' '|[\u201c\u201d\u201e][^"\u201c\u201d]*["\u201c\u201d]'
+                   "|'[^']*'" "|\u2018[^'\u2019]*['\u2019]" '|\\S+')
+
+
+def _plain_quotes(word: str) -> str:
+    """A word quoted with typographic quotes, with plain ones instead."""
+    if len(word) > 1 and word[0] in _DQ and word[-1] in _DQ:
+        return '"' + word[1:-1] + '"'
+    if len(word) > 1 and word[0] in _SQ[:2] and word[-1] in (_SQ[0], _SQ[2]):
+        return "'" + word[1:-1] + "'"
+    return word
+
+
 def _split_line(line: str) -> List[str]:
-    """Split a line respecting quoted strings."""
-    tokens = []
-    for m in re.finditer(r'"[^"]*"|\'[^\']*\'|\S+', line):
-        tokens.append(m.group())
-    return tokens
+    """Split a line respecting quoted strings.  Typographic quotes count
+    as plain ones, so "text" typed on a Mac (or copied from a manual) works."""
+    return [_plain_quotes(m.group()) for m in _WORD.finditer(line)]
 
 
 

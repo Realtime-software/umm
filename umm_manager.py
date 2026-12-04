@@ -604,7 +604,7 @@ class Runumm:
 
     def terminal(self, target: str, system: Optional[str] = None,
                  launch=subprocess.Popen, install: bool = False,
-                 window: bool = False) -> dict:
+                 window: bool = False, options: str = '') -> dict:
         """Open a terminal window running ``runumm start TARGET``, for the
         agents that need one (the parser, the send tool).
 
@@ -636,8 +636,11 @@ class Runumm:
                 raise ValueError(f"no agent named '{target}'")
             if not a.get('foreground'):
                 raise ValueError(f"{target} runs in the background: use Start")
-            script = self.terminal_script(target, system)
-            typed = f"./runumm start {target}" if system != 'win32' else f"runumm.cmd start {target}"
+            extra = agent_options(options, system)
+            args = ['start', target, *(['--', *extra] if extra else [])]
+            script = self.terminal_script(target, system, args=args, start=True)
+            typed = (('./runumm ' if system != 'win32' else 'runumm.cmd ')
+                     + ' '.join(shlex.quote(x) for x in args))
         argv = terminal_argv(system, script, f"UMM {target}", env=os.environ)
         if argv is None:
             return {'opened': False, 'command': typed,
@@ -651,12 +654,14 @@ class Runumm:
 
     def terminal_script(self, target: str, system: str,
                         args: Optional[List[str]] = None,
-                        argv: Optional[List[str]] = None) -> Path:
-        """argv: a command of its own instead of runumm's."""
+                        argv: Optional[List[str]] = None,
+                        start: bool = False) -> Path:
+        """argv: a command of its own instead of runumm's.  start: args
+        start an agent (with its options), rather than install."""
         pids = self.folder / '.pids'
         pids.mkdir(exist_ok=True)
         cmd = argv or self.command(*(args or ['start', target]))
-        args = args or (['window'] if argv else None)
+        args = None if start else (args or (['window'] if argv else None))
         umm_vars = {k: v for k, v in os.environ.items()
                     if k.startswith('UMM_') and k.replace('_', '').isalnum()}
         if system == 'win32':
@@ -681,6 +686,18 @@ class Runumm:
         path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         path.chmod(0o700)
         return path
+
+    def agent_help(self, target: str) -> dict:
+        """runumm help TARGET: an agent's own options, for the options box."""
+        if target not in self.known_targets():
+            raise ValueError(f"no agent named '{target}'")
+        try:
+            r = subprocess.run(self.command('help', target), cwd=str(self.folder),
+                               env=self.env(), capture_output=True, text=True,
+                               timeout=30, stdin=subprocess.DEVNULL, **NO_WINDOW)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            return {'text': f'could not ask: {exc}'}
+        return {'text': (r.stdout + r.stderr).strip()}
 
     # ── logs ─────────────────────────────────────────────────────────────────
 
@@ -708,6 +725,31 @@ class Runumm:
         except OSError as exc:
             return {'file': path, 'lines': [], 'error': str(exc)}
         return {'file': path, 'lines': out[-lines:]}
+
+
+# what cmd.exe would act on in a .cmd file, whatever the quoting
+CMD_SPECIAL = set('&|<>^%!"')
+
+
+def agent_options(text: str, system: str = sys.platform) -> List[str]:
+    """The options typed for one start of a terminal agent, as words.
+    They go to the agent after '--', each quoted in the terminal's script,
+    so the shell runs nothing of them.  ValueError if they cannot be read."""
+    text = (text or '').strip()
+    if not text:
+        return []
+    # a Mac types typographic quotes; they mean plain ones here
+    text = text.translate(str.maketrans({'\u201c': '"', '\u201d': '"', '\u2018': "'", '\u2019': "'"}))
+    try:
+        words = shlex.split(text)
+    except ValueError as exc:
+        raise ValueError(f"cannot read the options: {exc}") from None
+    if system == 'win32' and any(c in CMD_SPECIAL for w in words for c in w):
+        raise ValueError("on Windows the options cannot contain & | < > ^ % ! or quotes "
+                         "inside a value: type the command in a terminal instead")
+    if len(words) > 40 or any(len(w) > 500 for w in words):
+        raise ValueError("too many options")
+    return words
 
 
 WINDOW = {'open': False}       # set once the Manager is in its own window
@@ -1150,6 +1192,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.read_file((q.get('name') or [''])[0]))
             elif url.path == '/api/file-stamp':
                 self._json(200, self.runumm.file_stamp((q.get('name') or [''])[0]))
+            elif url.path == '/api/agent-help':
+                self._json(200, self.runumm.agent_help((q.get('target') or [''])[0]))
             elif url.path == '/api/log':
                 n = min(int((q.get('lines') or ['300'])[0]), LOG_LINES_MAX)
                 self._json(200, self.runumm.log((q.get('agent') or [None])[0], n))
@@ -1195,7 +1239,8 @@ class Handler(BaseHTTPRequestHandler):
                 target = body.get('target') or None
                 self._json(200, self.runumm.terminal(str(target) if target else '',
                                                      install=install,
-                                                     window=bool(body.get('window'))))
+                                                     window=bool(body.get('window')),
+                                                     options=str(body.get('options') or '')))
             except ValueError as exc:
                 self._json(400, {'error': str(exc)})
             return

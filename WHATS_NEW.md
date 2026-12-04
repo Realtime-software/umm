@@ -203,8 +203,22 @@ Startup Guide, section 1.6, has the details.
 - **Terminal agents show as running.** `runumm start parser` now keeps a
   pid file like a background agent, so `runumm status` shows it running
   and `runumm stop parser` stops it.
+- **Options for the parser and the send tool in the Manager.** Their
+  panel has an "Options for this start" box, added after the options in
+  umm.conf (such as `--project examples/tankLevel/tank.conf` or
+  `--channel 1`), kept for next time, and "Its options..." shows what the
+  agent takes.
 
 ### Fixed
+
+- **Typed quotes in a message.** A Mac turns "text" into curly quotes as
+  you type, and the Agents page, the console and the send tool refused the
+  message ("cannot read the field"). Curly quotes now count as plain ones
+  (inside plain quotes they are kept as text), and the pages' text boxes
+  no longer change what you type.
+- **The Agents page's Send a message for the parser** started at `0,` (the
+  parser's mtype, 0, means any). An agent on mtype 0 now starts at `20,1`,
+  the utility message for trying things out.
 
 - **The console's Capabilities link** went to a page that was never there
   (capability_viewer.html not found). What each agent takes and sends is

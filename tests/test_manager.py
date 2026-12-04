@@ -234,6 +234,75 @@ class ManagerTest(unittest.TestCase):
         self.assertIn("read _", text)
         self.assertTrue(os.access(script, os.X_OK))
 
+    def test_terminal_with_options(self):
+        """Options for one start go after '--', each quoted: the shell runs none of them."""
+        rn = self.runumm_here('/usr/bin/python3')
+        launched = []
+        r = rn.terminal('lister', system='darwin', launch=lambda argv, **kw: launched.append(argv),
+                        options='--project "my dir/tank.conf" --channel 1; rm -rf ~')
+        self.assertEqual(r['command'], "./runumm start lister -- --project 'my dir/tank.conf' "
+                                       "--channel '1;' rm -rf '~'")
+        text = Path(launched[0][3]).read_text()
+        self.assertIn(' needs needy --install\n', text)
+        self.assertIn('Start in the UMM Manager', text)
+
+    def runumm_here(self, python=sys.executable):
+        """A Runumm that knows the test's agents, writing its scripts in the
+        test folder."""
+        rn = umm_manager.Runumm(ROOT, sys.executable, str(self.d / 'umm.conf'))
+        rn.status()
+        rn._status_at = time.time() + 3600      # keep that status
+        rn.folder, rn.python = self.d, python
+        return rn
+
+    def test_terminal_script_and_launch(self):
+        rn = self.runumm_here('/usr/bin/python3')
+        launched = []
+        os.environ['UMM_RESTRICTED_MODE'] = "OPEN"
+        try:
+            r = rn.terminal('lister', system='darwin',
+                            launch=lambda argv, **kw: launched.append((argv, kw)))
+        finally:
+            del os.environ['UMM_RESTRICTED_MODE']
+        self.assertTrue(r['opened'])
+        self.assertEqual(r['command'], './runumm start lister')
+        argv, kw = launched[0]
+        self.assertEqual(argv[:3], ['open', '-a', 'Terminal'])
+        script = Path(argv[3])
+        self.assertEqual(script, self.d / '.pids' / 'terminal-lister.command')
+        text = script.read_text()
+        self.assertIn(f"cd {self.d}", text)
+        self.assertIn("export UMM_RESTRICTED_MODE=OPEN", text)
+        self.assertIn("--config", text)
+        self.assertIn(" start lister\n", text)
+        self.assertIn("read _", text)
+        self.assertTrue(os.access(script, os.X_OK))
+
+    def test_terminal_with_options(self):
+        """Options for one start go after '--', each quoted: the shell runs none of them."""
+        rn = self.runumm_here('/usr/bin/python3')
+        launched = []
+        r = rn.terminal('lister', system='darwin', launch=lambda argv, **kw: launched.append(argv),
+                        options='--project "my dir/tank.conf" --channel 1; rm -rf ~')
+        self.assertEqual(r['command'], "./runumm start lister -- --project 'my dir/tank.conf' "
+                                       "--channel '1;' rm -rf '~'")
+        text = Path(launched[0][3]).read_text()
+        self.assertIn(" start lister -- --project 'my dir/tank.conf' --channel '1;' rm -rf '~'\n", text)
+        self.assertIn("has stopped", text)            # still the agent's own finish line
+        # typographic quotes count as plain ones; a quote left open is refused
+        self.assertEqual(umm_manager.agent_options('--project \u201ca b.conf\u201d'),
+                         ['--project', 'a b.conf'])
+        with self.assertRaises(ValueError):
+            rn.terminal('lister', system='darwin', launch=lambda *a, **k: None, options='--x "open')
+        with self.assertRaises(ValueError):
+            umm_manager.agent_options('--name a&b', 'win32')
+        self.assertEqual(umm_manager.agent_options('  '), [])
+
+    def test_agent_help(self):
+        rn = self.runumm_here()
+        with self.assertRaises(ValueError):
+            rn.agent_help('nobody')
+
     def test_windows_script(self):
         rn = self.runumm_here('C:\\Python\\python.exe')
         launched = []

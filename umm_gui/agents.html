@@ -123,6 +123,16 @@ mark{background:var(--warn-bg);color:var(--text);border-radius:3px;padding:0 2px
     <div class="empty">Choose an agent on the left.<br>Each one gets a tab built from what it says about its messages.</div>
   </main>
 </div>
+<script>/* Messages are typed text: no smart quotes, spelling marks or capitals. */
+document.addEventListener('focusin', e => {
+  const t = e.target;
+  if (!t.matches || !t.matches('textarea, input:not([type]), input[type=text], input[type=search]')) return;
+  t.spellcheck = false;
+  t.setAttribute('autocorrect', 'off');
+  t.setAttribute('autocapitalize', 'off');
+  t.setAttribute('autocomplete', 'off');
+}, true);
+</script>
 <script>
 'use strict';
 /* =========================================================================
@@ -410,11 +420,15 @@ function genericPanel(ctx, header = true) {
                                     && !handled.has(s.subtype)))
     cards.appendChild(subtypeForm(ctx, st));
 
-  // any message, as the send tool writes it
+  // any message, as the send tool writes it.  An agent on mtype 0 (the
+  // parser, a monitor) takes every mtype: start it at 20,1, the utility
+  // message for trying things out, as the console's Send tab does.
+  const own = agent.mtype > 0;
+  const example = own ? `${agent.mtype},101 Int[index] 0 Bool true` : '20,1 Char "Test message"';
   const any = h(`<div class="card wide"><h3>Send a message</h3>
     <p class="d">Written as for the send tool: <code>mtype,subtype</code> then its fields, such as
-    <code>${agent.mtype},101 Int[index] 0 Bool true</code>. Names work too.</p>
-    <div class="field"><input class="mono" aria-label="message" value="${agent.mtype},"></div>
+    <code>${esc(example)}</code>. Names work too.</p>
+    <div class="field"><input class="mono" aria-label="message" value="${own ? agent.mtype + ',' : '20,1 '}"></div>
     <div class="br"><button class="btn p">Send</button><span class="res"></span></div></div>`);
   const anyIn = any.querySelector('input');
   const anyGo = async () => ctx.result(any.querySelector('.res'), await ctx.send(anyIn.value));
