@@ -236,6 +236,7 @@ class MType(IntEnum):
     RELAY       = 21   # umm_relay — passes messages on under another mtype/channel
     NOTIFY      = 22   # umm_notify — messages out as email, phone notifications, texts, calls
     CMD_CONSOLE = 23   # umm_cmd_console — commands to any machine's umm_cmd, output kept
+    SPEAKER     = 24   # umm_speaker — text spoken aloud on this machine's speaker
 
     # Manufacturing block
     SENSOR      = 100

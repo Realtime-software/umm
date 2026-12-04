@@ -255,6 +255,19 @@ class RelayTests(_BridgeFixture):
                          [[(2, 4, 2), (7, 0, True)], [(2, 4, 3), (7, 0, True)]])
         self.assertEqual({m.subtype for m in got}, {101})
 
+    def test_senders_that_come_and_go_are_each_relayed(self):
+        # runumm start send: a new sender each time, which may get the same
+        # attach slot and message number; the second is not taken for a repeat
+        self.relay(self.ra, ('5001', '5002'))
+        got = self.watch(self.ra, 5002, channel=1, name='W')
+        for n in range(2):
+            pub = self.agent(self.ra, 'Once')
+            time.sleep(0.3)
+            pub.send(5001, 101, [_i(7)])
+            self.assertTrue(_wait_until(lambda: len(got) == n + 1, SETTLE), f"send {n + 1} not relayed")
+            pub.disconnect()
+            time.sleep(0.5)
+
     def test_msg_form_tests_values_and_channels(self):
         self.relay(self.ra)
         # above 90 on channel 3: sent as 5101,7 on channel 4, with Bool[alarm] added

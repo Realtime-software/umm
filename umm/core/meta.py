@@ -61,6 +61,7 @@ CHAR_META_TO         = 9   # who it is for: a name
 CHAR_META_SUBJECT    = 10  # a subject or title
 CHAR_META_TEXT       = 11  # the words of a message
 CHAR_META_VIA        = 12  # how to send it: email, ntfy, sms, call
+CHAR_META_VOICE      = 13  # a voice to speak with (the speaker)
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -97,6 +98,7 @@ INT_META_TO_CHANNEL  = 11  # the channel to send on
 INT_META_TO_MTYPE    = 12  # the message type to send as
 INT_META_TO_SUBTYPE  = 13  # the subtype to send as
 INT_META_DAYS        = 14  # every N days at the same time on the clock (the timer)
+INT_META_RATE        = 15  # a speaking pace, in words a minute (the speaker)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
@@ -158,6 +160,7 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_SUBJECT,     "subject")
         self.register(TLV_STRING, CHAR_META_TEXT,        "text")
         self.register(TLV_STRING, CHAR_META_VIA,         "via")
+        self.register(TLV_STRING, CHAR_META_VOICE,       "voice")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")
@@ -192,6 +195,7 @@ class MetaRegistry:
             self.register(tid, INT_META_TO_MTYPE,   "to-mtype")
             self.register(tid, INT_META_TO_SUBTYPE, "to-subtype")
             self.register(tid, INT_META_DAYS, "days")
+            self.register(tid, INT_META_RATE, "rate")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME

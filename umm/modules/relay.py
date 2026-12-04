@@ -417,8 +417,11 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
     async def _relay(self, s: Spec, msg: UMMMsg) -> None:
         to_subtype = msg.subtype if s.to_subtype is None else s.to_subtype
         # two relays that overlap (5001,0 and 5001,102 → 5002) send it once
-        # (relays that set different values each send theirs)
-        ident = (msg.origin.router, msg.origin.id, msg.msg_id,
+        # (relays that set different values each send theirs).  The time it
+        # was sent is part of it: a sender that comes and goes (runumm start
+        # send) may get the same attach slot and message number again.
+        tm = (msg.tm.secs, msg.tm.ms) if msg.tm else None
+        ident = (msg.origin.router, msg.origin.id, msg.msg_id, tm,
                  s.to_channel, s.to_mtype, to_subtype, s.template)
         if ident in self._recent:
             return

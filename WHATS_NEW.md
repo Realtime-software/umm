@@ -121,6 +121,17 @@ Startup Guide, section 1.6, has the details.
   files. umm_cmd's replies and umm_ms's lines now end with which
   umm_cmd sent them (NAME@NODE), and umm_cmd answers Allowed (17,106)
   with its allow-file's patterns. Startup Guide, section 6.5.
+- **A speaker** (`runumm start speaker`, mtype 24): says text aloud on
+  its machine's speaker (Say, with an optional pace in words a minute and
+  a voice from the machine's own list), and plays sound files (Play, a
+  name in the new `sounds` folder or a full path, a number of times).
+  One thing at a time, so a sound and then words follow each other. It
+  uses the machine's own speech program: say on macOS, espeak-ng on Linux
+  and the Pi (`sudo apt install espeak-ng`), Windows' own. A tab on the
+  Agents page says, plays and sets the defaults. `runumm start
+  chess-speech` makes the chess demo say "White check", "Black check" and
+  who has won, with five relay rules whose words are in umm.conf; two
+  timers make an alarm clock (Startup Guide, section 3.5; Vol 2, 8.16).
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default
@@ -135,6 +146,9 @@ Startup Guide, section 1.6, has the details.
 
 - The radio transcriber no longer puts the end of one recording in front of
   the next: it adds the overlap only where a chunk follows on from the last.
+- The relay no longer drops a message from a sender that comes and goes:
+  a second `runumm start send` of the same message (a new sender given the
+  same slot and message number) was taken for a repeat and not relayed.
 
 
 ## 1.3.3 - 3 December 2026
