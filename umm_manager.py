@@ -835,6 +835,11 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
     when the window is closed."""
     if not has_display():
         return False
+    if sys.platform.startswith('linux'):
+        # WebKitGTK's GPU (DMA-BUF) renderer draws a garbled page on a
+        # Raspberry Pi, above all over VNC; the plain renderer is right
+        # everywhere and quick enough for these pages
+        os.environ.setdefault('WEBKIT_DISABLE_DMABUF_RENDERER', '1')
     try:
         import webview
     except Exception:
@@ -881,20 +886,61 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
 
 # ── one Manager per UMM folder ───────────────────────────────────────────────
 
-def running_manager(folder: Path) -> Optional[str]:
-    """The address of a Manager already running for this folder, if any."""
+def code_stamp() -> str:
+    """This Manager's code: changed by an update, so an older Manager still
+    running (a browser tab closed does not end it) is not the one shown."""
+    parts = []
+    for path in (Path(__file__).resolve(), PAGE):
+        try:
+            st = path.stat()
+            parts.append(f"{st.st_size}:{int(st.st_mtime)}")
+        except OSError:
+            parts.append('-')
+    return '/'.join(parts)
+
+
+def manager_note(folder: Path) -> Optional[dict]:
+    """The note of a Manager running for this folder that answers, if any."""
     note = folder / '.pids' / 'manager.json'
     try:
         d = json.loads(note.read_text(encoding='utf-8'))
         import http.client
         c = http.client.HTTPConnection('127.0.0.1', int(d['port']), timeout=2)
-        c.request('GET', '/api/job', headers={'Host': f"127.0.0.1:{d['port']}",
-                                              'X-UMM-Token': d['token']})
-        if c.getresponse().status == 200:
-            return f"http://127.0.0.1:{d['port']}/#token={d['token']}"
+        try:
+            c.request('GET', '/api/job', headers={'Host': f"127.0.0.1:{d['port']}",
+                                                  'X-UMM-Token': d['token']})
+            if c.getresponse().status == 200:
+                return d
+        finally:
+            c.close()
     except Exception:
         pass
     return None
+
+
+def running_manager(folder: Path) -> Optional[str]:
+    """The address of a Manager already running for this folder, if any."""
+    d = manager_note(folder)
+    return f"http://127.0.0.1:{d['port']}/#token={d['token']}" if d else None
+
+
+def end_older_manager(folder: Path, wait: float = 6.0) -> bool:
+    """A Manager running for this folder with older code than this one is
+    ended, so the new code is what opens.  True if one was ended."""
+    d = manager_note(folder)
+    if not d or d.get('code') == code_stamp() or not isinstance(d.get('pid'), int):
+        return False
+    if d['pid'] == os.getpid():
+        return False
+    try:
+        import signal
+        os.kill(d['pid'], signal.SIGTERM)
+    except OSError:
+        return False
+    until = time.time() + wait
+    while time.time() < until and manager_note(folder):
+        time.sleep(0.2)
+    return True
 
 
 def note_manager(folder: Path, port: int, token: str) -> Path:
@@ -903,7 +949,7 @@ def note_manager(folder: Path, port: int, token: str) -> Path:
     note = pids / 'manager.json'
     fd = os.open(str(note), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
-        json.dump({'pid': os.getpid(), 'port': port, 'token': token}, f)
+        json.dump({'pid': os.getpid(), 'port': port, 'token': token, 'code': code_stamp()}, f)
     return note
 
 
@@ -1222,6 +1268,9 @@ def main() -> None:
         sys.exit(install_window(folder))
     if args.install_desktop:
         sys.exit(install_desktop(folder))
+    if end_older_manager(folder):
+        print("Closed the UMM Manager that was running here: it was an older version.",
+              flush=True)
     other = running_manager(folder)
     if other:
         print(f"UMM Manager is already open for {folder}:\n  {other}", flush=True)

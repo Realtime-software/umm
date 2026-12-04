@@ -144,12 +144,20 @@ a.link{color:var(--info);cursor:pointer}
 
 <script>
 'use strict';
+// Browser storage, where there is any: the Manager's window on Linux
+// (pywebview with GTK) has no localStorage, and a page that used it there
+// stopped at that line.  Without it, what is kept lasts as long as the page.
+function storage(kind) {
+  try { const s = window[kind]; s.setItem('ummCheck', '1'); s.removeItem('ummCheck'); return s; }
+  catch (e) { const m = {}; return {getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }}; }
+}
+const LOCAL = storage('localStorage'), SESSION = storage('sessionStorage');
 // The token comes in the address's #fragment (never sent to a server); keep
 // it for this window and take it out of the address bar.
 const TOKEN = (() => {
   const m = location.hash.match(/token=([\w-]+)/);
-  if (m) { sessionStorage.setItem('ummToken', m[1]); history.replaceState(null, '', location.pathname); }
-  return sessionStorage.getItem('ummToken') || '';
+  if (m) { SESSION.setItem('ummToken', m[1]); history.replaceState(null, '', location.pathname); }
+  return SESSION.getItem('ummToken') || '';
 })();
 const $ = id => document.getElementById(id);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -163,7 +171,7 @@ async function api(path, body) {
 function toast(t, ms) { const e = $('toast'); e.textContent = t; e.style.display = 'block';
   clearTimeout(toast.t); toast.t = setTimeout(() => e.style.display = "none", ms || 6000); }
 
-let S = null, N = null, page = 'home', sel = null, selNode = null, job = null, folded = JSON.parse(localStorage.getItem('ummFolded') || '{}');
+let S = null, N = null, page = 'home', sel = null, selNode = null, job = null, folded = JSON.parse(LOCAL.getItem('ummFolded') || '{}');
 const STATE_WORD = {running: 'running', stopped: 'not running', failed: 'failed', finished: 'finished', restarting: 'restarting',
   elsewhere: 'uses the main router'};
 
@@ -813,8 +821,8 @@ window.addEventListener('beforeunload', e => { if (fileDirty()) { e.preventDefau
 // ── a window of its own ──────────────────────────────────────────────────────
 // Started in the browser without the window installed: offer it, once a session.
 function offerWindow() {
-  if (!M || !M.offer_window || sessionStorage.getItem('ummWindowAsked')) return;
-  sessionStorage.setItem('ummWindowAsked', '1');
+  if (!M || !M.offer_window || SESSION.getItem('ummWindowAsked')) return;
+  SESSION.setItem('ummWindowAsked', '1');
   const d = $('dlg');
   d.innerHTML = `<h2>A window of its own</h2>
     <p>The Manager is in your browser. It can open in a window of its own instead, with menus, like an app.</p>
@@ -952,7 +960,7 @@ document.addEventListener('click', e => {
   const sc = e.target.closest('[data-setup-check]');
   if (sc && !sc.disabled) { loadSetup(true); return; }
   const f = e.target.closest('[data-fold]');
-  if (f) { folded[f.dataset.fold] = !folded[f.dataset.fold]; localStorage.setItem('ummFolded', JSON.stringify(folded)); render(); return; }
+  if (f) { folded[f.dataset.fold] = !folded[f.dataset.fold]; LOCAL.setItem('ummFolded', JSON.stringify(folded)); render(); return; }
   const t = e.target.closest('[data-term]');
   if (t && !t.disabled) { openTerminal(t.dataset.term); return; }
   const r = e.target.closest('[data-run]');

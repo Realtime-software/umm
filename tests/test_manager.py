@@ -371,6 +371,30 @@ foreground = true
         umm_manager.note_manager(f, self.port, 'stale')          # a Manager long gone
         self.assertIsNone(umm_manager.running_manager(f))
 
+    @unittest.skipIf(sys.platform == 'win32', 'sh and SIGTERM')
+    def test_an_older_manager_makes_way(self):
+        import subprocess
+        f = self.d / 'older'
+        f.mkdir(exist_ok=True)
+        # a stand-in for a Manager running older code: answers /api/job
+        srv, token = umm_manager.make_server(ROOT, config=str(self.d / 'umm.conf'))
+        port = srv.server_address[1]
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        sleeper = subprocess.Popen(['sleep', '30'])
+        try:
+            note = umm_manager.note_manager(f, port, token)
+            d = json.loads(note.read_text())
+            self.assertFalse(umm_manager.end_older_manager(f))          # same code: kept
+            d.update(pid=sleeper.pid, code='older')
+            note.write_text(json.dumps(d))
+            srv_down = threading.Timer(0.5, srv.shutdown)               # it goes when killed
+            srv_down.start()
+            self.assertTrue(umm_manager.end_older_manager(f, wait=5))
+            self.assertIsNotNone(sleeper.wait(timeout=5))               # it was sent SIGTERM
+        finally:
+            sleeper.kill()
+            srv.server_close()
+
     @unittest.skipIf(sys.platform == 'win32', 'the shell launchers')
     def test_launcher_prefers_the_folders_venv(self):
         import subprocess

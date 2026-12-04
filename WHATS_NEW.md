@@ -190,12 +190,20 @@ Startup Guide, section 1.6, has the details.
   the window also needs GTK's WebKit (python3-gi and gir1.2-webkit2-4.1):
   the Manager now checks for it, and **Install in a terminal** installs it
   with sudo, which asks for your password, before pywebview.
+- **An updated Manager replaces an older one.** In the browser, closing
+  the tab leaves the Manager running, and opening it again showed that
+  one. Now, if UMM has been updated since it started, the older Manager is
+  closed and the new one opens.
 - **Terminal agents show as running.** `runumm start parser` now keeps a
   pid file like a background agent, so `runumm status` shows it running
   and `runumm stop parser` stops it.
 
 ### Fixed
 
+- **The Manager's window on Linux.** It was garbled on a Raspberry Pi
+  (WebKitGTK's GPU renderer, worst over VNC: now turned off for the
+  window) and then empty (the page stopped where it used the browser's
+  local storage, which the window on Linux does not have).
 - **UMM Manager.app opens from a protected folder.** In Documents, Desktop,
   Downloads or on an external drive, macOS refused the app the UMM folder
   without asking, and it closed at once. Its executable is now a small
