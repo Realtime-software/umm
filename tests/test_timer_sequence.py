@@ -27,6 +27,34 @@ from test_ruby_agent import wait_listening           # noqa: E402
 TOL = 0.06          # seconds either way for one edge
 
 
+class DailySequenceTest(unittest.TestCase):
+    """The next day's round starts at the same clock time, however long the
+    sequence took, and Int(count) counts days."""
+
+    def entry(self, start, count=0):
+        from umm.modules.timer import TimerEntry, TimerStep
+        steps = [TimerStep(20, n, b'', gap=g) for n, g in ((1, 60.0), (2, 300.0), (3, 0.0))]
+        return TimerEntry(ref=1, next_fire=start, count=count, steps=steps, days=1,
+                          day_start=start)
+
+    def test_next_round_is_the_same_time_tomorrow(self):
+        import datetime
+        from umm.modules.timer import _advance
+        start = datetime.datetime(2026, 12, 5, 7, 0).timestamp()
+        e = self.entry(start, count=2)
+        due = []
+        for _ in range(6):
+            due.append(e.next_fire)
+            now = e.next_fire + 0.01
+            if not _advance(e, now):
+                break
+        day = lambda t: datetime.datetime.fromtimestamp(t).strftime('%d %H:%M:%S')
+        self.assertEqual([day(t) for t in due],
+                         ['05 07:00:00', '05 07:01:00', '05 07:06:00',
+                          '06 07:00:00', '06 07:01:00', '06 07:06:00'])
+        self.assertEqual(len(due), 6)               # two days, then done
+
+
 class TimerSequenceTest(unittest.TestCase):
 
     @classmethod
@@ -105,13 +133,22 @@ class TimerSequenceTest(unittest.TestCase):
         send_cancel = send.parse_message(f'Timer,Cancel Int {self.refs[0]}')
         self.agent.send(mtype=send_cancel[0], subtype=send_cancel[1], tlvs=send_cancel[2])
 
-    def test_days_needs_a_start_and_one_message(self):
+    def test_days_needs_a_start_and_the_gaps(self):
         self.request('Int[days] 1 Msg{20,1}')
         self.request('UTime[start] 1 Int[days] 1 Msg{20,1} Msg{20,2}')
         time.sleep(0.5)
         self.assertEqual(len(self.errors), 2, self.errors)
         self.assertIn('UTime[start]', self.errors[0])
-        self.assertIn('one Msg', self.errors[1])
+        self.assertIn('No time after message 1', self.errors[1])
+
+    def test_days_runs_a_sequence_once_a_day(self):
+        # an alarm: a sound, words, more words; then nothing until tomorrow
+        self.request('UTime[start] 0.3 Int[days] 1 Msg{20,1} UTime 0.2 Msg{20,2} '
+                     'UTime 0.3 Msg{20,3}')
+        self.assertTimes(self.collect(1.5), [(1, 0.3), (2, 0.5), (3, 0.8)])
+        self.assertEqual(self.errors, [])
+        c = send.parse_message(f'Timer,Cancel Int {self.refs[0]}')
+        self.agent.send(mtype=c[0], subtype=c[1], tlvs=c[2])
 
     # -- sequences -----------------------------------------------------------
 

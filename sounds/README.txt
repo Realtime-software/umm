@@ -15,12 +15,12 @@ machine:
     Windows           C:\Windows\Media\Alarm01.wav (and others; .wav only)
 
 An alarm clock, every day at 07:00: the sound three times, then the words
-(they wait for the sound to finish):
+(they wait for the sound to finish), and more words five minutes later:
 
     Timer,Request UTime[start] 07:00 Int[days] 1
-        Msg{Speaker,Play Char[filename] "alarm.wav" Int[count] 3}
-    Timer,Request UTime[start] 07:00:02 Int[days] 1
-        Msg{Speaker,Say Char[text] "Wake up!"}
+        Msg{Speaker,Play Char[filename] "alarm.wav" Int[count] 3} UTime 1
+        Msg{Speaker,Say Char[text] "Wake up!"} UTime 300
+        Msg{Speaker,Say Char[text] "Five minutes gone. Time to get up."}
 
-(each Timer,Request on one line).  See the Developer Guide, Vol 2, the
+(all on one line).  See the Developer Guide, Vol 2, the
 speaker section.

@@ -533,7 +533,7 @@ class Speaker:
                     if not ok:
                         what = why
                         break
-                label = Path(item['file']).name
+                label = f"played {Path(item['file']).name}"
             else:
                 argv, extra = self.engine.command(item['rate'] or self.rate,
                                                   item['voice'] or self.voice)

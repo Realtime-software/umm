@@ -130,8 +130,13 @@ Startup Guide, section 1.6, has the details.
   and the Pi (`sudo apt install espeak-ng`), Windows' own. A tab on the
   Agents page says, plays and sets the defaults. `runumm start
   chess-speech` makes the chess demo say "White check", "Black check" and
-  who has won, with five relay rules whose words are in umm.conf; two
-  timers make an alarm clock (Startup Guide, section 3.5; Vol 2, 8.16).
+  who has won, with five relay rules whose words are in umm.conf; a
+  timer makes an alarm clock (Startup Guide, section 3.5; Vol 2, 8.16).
+- **A daily timer can send a sequence.** With `Int[days]` and several
+  Msgs, the timer sends them in turn once a day, each after the UTime
+  written before it, then waits for the same time the next day: an alarm
+  that plays a sound, says "Wake up!", and speaks again five minutes later
+  is one request. Before, `Int[days]` took one message.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

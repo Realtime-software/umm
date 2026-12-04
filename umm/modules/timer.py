@@ -34,6 +34,15 @@ number of times (0 or none = until cancelled):
 
     Timer,Request UTime[start] 21:00 Int[days] 1 Msg{Relay,RelayRequest ...}
 
+With several Msgs, the sequence runs once on each of those days, starting at
+that time, each message followed by the UTime after it: an alarm clock that
+plays a sound, speaks, and speaks again five minutes later:
+
+    Timer,Request UTime[start] 07:00 Int[days] 1
+        Msg{Speaker,Play Char[filename] "alarm.wav"} UTime 1
+        Msg{Speaker,Say Char[text] "Wake up!"} UTime 300
+        Msg{Speaker,Say Char[text] "Five minutes gone: time to get up"}
+
 The timer service responds with the timer reference number (Int) on
 mtype=MT_TIMER, subtype=ST_CONFIRMED (103), or an error on subtype=ST_ERROR (104).
 
@@ -127,6 +136,25 @@ def _next_day(due: float, days: int, now: float) -> float:
             return t
 
 
+def _advance(entry: 'TimerEntry', now: float) -> bool:
+    """The step due has been sent: make the next one due.  False when the
+    timer has done all its rounds."""
+    step = entry.steps[entry.index]
+    entry.index = (entry.index + 1) % len(entry.steps)
+    if entry.index == 0:                    # a round is done
+        if entry.count == 1:
+            return False
+        if entry.count > 1:
+            entry.count -= 1
+        if entry.days:                      # same clock time, N days on
+            entry.next_fire = entry.day_start = _next_day(entry.day_start, entry.days, now)
+            return True
+    entry.next_fire += step.gap
+    if now - entry.next_fire > step.gap:    # far behind: start afresh
+        entry.next_fire = now + step.gap
+    return True
+
+
 # ── timer entry ───────────────────────────────────────────────────────────────
 
 @dataclass
@@ -151,6 +179,7 @@ class TimerEntry:
     req_origin_router: int = 0   # router id of the agent that requested the timer
     req_origin_id:     int = 0   # agent id of the agent that requested the timer
     days:         int = 0        # Int[days]: every N days at the same clock time
+    day_start:    float = 0.0    # with days: when the current round's first message was due
 
     @property
     def interval(self) -> float:
@@ -312,14 +341,21 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             if days < 0:
                 self._send_error(f"Invalid Int[days] {days}: every how many days, 1 or more", msg)
                 return
-            if len(steps) != 1:
-                self._send_error("Int[days] repeats one message: give one Msg", msg)
-                return
             if not got_start:
                 self._send_error("Int[days] needs UTime[start], the time of day "
                                  "(such as 21:00)", msg)
                 return
-            steps[0].gap = days * 86400.0      # nominal: the clock decides (_next_day)
+            # A sequence runs once on each of its days: each Msg, then the
+            # UTime written after it (or the interval) before the next
+            for n, (step, gap) in enumerate(zip(steps[:-1], gaps)):
+                if gap is None and not got_interval:
+                    self._send_error(f"No time after message {n + 1} of {len(steps)}: "
+                                     f"write a UTime after it, or an interval before "
+                                     f"the first", msg)
+                    return
+                step.gap = gap if gap is not None else interval
+            # the last one's gap is nominal: the clock decides (_next_day)
+            steps[-1].gap = max(0.0, days * 86400.0 - sum(st.gap for st in steps[:-1]))
             if not got_count:
                 count = 0
         elif len(steps) == 1:
@@ -371,6 +407,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 req_origin_router = msg.origin.router,
                 req_origin_id     = msg.origin.id,
                 days        = days,
+                day_start   = start_time,
             )
         self._wake.set()
         now = time.time()
@@ -495,22 +532,10 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 for ref, entry in list(self._timers.items()):
                     if now < entry.next_fire:
                         continue
-                    step = entry.steps[entry.index]
-                    due.append((entry.ref, step))
-                    entry.index = (entry.index + 1) % len(entry.steps)
-                    if entry.index == 0:                    # a round is done
-                        if entry.count == 1:
-                            del self._timers[ref]
-                            self.log_debug("Timer %d expired", ref)
-                            continue
-                        if entry.count > 1:
-                            entry.count -= 1
-                    if entry.days:                          # same clock time, N days on
-                        entry.next_fire = _next_day(entry.next_fire, entry.days, now)
-                        continue
-                    entry.next_fire += step.gap
-                    if now - entry.next_fire > step.gap:    # far behind: start afresh
-                        entry.next_fire = now + step.gap
+                    due.append((entry.ref, entry.steps[entry.index]))
+                    if not _advance(entry, now):
+                        del self._timers[ref]
+                        self.log_debug("Timer %d expired", ref)
                 wait = min((e.next_fire for e in self._timers.values()), default=now + 0.5) - now
             for ref, step in due:
                 self._fire(ref, step)
