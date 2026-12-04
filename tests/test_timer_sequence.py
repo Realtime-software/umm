@@ -223,6 +223,30 @@ class TimerSequenceTest(unittest.TestCase):
         self.assertEqual([s for s, _ in seen], [1], seen)
         self.assertNotEqual(self.refs[0], self.refs[1])
 
+    def test_sent_again_just_after_its_round_goes_to_the_next(self):
+        # a relay rule sends the request back as its message arrives: within
+        # the two seconds' grace, but that round has been sent, so the next
+        at = time.time() + 0.2
+        line = f'UTime[start] {at:.3f} UTime[next-period] 0.5 Int 1 Msg{{20,1}}'
+        self.request(line)
+        time.sleep(0.3)
+        self.got.clear()
+        sent_at = time.time()
+        self.request(line)
+        seen = self.collect(0.8)
+        self.assertEqual([s for s, _ in seen], [1], seen)
+        self.assertAlmostEqual(seen[0][1], at + 0.5 - sent_at, delta=TOL)
+
+    def test_a_one_shot_sent_again_after_its_time_is_not_sent_twice(self):
+        at = time.time() + 0.2
+        line = f'UTime[start] {at:.3f} Msg{{20,1}}'
+        self.request(line)
+        time.sleep(0.4)
+        self.request(line)
+        time.sleep(0.3)
+        self.assertEqual(len(self.got), 1)
+        self.assertIn('sent already', self.errors[0])
+
     # -- every day at the same time (Int[days]) --------------------------------
 
     def test_days_fires_at_its_start_and_is_confirmed(self):

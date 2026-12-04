@@ -248,6 +248,10 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                   flags=AttachFlag.NORMAL)
         self._timers: Dict[int, TimerEntry] = {}
         self._timers_lock = threading.Lock()   # guards _timers across threads
+        # a fixed-start request's key -> when its last round started: the same
+        # request sent again (by a relay rule, as the round ends) goes on to
+        # the next round, and never sends one twice
+        self._sent_rounds: Dict[tuple, float] = {}
         self._next_ref = 1
         self._running  = False
         self._wake     = threading.Event()   # a timer was added or cancelled
@@ -465,12 +469,6 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         # it was written - and mean the next one.  With no period, a past
         # start goes now.
         anchor, k = start_time, 0
-        if got_start and start_time < now - LATE_GRACE:
-            if days:
-                start_time, k = _next_on_calendar(anchor, unit, days, 0, now)
-            elif (period or got_interval or count != 1) and round_time > 0:
-                import math
-                start_time += math.ceil((now - start_time) / round_time) * round_time
         # The same request again - the same moment, period, count and
         # messages - while the first is still running is one timer, not
         # two: two rules sending it, or one rule catching two copies of its
@@ -481,6 +479,25 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             same = (round(anchor, 3), count, days, unit, tuple(
                 (st.msg_mtype, st.msg_subtype, st.msg_channel, st.msg_flags, st.msg_tlvs,
                  round(st.gap, 3)) for st in steps))
+        # A round this same request has already sent is not sent again, even
+        # within LATE_GRACE: a rule that sends the request as its last message
+        # arrives means the next round, not this one once more.
+        with self._timers_lock:
+            sent = self._sent_rounds.get(same) if same is not None else None
+        again = sent is not None and start_time <= sent + 0.001
+        if got_start and (start_time < now - LATE_GRACE or again):
+            after = max(now, sent or 0.0)
+            if days:
+                start_time, k = _next_on_calendar(anchor, unit, days, 0, after)
+            elif (period or got_interval or count != 1) and round_time > 0:
+                import math
+                start_time += math.ceil((after - start_time) / round_time) * round_time
+                if start_time <= after:
+                    start_time += round_time
+            elif again:
+                self._send_error("This request has been sent already, at its time: "
+                                 "a time that has passed, and no period to go on to", msg)
+                return
         with self._timers_lock:
             dup = next((e.ref for e in self._timers.values()
                         if same is not None and e.same == same), None)
@@ -635,6 +652,11 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     if now < entry.next_fire:
                         continue
                     due.append((entry.ref, entry.steps[entry.index]))
+                    if entry.index == 0 and entry.same is not None:
+                        self._sent_rounds.pop(entry.same, None)
+                        self._sent_rounds[entry.same] = entry.next_fire
+                        if len(self._sent_rounds) > 1000:
+                            del self._sent_rounds[next(iter(self._sent_rounds))]
                     if not _advance(entry, now):
                         del self._timers[ref]
                         self.log_debug("Timer %d expired", ref)
