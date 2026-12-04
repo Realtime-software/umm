@@ -4796,6 +4796,12 @@ def _bridge_target(cfg: Config, agent: AgentDef) -> Optional[str]:
 
 
 def main() -> None:
+    # Line by line even into a pipe (the UMM Manager's job output, a log), so
+    # runumm's lines stay in order with those of the programs it runs (pip, apt)
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, ValueError):
+        pass
     p = argparse.ArgumentParser(
         description='UMM Service Manager',
         formatter_class=argparse.RawDescriptionHelpFormatter,
