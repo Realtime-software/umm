@@ -99,9 +99,14 @@ INT_META_TO_MTYPE    = 12  # the message type to send as
 INT_META_TO_SUBTYPE  = 13  # the subtype to send as
 INT_META_DAYS        = 14  # every N days at the same time on the clock (the timer)
 INT_META_RATE        = 15  # a speaking pace, in words a minute (the speaker)
+INT_META_NEXT_PERIOD = 16  # a repeat period in days on the clock: the same as days
+INT_META_WEEKS       = 17  # every N weeks at the same time on the clock (the timer)
+INT_META_MONTHS      = 18  # every N months, on the same day (or the month's last)
+INT_META_YEARS       = 19  # every N years, on the same date (29 February: the 28th)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
+UTIME_META_NEXT_PERIOD = 2   # a repeat period, exact (seconds and milliseconds)
 
 # Meta values for RouterId (type_id = 17)
 ROUTERID_META_SOURCE = 1   # the router a bridged copy came from (the bridge adds it last)
@@ -196,10 +201,15 @@ class MetaRegistry:
             self.register(tid, INT_META_TO_SUBTYPE, "to-subtype")
             self.register(tid, INT_META_DAYS, "days")
             self.register(tid, INT_META_RATE, "rate")
+            self.register(tid, INT_META_NEXT_PERIOD, "next-period")
+            self.register(tid, INT_META_WEEKS, "weeks")
+            self.register(tid, INT_META_MONTHS, "months")
+            self.register(tid, INT_META_YEARS, "years")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME
         self.register(TLV_UTIME, UTIME_META_START, "start")
+        self.register(TLV_UTIME, UTIME_META_NEXT_PERIOD, "next-period")
 
         # RouterId meta
         from ..core.tlv import TLV_ROUTER_ID

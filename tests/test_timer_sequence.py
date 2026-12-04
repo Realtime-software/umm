@@ -35,7 +35,7 @@ class DailySequenceTest(unittest.TestCase):
         from umm.modules.timer import TimerEntry, TimerStep
         steps = [TimerStep(20, n, b'', gap=g) for n, g in ((1, 60.0), (2, 300.0), (3, 0.0))]
         return TimerEntry(ref=1, next_fire=start, count=count, steps=steps, days=1,
-                          day_start=start)
+                          anchor=start)
 
     def test_next_round_is_the_same_time_tomorrow(self):
         import datetime
@@ -53,6 +53,47 @@ class DailySequenceTest(unittest.TestCase):
                          ['05 07:00:00', '05 07:01:00', '05 07:06:00',
                           '06 07:00:00', '06 07:01:00', '06 07:06:00'])
         self.assertEqual(len(due), 6)               # two days, then done
+
+
+class CalendarTest(unittest.TestCase):
+    """Int[days], Int[weeks], Int[months], Int[years]: N on by the clock, each
+    counted from the first date."""
+
+    def run_on(self, when, unit, n, rounds, now=None):
+        import datetime
+        from umm.modules.timer import _next_on_calendar
+        anchor = datetime.datetime(*when).timestamp()
+        t, k, out = anchor, 0, []
+        now = anchor if now is None else datetime.datetime(*now).timestamp()
+        for _ in range(rounds):
+            t, k = _next_on_calendar(anchor, unit, n, k, now)
+            out.append(datetime.datetime.fromtimestamp(t).strftime('%Y-%m-%d %H:%M'))
+            now = t
+        return out
+
+    def test_months_keep_the_31st(self):
+        self.assertEqual(self.run_on((2027, 1, 31, 7, 0), 'months', 1, 4),
+                         ['2027-02-28 07:00', '2027-03-31 07:00',
+                          '2027-04-30 07:00', '2027-05-31 07:00'])
+
+    def test_years_from_the_29th_of_february(self):
+        self.assertEqual(self.run_on((2028, 2, 29, 9, 30), 'years', 1, 4),
+                         ['2029-02-28 09:30', '2030-02-28 09:30',
+                          '2031-02-28 09:30', '2032-02-29 09:30'])
+
+    def test_weeks_and_every_other_day(self):
+        self.assertEqual(self.run_on((2026, 12, 1, 7, 0), 'weeks', 2, 2),
+                         ['2026-12-15 07:00', '2026-12-29 07:00'])
+        self.assertEqual(self.run_on((2026, 12, 30, 22, 0), 'days', 2, 2),
+                         ['2027-01-01 22:00', '2027-01-03 22:00'])
+
+    def test_a_past_anchor_moves_to_the_first_after_now(self):
+        # sent on the 10th at 08:00 for "07:00 on the 1st, monthly": the next is 1 January
+        self.assertEqual(self.run_on((2026, 12, 1, 7, 0), 'months', 1, 1,
+                                     now=(2026, 12, 10, 8, 0)), ['2027-01-01 07:00'])
+        # daily, sent at 06:00 for 07:00 two days ago: today at 07:00
+        self.assertEqual(self.run_on((2026, 12, 8, 7, 0), 'days', 1, 1,
+                                     now=(2026, 12, 10, 6, 0)), ['2026-12-10 07:00'])
 
 
 class TimerSequenceTest(unittest.TestCase):
@@ -122,6 +163,36 @@ class TimerSequenceTest(unittest.TestCase):
     def test_start_delay_then_interval(self):
         self.request('UTime[start] 0.5 UTime 0.2 Int 3 Msg{20,1}')
         self.assertTimes(self.collect(1.3), [(1, 0.5), (1, 0.7), (1, 0.9)])
+
+    # -- a start in the past, and UTime[next-period] -----------------------------
+
+    def test_a_past_start_fires_now(self):
+        self.request(f'UTime[start] {time.time() - 3600:.3f} Msg{{20,1}}')
+        self.assertTimes(self.collect(0.5), [(1, 0.0)])
+
+    def test_a_past_start_with_a_period_moves_on_by_whole_periods(self):
+        # anchored 10.3 s ago, every 0.5 s: the next is 0.2 s from now, not now
+        self.request(f'UTime[start] {time.time() - 10.3:.3f} UTime[next-period] 0.5 '
+                     f'Int 2 Msg{{20,1}}')
+        self.assertTimes(self.collect(1.0), [(1, 0.2), (1, 0.7)])
+
+    def test_next_period_is_start_to_start_in_a_sequence(self):
+        self.request('UTime[next-period] 0.5 Int 2 Msg{20,1} UTime 0.1 Msg{20,2}')
+        self.assertTimes(self.collect(0.9), [(1, 0.0), (2, 0.1), (1, 0.5), (2, 0.6)])
+
+    def test_next_period_shorter_than_the_sequence(self):
+        self.request('UTime[next-period] 0.1 Msg{20,1} UTime 0.2 Msg{20,2}')
+        time.sleep(0.4)
+        self.assertEqual(self.got, [])
+        self.assertIn('not longer', self.errors[0])
+
+    def test_one_calendar_unit_and_one_period(self):
+        for fields in ('UTime[start] 07:00 Int[days] 1 UTime[next-period] 60 Msg{20,1}',
+                       'UTime[start] 07:00 Int[days] 1 Int[weeks] 1 Msg{20,1}'):
+            self.errors.clear()
+            self.request(fields)
+            time.sleep(0.3)
+            self.assertEqual(len(self.errors), 1, fields)
 
     # -- every day at the same time (Int[days]) --------------------------------
 

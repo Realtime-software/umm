@@ -145,6 +145,15 @@ Startup Guide, section 1.6, has the details.
   written before it, then waits for the same time the next day: an alarm
   that plays a sound, says "Wake up!", and speaks again five minutes later
   is one request. Before, `Int[days]` took one message.
+- **A repeat is a start and a period.** `UTime[next-period]` is an exact
+  period, from one start to the next (for a sequence too);
+  `Int[days]`, `Int[weeks]`, `Int[months]` and `Int[years]` (and
+  `Int[next-period]`, the same as days) go by the clock and calendar,
+  the 31st falling back to the month's last day. A start already past
+  moves on by whole periods to the first one still to come, so a request
+  can be sent again as it was written: a relay rule (RelayReplace) that
+  catches the last message of a sequence and sends the same request
+  keeps it going. A start in the past without a period fires at once.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

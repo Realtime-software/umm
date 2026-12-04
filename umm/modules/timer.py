@@ -95,14 +95,21 @@ import struct
 import threading
 import time
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, UMMConnectionError, reply_channel
 from ..capability import CapabilityMixin, TIMER_CAPABILITY
 from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_MSGREF
 from ..core.messages import MType, SType, UMMMsg, UTime, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
-from ..core.meta import UTIME_META_START, INT_META_DAYS
+from ..core.meta import (UTIME_META_START, UTIME_META_NEXT_PERIOD, INT_META_DAYS,
+                         INT_META_NEXT_PERIOD, INT_META_COUNT, INT_META_WEEKS,
+                         INT_META_MONTHS, INT_META_YEARS)
+
+# Int[unit] N: every N of these by this machine's clock and calendar
+CALENDAR_UNITS = {INT_META_DAYS: 'days', INT_META_NEXT_PERIOD: 'days',
+                  INT_META_WEEKS: 'weeks', INT_META_MONTHS: 'months', INT_META_YEARS: 'years'}
+NOMINAL_DAYS = {'days': 1, 'weeks': 7, 'months': 30, 'years': 365}
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
 
 logger = logging.getLogger(__name__)
@@ -122,18 +129,34 @@ RELATIVE_TIME = 1_000_000_000   # ~ year 2001; anything before this = relative
 
 MAX_TIMERS    = 256
 MAX_STEPS     = 64     # messages in one sequence
+LATE_GRACE    = 2.0    # a start this late still goes now, not a period on
 
 
-def _next_day(due: float, days: int, now: float) -> float:
-    """The same time on this machine's clock, *days* days after *due*, and
-    after *now*: a day is not always 24 hours when the clocks change."""
+def _on_calendar(anchor: float, unit: str, n: int, k: int) -> float:
+    """*anchor* moved k times N units on, by this machine's clock: the same
+    time of day, and for months and years the same day of the month (or the
+    month's last day, when it is shorter).  Counted from the anchor each
+    time, so the 31st comes back after a short month."""
+    import calendar
     import datetime
-    at = datetime.datetime.fromtimestamp(due)
+    at = datetime.datetime.fromtimestamp(anchor)
+    if unit in ('days', 'weeks'):
+        at += datetime.timedelta(days=n * k * (7 if unit == 'weeks' else 1))
+    else:
+        months = at.month - 1 + n * k * (12 if unit == 'years' else 1)
+        y, m = at.year + months // 12, months % 12 + 1
+        at = at.replace(year=y, month=m, day=min(at.day, calendar.monthrange(y, m)[1]))
+    return at.timestamp()
+
+
+def _next_on_calendar(anchor: float, unit: str, n: int, k: int,
+                      now: float) -> Tuple[float, int]:
+    """The first of anchor + (k+1, k+2 ...) * N units that is after now, and its k."""
     while True:
-        at += datetime.timedelta(days=days)
-        t = at.timestamp()
+        k += 1
+        t = _on_calendar(anchor, unit, n, k)
         if t > now:
-            return t
+            return t, k
 
 
 def _advance(entry: 'TimerEntry', now: float) -> bool:
@@ -146,8 +169,9 @@ def _advance(entry: 'TimerEntry', now: float) -> bool:
             return False
         if entry.count > 1:
             entry.count -= 1
-        if entry.days:                      # same clock time, N days on
-            entry.next_fire = entry.day_start = _next_day(entry.day_start, entry.days, now)
+        if entry.days:                      # by the clock: N days, weeks, months on
+            entry.next_fire, entry.k = _next_on_calendar(entry.anchor, entry.unit,
+                                                         entry.days, entry.k, now)
             return True
     entry.next_fire += step.gap
     if now - entry.next_fire > step.gap:    # far behind: start afresh
@@ -178,8 +202,10 @@ class TimerEntry:
     req_msg_id:   int = 0        # original request msg_id for cancel-by-msgref
     req_origin_router: int = 0   # router id of the agent that requested the timer
     req_origin_id:     int = 0   # agent id of the agent that requested the timer
-    days:         int = 0        # Int[days]: every N days at the same clock time
-    day_start:    float = 0.0    # with days: when the current round's first message was due
+    days:         int = 0        # Int[days] etc.: every N units at the same clock time
+    unit:         str = 'days'   # days, weeks, months, years
+    anchor:       float = 0.0    # with days: the first round's start; each is counted from it
+    k:            int = 0        # with days: rounds since the anchor
 
     @property
     def interval(self) -> float:
@@ -284,6 +310,8 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         got_interval = False
         got_count    = False
         days         = 0
+        unit         = 'days'
+        period       = 0.0                  # UTime[next-period]: start to start
 
         if not msg.tdata.value:
             self._send_error("Empty timer request", msg)
@@ -296,6 +324,12 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 if tlv.meta == UTIME_META_START:
                     start_time = ts if ts >= RELATIVE_TIME else now + ts
                     got_start  = True
+                elif tlv.meta == UTIME_META_NEXT_PERIOD:
+                    if ts >= RELATIVE_TIME or ts <= 0:
+                        self._send_error("UTime[next-period] is how long between repeats, "
+                                         "in seconds (more than 0), not a time", msg)
+                        return
+                    period = ts
                 elif ts >= RELATIVE_TIME:
                     start_time = ts
                     got_start  = True
@@ -310,10 +344,15 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     interval     = ts
                     got_interval = True
 
-            elif int_handler and tlv.type_id == TLV_INT and tlv.meta == INT_META_DAYS:
+            elif int_handler and tlv.type_id == TLV_INT and tlv.meta in CALENDAR_UNITS:
+                if days:
+                    self._send_error("Give one of Int[days], Int[weeks], Int[months] and "
+                                     "Int[years]", msg)
+                    return
                 days = struct.unpack('!i', tlv.value)[0]
+                unit = CALENDAR_UNITS[tlv.meta]
 
-            elif int_handler and tlv.type_id == TLV_INT:
+            elif int_handler and tlv.type_id == TLV_INT and tlv.meta in (0, INT_META_COUNT):
                 count     = struct.unpack('!i', tlv.value)[0]
                 got_count = True
 
@@ -337,13 +376,21 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._send_error(f"Invalid count {count} - use 0 for continuous, positive integer for fixed repeat", msg)
             return
 
+        if days and period:
+            self._send_error("Give one period: Int[days] (weeks, months, years: by the "
+                             "clock) or UTime[next-period] (an exact time), not both", msg)
+            return
+        if period and len(steps) == 1:
+            interval, got_interval = period, True    # one message: the same thing
+            if not got_count:
+                count, got_count = 0, True           # repeats until cancelled
         if days:
             if days < 0:
-                self._send_error(f"Invalid Int[days] {days}: every how many days, 1 or more", msg)
+                self._send_error(f"Invalid Int[{unit}] {days}: every how many {unit}, 1 or more", msg)
                 return
             if not got_start:
-                self._send_error("Int[days] needs UTime[start], the time of day "
-                                 "(such as 21:00)", msg)
+                self._send_error(f"Int[{unit}] needs UTime[start], the time (and day) "
+                                 f"to start (such as 21:00, or \"2026-12-31 23:59\")", msg)
                 return
             # A sequence runs once on each of its days: each Msg, then the
             # UTime written after it (or the interval) before the next
@@ -354,8 +401,9 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                      f"the first", msg)
                     return
                 step.gap = gap if gap is not None else interval
-            # the last one's gap is nominal: the clock decides (_next_day)
-            steps[-1].gap = max(0.0, days * 86400.0 - sum(st.gap for st in steps[:-1]))
+            # the last one's gap is nominal: the clock decides (_next_on_calendar)
+            steps[-1].gap = max(0.0, days * NOMINAL_DAYS[unit] * 86400.0
+                                - sum(st.gap for st in steps[:-1]))
             if not got_count:
                 count = 0
         elif len(steps) == 1:
@@ -382,6 +430,18 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                      f"the first", msg)
                     return
                 step.gap = gap if gap is not None else interval
+            if period:
+                # from one round's start to the next: the last gap is what is left
+                if gaps[-1] is not None:
+                    self._send_error("A UTime after the last message and a "
+                                     "UTime[next-period]: give one", msg)
+                    return
+                steps[-1].gap = period - sum(st.gap for st in steps[:-1])
+                if steps[-1].gap <= 0:
+                    self._send_error(f"UTime[next-period] {period:g} is not longer than "
+                                     f"the sequence's own gaps "
+                                     f"({sum(st.gap for st in steps[:-1]):g} s)", msg)
+                    return
             if not got_count:
                 count = 0
             if not got_start:
@@ -395,6 +455,18 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._send_error(f"No time after the last message: write a UTime after it "
                              f"(the gap before the sequence starts again)", msg)
             return
+        # An anchor and a period: a start already past goes at the first
+        # time after now that is a whole number of periods on (by the clock,
+        # for days), so a rule can keep sending "07:00, every day" - the time
+        # it was written - and mean the next one.  With no period, a past
+        # start goes now.
+        anchor, k = start_time, 0
+        if got_start and start_time < now - LATE_GRACE:
+            if days:
+                start_time, k = _next_on_calendar(anchor, unit, days, 0, now)
+            elif (period or got_interval or count != 1) and round_time > 0:
+                import math
+                start_time += math.ceil((now - start_time) / round_time) * round_time
         with self._timers_lock:
             ref = self._next_ref
             self._next_ref += 1
@@ -407,7 +479,9 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 req_origin_router = msg.origin.router,
                 req_origin_id     = msg.origin.id,
                 days        = days,
-                day_start   = start_time,
+                unit        = unit,
+                anchor      = anchor,
+                k           = k,
             )
         self._wake.set()
         now = time.time()
