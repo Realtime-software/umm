@@ -216,6 +216,43 @@ async function run(action, target, node) {
   try { const d = await api('/api/run', {action, target, node: node || null}); job = d.job; showJob(); pollJob(); }
   catch (e) { toast(e.message); }
 }
+// Before a start here: what the agents need that this machine lacks
+// (runumm needs). Missing -> a dialog: install, then start; or start without.
+let afterJob = null;
+async function startChecked(action, target) {
+  if (busy()) { toast('Wait for "' + job.title + '" to finish'); return; }
+  let n;
+  try { n = await api('/api/needs' + (target ? '?target=' + encodeURIComponent(target) : '')); }
+  catch (e) { run(action, target); return; }               // cannot tell: start as before
+  if (!n.missing || !n.missing.length) { run(action, target); return; }
+  const d = $('dlg'), what = target || 'UMM';
+  const rows = n.missing.map(m => `<li><b>${esc(m.package)}</b>: ${m.kind === 'python' ? 'Python package' :
+    m.kind === 'program' ? 'program' : ''} for ${esc(m.purpose)} <span class="hint">(${esc(m.agents.join(', '))})</span></li>`).join('');
+  const how = n.commands.length ? `<p class="hint">Installed with <code>${n.commands.map(esc).join('</code>, <code>')}</code>` +
+    (n.sudo ? ', which asks for your password: it opens in a terminal.' : '.') + '</p>' : '';
+  const hand = n.by_hand.length ? `<p class="hint">Not installed for you: ${n.by_hand.map(esc).join(', ')}
+    (runumm needs says where to get ${n.by_hand.length === 1 ? 'it' : 'them'}).</p>` : '';
+  d.innerHTML = `<h2>${esc(what)} needs</h2><ul>${rows}</ul>${how}${hand}
+    <p class="hint">auto_install = yes in umm.local.conf installs these by itself on a machine nobody is at.</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="n_no">Cancel</button>
+      <button class="btn" id="n_skip">Start without</button><button class="btn p" id="n_ok">${n.sudo ? 'Install in a terminal' : 'Install, then start'}</button></div>`;
+  $('n_no').onclick = () => d.close();
+  $('n_skip').onclick = () => { d.close(); run(action, target); };
+  $('n_ok').onclick = async () => {
+    d.close();
+    if (n.sudo) {
+      try { const r = await api('/api/terminal', {target, install: true});
+        toast(r.opened ? 'Installing in a terminal window: when it has finished, press Start again'
+          : `${r.why}. Type this in a terminal, in the UMM folder: ${r.command}`, 12000);
+      } catch (e) { toast(e.message); }
+      return;
+    }
+    afterJob = () => { if (job && job.code === 0) run(action, target);
+      else toast('Not everything was installed: see the output, or start without it', 10000); };
+    run('install', target);
+  };
+  d.showModal();
+}
 async function openTerminal(name) {
   try {
     const d = await api('/api/terminal', {target: name});
@@ -231,6 +268,7 @@ function confirmStop(a) {
 async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
   if (busy()) setTimeout(pollJob, 400);
+  else if (afterJob) { const f = afterJob; afterJob = null; f(); }
   else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes(); }
 }
 function showJob() {
@@ -726,6 +764,7 @@ window.ummMenu = cmd => {
   if (cmd === 'start' && up) { toast('UMM is already running'); return; }
   if ((cmd === 'stop' || cmd === 'restart') && !up) { toast('UMM is not running'); return; }
   if (cmd === 'stop' && !confirm('Stop UMM? Every agent stops.')) return;
+  if (cmd === 'start' || cmd === 'restart') { startChecked(cmd, null); return; }
   run(cmd, null);
 };
 document.addEventListener('click', e => {
@@ -761,6 +800,7 @@ document.addEventListener('click', e => {
     if (r.dataset.run === 'stop' && !target && !confirm('Stop UMM? Every agent stops.')) return;
     if (r.dataset.run === 'setup-all' && !confirm('Set up everything? It downloads the optional packages and Whisper (about 100 MB) and can take some minutes.')) return;
     if (r.dataset.run === 'stop' && a && !confirmStop(a)) return;
+    if (r.dataset.run === 'start' || r.dataset.run === 'restart') { startChecked(r.dataset.run, target); return; }
     run(r.dataset.run, target); return;
   }
   const s = e.target.closest('[data-sel]');

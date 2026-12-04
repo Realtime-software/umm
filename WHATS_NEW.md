@@ -157,6 +157,19 @@ Startup Guide, section 1.6, has the details.
   The same request with a fixed start, sent while the first is still
   running, is confirmed with the running timer's reference and not
   added again, so two rules sending it cannot double it every round.
+  A round the same request has already sent is never sent again: a copy
+  that arrives just after it (as from a relay rule) goes to the next one.
+- **runumm installs what an agent needs.** `runumm needs AGENT` lists
+  what the agents need beyond UMM (Python packages such as python-chess,
+  programs such as espeak-ng and ffmpeg for the speaker on Linux, Whisper)
+  and what this machine lacks; `--install` installs it, with brew, apt,
+  dnf or winget for programs. `runumm start` checks first, and
+  `auto_install` in `[settings]` says what it does: `ask` (the default:
+  asks when there is a terminal), `yes` (installs without asking, for a
+  headless node or one another machine starts) or `no`. An agent of your
+  own lists its needs with `needs = python:serial=pyserial,
+  program:espeak-ng`. `runumm setup` has a Programs section, and the UMM
+  Manager says what is missing before Start, with Install, then start.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

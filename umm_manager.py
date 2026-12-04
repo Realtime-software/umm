@@ -283,6 +283,9 @@ class Runumm:
             return self.check_node(action, target, node)
         if action in SETUP_JOBS or action in MANAGER_JOBS:
             return f"{action} takes no agent" if target else None
+        if action == 'install':
+            return None if target is None or target in self.known_targets() \
+                else f"no agent or group named '{target}'"
         if action not in ACTIONS:
             return f"unknown action '{action}'"
         if target is None:
@@ -332,6 +335,11 @@ class Runumm:
                 argv = [self.python, str(self.manager_script()), MANAGER_JOBS[action],
                         '--folder', str(self.folder)]
                 title = action.replace('-', ' ')
+            elif action == 'install':
+                # what the agents need, installed without asking (the user said
+                # yes in the window); sudo may not ask for a password here
+                argv = self.command('needs', *([target] if target else []), '--install', '--yes')
+                title = f"needs {target + ' ' if target else ''}--install"
             elif node:
                 argv = self.command('--node', node, action, *([target] if target else []))
                 title = f"--node {node} {action}" + (f" {target}" if target else '')
@@ -377,6 +385,21 @@ class Runumm:
     def job_view(job: dict) -> dict:
         return {k: (list(v) if k == 'lines' else v) for k, v in job.items()}
 
+    # ── what the agents need ─────────────────────────────────────────────────
+
+    def needs(self, target: Optional[str]) -> dict:
+        """runumm needs TARGET --json: what starting it needs that is missing."""
+        if target is not None and target not in self.known_targets():
+            raise ValueError(f"no agent or group named '{target}'")
+        r = subprocess.run(self.command('--json', 'needs', *([target] if target else [])),
+                           cwd=str(self.folder), stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, timeout=120, env=self.env(),
+                           **NO_WINDOW)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise ValueError((r.stdout + r.stderr).strip()[-500:] or 'runumm needs failed')
+
     # ── setup ────────────────────────────────────────────────────────────────
 
     def setup_check(self) -> dict:
@@ -410,7 +433,7 @@ class Runumm:
     # ── agents that run in a terminal ────────────────────────────────────────
 
     def terminal(self, target: str, system: Optional[str] = None,
-                 launch=subprocess.Popen) -> dict:
+                 launch=subprocess.Popen, install: bool = False) -> dict:
         """Open a terminal window running ``runumm start TARGET``, for the
         agents that need one (the parser, the send tool).
 
@@ -422,13 +445,21 @@ class Runumm:
         the command to type."""
         known = self.known_targets()
         a = known.get(target)
-        if a is None or a.get('group'):
-            raise ValueError(f"no agent named '{target}'")
-        if not a.get('foreground'):
-            raise ValueError(f"{target} runs in the background: use Start")
         system = system or sys.platform
-        script = self.terminal_script(target, system)
-        typed = f"./runumm start {target}" if system != 'win32' else f"runumm.cmd start {target}"
+        if install:
+            # installing what TARGET needs, where sudo can ask for the password
+            if target and a is None:
+                raise ValueError(f"no agent or group named '{target}'")
+            args = ['needs', *([target] if target else []), '--install']
+            script = self.terminal_script(target or 'umm', system, args=args)
+            typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + ' '.join(args)
+        else:
+            if a is None or a.get('group'):
+                raise ValueError(f"no agent named '{target}'")
+            if not a.get('foreground'):
+                raise ValueError(f"{target} runs in the background: use Start")
+            script = self.terminal_script(target, system)
+            typed = f"./runumm start {target}" if system != 'win32' else f"runumm.cmd start {target}"
         argv = terminal_argv(system, script, f"UMM {target}", env=os.environ)
         if argv is None:
             return {'opened': False, 'command': typed,
@@ -440,10 +471,11 @@ class Runumm:
             return {'opened': False, 'command': typed, 'why': f'could not open a terminal: {exc}'}
         return {'opened': True, 'command': typed, 'terminal': argv[0]}
 
-    def terminal_script(self, target: str, system: str) -> Path:
+    def terminal_script(self, target: str, system: str,
+                        args: Optional[List[str]] = None) -> Path:
         pids = self.folder / '.pids'
         pids.mkdir(exist_ok=True)
-        cmd = self.command('start', target)
+        cmd = self.command(*(args or ['start', target]))
         umm_vars = {k: v for k, v in os.environ.items()
                     if k.startswith('UMM_') and k.replace('_', '').isalnum()}
         if system == 'win32':
@@ -453,14 +485,16 @@ class Runumm:
             lines.append(subprocess.list2cmdline(cmd))
             path.write_text('\r\n'.join(lines) + '\r\n', encoding='utf-8')
             return path
-        path = pids / (f'terminal-{target}.command' if system == 'darwin'
-                       else f'terminal-{target}.sh')
+        name = f"{'install-' if args else 'terminal-'}{target}"
+        path = pids / (f'{name}.command' if system == 'darwin' else f'{name}.sh')
         lines = ['#!/bin/sh', f"printf '\\033]0;UMM {target}\\007'",
                  f'cd {shlex.quote(str(self.folder))} || exit 1']
         lines += [f'export {k}={shlex.quote(v)}' for k, v in sorted(umm_vars.items())]
         lines += [' '.join(shlex.quote(c) for c in cmd),
-                  'echo', "printf 'UMM: %s has stopped. Press Enter to close.' "
-                          + shlex.quote(target), 'read _']
+                  'echo', ("printf 'UMM: finished. Press Enter to close, then Start in the "
+                           "UMM Manager.'" if args else
+                           "printf 'UMM: %s has stopped. Press Enter to close.' "
+                           + shlex.quote(target)), 'read _']
         path.write_text('\n'.join(lines) + '\n', encoding='utf-8')
         path.chmod(0o700)
         return path
@@ -751,6 +785,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.manager_info())
             elif url.path == '/api/nodes':
                 self._json(200, self.runumm.nodes(fresh=bool(q.get('fresh'))))
+            elif url.path == '/api/needs':
+                self._json(200, self.runumm.needs((q.get('target') or [None])[0] or None))
             elif url.path == '/api/job':
                 self._json(200, {'job': self.runumm.job()})
             elif url.path == '/api/log':
@@ -783,7 +819,10 @@ class Handler(BaseHTTPRequestHandler):
             return
         if url.path == '/api/terminal':
             try:
-                self._json(200, self.runumm.terminal(str(body.get('target'))))
+                install = bool(body.get('install'))
+                target = body.get('target') or None
+                self._json(200, self.runumm.terminal(str(target) if target else '',
+                                                     install=install))
             except ValueError as exc:
                 self._json(400, {'error': str(exc)})
             return

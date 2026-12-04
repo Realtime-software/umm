@@ -48,6 +48,12 @@ module = {d}/sleep.sh
 binary = true
 after  = manual
 group  = tools
+
+[agent.needy]
+module = {d}/sleep.sh
+binary = true
+after  = manual
+needs  = program:umm-no-such-program=umm-no-such-package
 """
 
 
@@ -114,7 +120,7 @@ class ManagerTest(unittest.TestCase):
     def test_status(self):
         code, st = self.req('GET', '/api/status')
         self.assertEqual(code, 200)
-        self.assertEqual({a['name'] for a in st['agents']}, {'router', 'lister', 'sleeper'})
+        self.assertEqual({a['name'] for a in st['agents']}, {'router', 'lister', 'sleeper', 'needy'})
         self.assertFalse(st['router']['running'])
         self.assertTrue(next(a for a in st['agents'] if a['name'] == 'lister')['foreground'])
 
@@ -171,6 +177,28 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.req('POST', '/api/terminal', {'target': 'tools'})[0], 400)
         self.assertEqual(self.req('POST', '/api/terminal', {'target': 'lister'},
                                   token=False)[0], 403)
+
+    def test_needs_says_what_is_missing(self):
+        code, d = self.req('GET', '/api/needs?target=needy')
+        self.assertEqual(code, 200, d)
+        self.assertEqual([m['package'] for m in d['missing']], ['umm-no-such-package'])
+        self.assertEqual(d['missing'][0]['agents'], ['needy'])
+        self.assertEqual(d['auto_install'], 'ask')
+        code, d = self.req('GET', '/api/needs?target=sleeper')
+        self.assertEqual(d['missing'], [])
+        self.assertEqual(self.req('GET', '/api/needs?target=nobody')[0], 400)
+
+    def test_install_job_and_terminal(self):
+        rn = self.runumm_here()
+        self.assertIsNone(rn.check('install', 'needy'))
+        self.assertIn('no agent', rn.check('install', 'nobody'))
+        launched = []
+        r = rn.terminal('needy', system='darwin', install=True,
+                        launch=lambda argv, **kw: launched.append(argv))
+        self.assertEqual(r['command'], './runumm needs needy --install')
+        text = Path(launched[0][3]).read_text()
+        self.assertIn(' needs needy --install\n', text)
+        self.assertIn('Start in the UMM Manager', text)
 
     def runumm_here(self, python=sys.executable):
         """A Runumm that knows the test's agents, writing its scripts in the

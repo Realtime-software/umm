@@ -23,6 +23,12 @@
 # one; agents name a remote router by it.
 router_id = 1.1
 
+# A machine nobody is at (a Raspberry Pi node, say): install what an agent
+# needs without asking when it starts (runumm needs lists it).  Programs come
+# from apt with sudo -n, so this user must be allowed to run it without a
+# password; Python packages need nothing.
+# auto_install = yes
+
 # Bridge to a second router, here one on a Raspberry Pi.  umm.conf already has
 # an [agent.bridge-pi] section; these keys complete it.  Change the address to
 # your other router's, or delete this section if you have no bridge.

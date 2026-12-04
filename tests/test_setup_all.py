@@ -39,6 +39,8 @@ class SetupAllTest(unittest.TestCase):
             return 0
 
         def run(cmd, *a, **kw):
+            if cmd[0] == 'xattr':                 # UMM Manager.app's download mark: none
+                return subprocess.CompletedProcess(cmd, 1)
             did['built'].append(cmd[0])
             return subprocess.CompletedProcess(cmd, 0)
 

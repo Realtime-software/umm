@@ -483,6 +483,7 @@ class AgentDef:
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
     python:        Optional[str] = None   # this agent's own interpreter (else [settings] python)
     copy_of:       Optional[str] = None   # made by runumm copy (UMM Manager's Add another)
+    needs:         list          = field(default_factory=list)  # Needs from its needs = line
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
     # Runtime state
@@ -619,6 +620,7 @@ class Config:
     mode_note:     str           = ''           # e.g. an unknown value, ignored
     mode_in_file:  bool          = False        # 'mode =' in [settings]: not used
     open_bridges:  bool          = True         # Restricted: bridges to Open routers allowed
+    auto_install:  str           = 'ask'        # what start does about missing needs: ask, yes, no
     console_password: str        = ''           # Open mode console: scrypt hash, or ''
     auth_port:     int           = 5310   # the authenticated link (umm_link --auth)
     python:        str           = sys.executable   # the Python running runumm
@@ -1196,6 +1198,11 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.gui_host  = s.get('gui_host', '').strip() or 'localhost'
         cfg.mode_in_file = bool(s.get('mode', '').strip())
         cfg.open_bridges = s.get('open_bridges', 'yes').strip().lower() not in ('no', 'false', 'off', '0')
+        ai = s.get('auto_install', 'ask').strip().lower()
+        ai = {'true': 'yes', 'on': 'yes', '1': 'yes', 'false': 'no', 'off': 'no', '0': 'no'}.get(ai, ai)
+        if ai not in ('ask', 'yes', 'no'):
+            raise ValueError(f"auto_install = {ai}: write ask, yes or no")
+        cfg.auto_install = ai
         cfg.console_password = s.get('console_password', '').strip()
         cfg.auth_port = int(s.get('auth_port', '5310').strip() or 5310)
         cfg.python    = s.get('python', '').strip() or sys.executable
@@ -1252,6 +1259,11 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             agent_python = str(Path(__file__).parent / agent_python)
         if module == 'umm.router':
             is_router = True
+        try:
+            from umm.tools.needs import parse_needs
+            agent_needs = parse_needs(s.get('needs', ''))
+        except ValueError as exc:
+            raise ValueError(f"[agent.{aname}] needs: {exc}")
 
         pid_file = cfg.pid_dir / f"{aname}.pid"
 
@@ -1274,6 +1286,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             identity      = identity,
             python        = agent_python,
             copy_of       = s.get('copy_of', '').strip() or None,
+            needs         = agent_needs,
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
             startup_messages = [v.strip() for k, v in s.items()
@@ -2422,6 +2435,14 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
              f"target a single agent to pass extra arguments")
         extra_args = None
 
+    # What they need that this machine lacks: said, and installed as
+    # auto_install says, before anything starts
+    node = not router_here(cfg)
+    _check_needs(cfg, [a for a in agents
+                       if not (a.is_manual and target is None)
+                       and not (a.is_router and node)
+                       and a.status() != 'running'], target)
+
     head(f"Starting {target or ('the default agents not running' if missing else 'default stack')}")
     print()
 
@@ -3551,6 +3572,172 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     return 0
 
 
+# ── what agents need: python packages, programs, Whisper ──────────────────────
+
+def _agent_needs(agent: AgentDef) -> list:
+    from umm.tools.needs import NEEDS, for_system
+    return for_system(NEEDS.get(agent.module, []) + list(agent.needs))
+
+
+def _find_gaps(cfg: Config, agents: List[AgentDef]) -> list:
+    """What the agents need that this machine does not have: one Gap per
+    need (and per Python, for packages), naming the agents."""
+    from umm.tools.needs import Gap, have_program
+    gaps: Dict[tuple, 'Gap'] = {}
+    checked: Dict[tuple, bool] = {}
+    for a in agents:
+        for n in _agent_needs(a):
+            if n.kind == 'python':
+                python = a.python or cfg.python
+                k = (n.key(), python)
+                if k not in checked:
+                    checked[k] = _has_module(python, n.name)
+            elif n.kind == 'program':
+                python, k = '', (n.key(), '')
+                if k not in checked:
+                    checked[k] = have_program(n)
+            else:                                   # setup whisper
+                python, k = '', (n.key(), '')
+                if k not in checked:
+                    checked[k] = _has_module(a.python or _whisper_python(cfg), 'faster_whisper')
+            if not checked[k]:
+                gaps.setdefault(k, Gap(n, python)).agents.append(a.name)
+    return list(gaps.values())
+
+
+def _gap_commands(gaps: list, ask: bool) -> tuple:
+    """(the system installer's commands, the packages it cannot install)."""
+    from umm.tools.needs import installer
+    inst = installer()
+    progs = [g.need for g in gaps if g.need.kind == 'program']
+    if not progs:
+        return [], []
+    if inst is None:
+        return [], progs
+    pkgs, by_hand = [], []
+    for n in progs:
+        pkg = n.package_for(inst.name)
+        if pkg is None:
+            by_hand.append(n)
+        elif pkg not in pkgs:
+            pkgs.append(pkg)
+    return inst.commands(pkgs, ask=ask), by_hand
+
+
+def _show_gaps(gaps: list) -> None:
+    for g in gaps:
+        n = g.need
+        what = {'python': 'Python package', 'program': 'program', 'setup': ''}[n.kind]
+        where = f" for {g.python}" if n.kind == 'python' and g.python != sys.executable else ''
+        print(f"  {YELLOW}{n.label:<18}{RESET} {what}{where}, for {n.purpose}"
+              f"  ({', '.join(g.agents)})")
+
+
+def _install_gaps(cfg: Config, gaps: list, ask: bool) -> bool:
+    """Install what is missing.  ask: someone is at the terminal to type
+    sudo's password; without, sudo must not ask (sudo -n).  True when
+    everything is there afterwards."""
+    from umm.tools.needs import by_hand as hand
+    done = True
+    # Python packages, into each Python that lacks them
+    by_python: Dict[str, List[str]] = {}
+    for g in gaps:
+        if g.need.kind == 'python':
+            by_python.setdefault(g.python, []).append(g.need.package)
+    for python, pkgs in by_python.items():
+        present = [pkg for module, pkg, _p, _d in SETUP_PACKAGES if _has_module(python, module)]
+        if _pip_install(cfg, python, pkgs, True, present):
+            ok(f"Installed {', '.join(pkgs)}")
+        else:
+            done = False
+    # programs, with the system's installer
+    cmds, manual = _gap_commands(gaps, ask)
+    for cmd in cmds:
+        info(' '.join(cmd))
+        sys.stdout.flush()
+        r = subprocess.run(cmd, stdin=None if ask else subprocess.DEVNULL)
+        if r.returncode != 0:
+            done = False
+            if not ask and cmd[:2] == ['sudo', '-n']:
+                err("sudo needs a password, and there is nobody to type it: run this once "
+                    "on this machine, or let this user run the installer without one")
+                info('  ' + ' '.join(c for c in cmd if c != '-n'))
+            else:
+                err("The installer failed")
+    for n in manual:
+        warn(hand(n))
+        done = False
+    # Whisper, by setup whisper
+    if any(g.need.kind == 'setup' for g in gaps):
+        if _setup_whisper(cfg, True, False) != 0:
+            done = False
+    return done
+
+
+def _check_needs(cfg: Config, agents: List[AgentDef], target: Optional[str]) -> None:
+    """Before start: say what the agents need that is missing, and install
+    it as auto_install says (ask: when there is a terminal to ask in)."""
+    gaps = _find_gaps(cfg, agents)
+    if not gaps:
+        return
+    head("Missing")
+    _show_gaps(gaps)
+    again = f"runumm needs {target or ''} --install".replace('  ', ' ')
+    tty = sys.stdin.isatty()
+    if cfg.auto_install == 'no':
+        info(f"Not installed (auto_install = no). {again} installs them.")
+        return
+    if cfg.auto_install == 'ask':
+        if not tty:
+            info(f"Not installed: nobody to ask. {again} installs them, or "
+                 f"auto_install = yes in umm.local.conf installs them by itself.")
+            return
+        if not _ask("Install them now?", True, False):
+            info(f"Starting without them. {again} installs them later.")
+            return
+    else:
+        info("Installing them (auto_install = yes)")
+    if _install_gaps(cfg, gaps, ask=tty):
+        ok("Everything they need is installed")
+    print()
+
+
+def cmd_needs(cfg: Config, target: Optional[str], extra: List[str], as_json: bool) -> int:
+    """runumm needs [TARGET] [--install] [--yes]: what the agents need,
+    and what is missing.  0 nothing missing (or all installed), 1 missing."""
+    agents = resolve_target(cfg, target)          # none: what start starts
+    if not agents:
+        return 2
+    gaps = _find_gaps(cfg, agents)
+    if as_json:
+        cmds, manual = _gap_commands(gaps, True)
+        print_json({'target': target, 'auto_install': cfg.auto_install,
+                    'missing': [g.describe() for g in gaps],
+                    'commands': [' '.join(c) for c in cmds],
+                    'sudo': any(c[:1] == ['sudo'] for c in cmds),
+                    'by_hand': [n.label for n in manual]})
+        return 1 if gaps else 0
+    head(f"What {target or 'the agents'} need{'s' if target and len(agents) == 1 else ''}")
+    for a in agents:
+        ns = _agent_needs(a)
+        if ns:
+            print(f"  {a.name:<22} " + ', '.join(n.label for n in ns))
+    if not any(_agent_needs(a) for a in agents):
+        print("  nothing beyond UMM itself")
+    if not gaps:
+        ok("Nothing missing")
+        return 0
+    head("Missing")
+    _show_gaps(gaps)
+    if '--install' not in extra:
+        info(f"runumm needs {target or ''} --install installs them".replace('  ', ' '))
+        return 1
+    yes = '--yes' in extra or '-y' in extra
+    if not _ask("Install them now?", True, yes):
+        return 1
+    return 0 if _install_gaps(cfg, gaps, ask=sys.stdin.isatty()) else 1
+
+
 def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
@@ -3680,7 +3867,32 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
               f"{'installed' if whisper else 'not installed':<14}{RESET}  for the radio transcriber"
               + ('' if whisper else ': runumm setup all, or setup whisper'))
 
-    # 4  Compiled parts
+    # 4  Programs the agents run (espeak-ng for the speaker on Linux, ...)
+    head("Programs")
+    from umm.tools.needs import have_program
+    progs: Dict[tuple, list] = {}
+    for a in cfg.agents.values():
+        for n in _agent_needs(a):
+            if n.kind == 'program':
+                progs.setdefault(n.key(), [n, []])[1].append(a.name)
+    if not progs:
+        print("  none needed on this system")
+    gaps = []
+    for n, names in progs.values():
+        have = have_program(n)
+        print(f"  {n.label:<24} {GREEN if have else ''}{'installed' if have else 'not installed':<14}"
+              f"{RESET}  for {n.purpose} ({', '.join(names)})")
+        if not have:
+            from umm.tools.needs import Gap
+            gaps.append(Gap(n, '', names))
+    if gaps and not check:
+        if ask(f"Install {', '.join(g.need.label for g in gaps)}?", every):
+            if not _install_gaps(cfg, gaps, ask=sys.stdin.isatty()):
+                problems += 1
+    if gaps and not every:
+        print("  (runumm setup all installs them; runumm needs AGENT --install installs one agent's)")
+
+    # 5  Compiled parts
     head("Compiled parts")
     cc = _which('cc', 'gcc', 'clang')
     parts = [
@@ -3713,7 +3925,7 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     ruby = _which('ruby')
     print(f"  {'Ruby':<24} {'found' if ruby else 'not found'} (only for the Ruby pump agent)")
 
-    # 5  Configuration
+    # 6  Configuration
     head("Configuration")
     issues = cfg.validate()
     errors = [i for i in issues if i.startswith('ERROR')]
@@ -4093,7 +4305,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy']
+            'mode', 'console-password', 'set', 'copy', 'needs']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -4533,6 +4745,9 @@ def load_config(args) -> Config:
     except configparser.Error as exc:
         err(config_error(exc))
         sys.exit(1)
+    except ValueError as exc:            # a value that cannot be used (auto_install = maybe)
+        err(f"{local.name if local else config_path.name}: {exc}")
+        sys.exit(1)
 
 
 def config_error(exc: 'configparser.Error') -> str:
@@ -4596,6 +4811,10 @@ Commands:
                       without asking; check = report only
   setup whisper       Whisper for the radio transcriber, in a Python of its own
                       (setup all installs it too)
+  needs [target]      What the agents need (Python packages, programs such as
+                      espeak-ng) and what is missing; --install installs it
+                      (--yes without asking).  start checks too: auto_install
+                      = ask, yes or no in [settings] says whether it installs
   start [target]      Start agents (target: group name, agent name, or 'all')
   stop  [target]      Stop agents
   restart [target]    Stop then start
@@ -4731,7 +4950,7 @@ This machine's own settings (router_id, a bridge address, ...):
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
-                            'mode','console-password','set','copy','nodes'],
+                            'mode','console-password','set','copy','nodes','needs'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -4753,7 +4972,7 @@ This machine's own settings (router_id, a bridge address, ...):
         return
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
-                                           'console-password', 'set', 'copy'):
+                                           'console-password', 'set', 'copy', 'needs'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -4764,6 +4983,8 @@ This machine's own settings (router_id, a bridge address, ...):
     if args.command in ('start', 'restart', 'cleanstart'):
         export_mode(cfg)
 
+    if args.command == 'needs':
+        sys.exit(cmd_needs(cfg, args.target, extra_args, args.json))
     if args.json:
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)
