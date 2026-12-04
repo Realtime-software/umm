@@ -87,6 +87,10 @@ Startup Guide, section 1.6, has the details.
   address, log folder and bridge addresses. **Add another...** in an
   agent's panel makes a second copy of it (another timer, another
   umm_cmd) under its own name and mtype.
+- **UMM Manager: groups of messages only** (such as `chess-lights` and
+  `chess-speech`) have a card on the Agents page, marked *messages only*.
+  Its **Start group** sends the group's `[startup.NAME]` lines; **Stop
+  group** sends its `[stop.NAME]` lines and cancels the rules it made.
 - **`runumm set KEY=VALUE`** changes `umm.local.conf`, keeping the rest of
   it; it saves only if runumm can read the result and it brings no new
   errors, and keeps the old file as `umm.local.conf.bak`.

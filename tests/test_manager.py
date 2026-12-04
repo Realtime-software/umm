@@ -56,6 +56,12 @@ module = {d}/sleep.sh
 binary = true
 after  = manual
 needs  = program:umm-no-such-program=umm-no-such-package
+
+[startup.lights]
+Relay,RelayRequest Msg{{2000,103}} Msg{{5100,101 Int[index] 0 Bool true}}
+
+[stop.lights]
+5100,101 Int[index] 0 Bool false
 """
 
 
@@ -125,6 +131,17 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual({a['name'] for a in st['agents']}, {'router', 'lister', 'sleeper', 'needy'})
         self.assertFalse(st['router']['running'])
         self.assertTrue(next(a for a in st['agents'] if a['name'] == 'lister')['foreground'])
+
+    def test_message_only_group(self):
+        # a group of messages only is in the status, for its card, and may be started
+        st = self.req('GET', '/api/status')[1]
+        g = next(g for g in st['groups'] if g['name'] == 'lights')
+        self.assertEqual((g['agents'], g['startup_messages'], g['stop_messages']), ([], 1, 2))
+        self.assertIsNone(self.srv.RequestHandlerClass.runumm.check('start', 'lights'))
+        self.assertIsNone(self.srv.RequestHandlerClass.runumm.check('stop', 'lights'))
+        # the page makes a card of it, with both buttons
+        page = self.req('GET', '/', token=False)[1]
+        self.assertIn(b'function msgCard', page)
 
     def test_only_known_targets_and_no_terminal_agents(self):
         code, d = self.req('POST', '/api/run', {'action': 'start', 'target': '--debug'})

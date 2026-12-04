@@ -244,7 +244,9 @@ class NodeService:
                 'release': data.get('release'), 'version': data.get('version'),
                 'folder': data.get('folder'), 'mode': (data.get('mode') or {}).get('mode'),
                 'agents': agents,
-                'groups': [{'name': g['name'], 'agents': g['agents']}
+                'groups': [{'name': g['name'], 'agents': g['agents'],
+                            'startup_messages': g.get('startup_messages', 0),
+                            'stop_messages': g.get('stop_messages', 0)}
                            for g in data.get('groups', [])]}
 
     def _on_status(self, msg) -> None:
