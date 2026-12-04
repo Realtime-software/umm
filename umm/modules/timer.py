@@ -206,6 +206,7 @@ class TimerEntry:
     unit:         str = 'days'   # days, weeks, months, years
     anchor:       float = 0.0    # with days: the first round's start; each is counted from it
     k:            int = 0        # with days: rounds since the anchor
+    same:         Optional[tuple] = None  # with an absolute start: what makes a request the same
 
     @property
     def interval(self) -> float:
@@ -312,6 +313,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         days         = 0
         unit         = 'days'
         period       = 0.0                  # UTime[next-period]: start to start
+        fixed        = False                # the start is a moment, not "from now"
 
         if not msg.tdata.value:
             self._send_error("Empty timer request", msg)
@@ -323,6 +325,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 ts = utime_handler.unpack(tlv.value)
                 if tlv.meta == UTIME_META_START:
                     start_time = ts if ts >= RELATIVE_TIME else now + ts
+                    fixed      = ts >= RELATIVE_TIME
                     got_start  = True
                 elif tlv.meta == UTIME_META_NEXT_PERIOD:
                     if ts >= RELATIVE_TIME or ts <= 0:
@@ -332,6 +335,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     period = ts
                 elif ts >= RELATIVE_TIME:
                     start_time = ts
+                    fixed      = True
                     got_start  = True
                 elif steps:
                     # The gap after the Msg before it
@@ -467,9 +471,28 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             elif (period or got_interval or count != 1) and round_time > 0:
                 import math
                 start_time += math.ceil((now - start_time) / round_time) * round_time
+        # The same request again - the same moment, period, count and
+        # messages - while the first is still running is one timer, not
+        # two: two rules sending it, or one rule catching two copies of its
+        # own message, would otherwise double it every round.  Only for a
+        # fixed start: "in 5 s" sent twice is two different times.
+        same = None
+        if fixed:
+            same = (round(anchor, 3), count, days, unit, tuple(
+                (st.msg_mtype, st.msg_subtype, st.msg_channel, st.msg_flags, st.msg_tlvs,
+                 round(st.gap, 3)) for st in steps))
         with self._timers_lock:
-            ref = self._next_ref
-            self._next_ref += 1
+            dup = next((e.ref for e in self._timers.values()
+                        if same is not None and e.same == same), None)
+            if dup is None:
+                ref = self._next_ref
+                self._next_ref += 1
+        if dup is not None:
+            self.log_info("Timer request the same as timer %d, which is still running: "
+                          "not added again", dup)
+            self._confirm(dup, msg)
+            return
+        with self._timers_lock:
             self._timers[ref] = TimerEntry(
                 ref         = ref,
                 next_fire   = start_time,
@@ -482,6 +505,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 unit        = unit,
                 anchor      = anchor,
                 k           = k,
+                same        = same,
             )
         self._wake.set()
         now = time.time()
@@ -496,6 +520,10 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                           "%.1fs, rounds=%s", ref, len(steps), round_time,
                           ', '.join(f'{s.gap:g}' for s in steps), delay_s, count_str)
 
+        self._confirm(ref, msg)
+
+    def _confirm(self, ref: int, msg: UMMMsg) -> None:
+        """TimerConfirmed: the reference, and which request it answers."""
         # Send confirmation: subtype=ST_CONFIRMED, Int(ref), MsgRef(origin+msg_id)
         # MsgRef is globally unique — identifies the exact request message
         # across all agents/routers, not just within this agent's session.

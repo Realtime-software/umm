@@ -154,6 +154,9 @@ Startup Guide, section 1.6, has the details.
   can be sent again as it was written: a relay rule (RelayReplace) that
   catches the last message of a sequence and sends the same request
   keeps it going. A start in the past without a period fires at once.
+  The same request with a fixed start, sent while the first is still
+  running, is confirmed with the running timer's reference and not
+  added again, so two rules sending it cannot double it every round.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

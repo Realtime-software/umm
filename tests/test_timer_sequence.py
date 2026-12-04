@@ -194,6 +194,35 @@ class TimerSequenceTest(unittest.TestCase):
             time.sleep(0.3)
             self.assertEqual(len(self.errors), 1, fields)
 
+    # -- the same request twice ---------------------------------------------------
+
+    def test_the_same_fixed_request_twice_is_one_timer(self):
+        at = time.time() + 0.3
+        line = f'UTime[start] {at:.3f} UTime[next-period] 0.3 Int 2 Msg{{20,1}} UTime 0.1 Msg{{20,2}}'
+        self.request(line)
+        self.request(line)                          # a second rule sending it, say
+        self.assertTimes(self.collect(1.0), [(1, 0.3), (2, 0.4), (1, 0.6), (2, 0.7)])
+        self.assertEqual(len(self.refs), 2)         # both confirmed ...
+        self.assertEqual(self.refs[0], self.refs[1])  # ... as the one timer
+
+    def test_the_same_relative_request_twice_is_two_timers(self):
+        self.request('UTime[start] 0.2 Msg{20,1}')
+        self.request('UTime[start] 0.2 Msg{20,1}')
+        self.assertTimes(self.collect(0.6), [(1, 0.2), (1, 0.2)])
+        self.assertNotEqual(self.refs[0], self.refs[1])
+
+    def test_the_same_request_again_once_the_first_has_finished(self):
+        # what a relay rule does: the round ends, and the same request comes back
+        at = time.time() - 10.0
+        line = f'UTime[start] {at:.3f} UTime[next-period] 0.5 Int 1 Msg{{20,1}}'
+        self.request(line)
+        time.sleep(0.6)                             # it has fired, and is done
+        self.got.clear()
+        self.request(line)                          # the next period on
+        seen = self.collect(0.7)
+        self.assertEqual([s for s, _ in seen], [1], seen)
+        self.assertNotEqual(self.refs[0], self.refs[1])
+
     # -- every day at the same time (Int[days]) --------------------------------
 
     def test_days_fires_at_its_start_and_is_confirmed(self):
