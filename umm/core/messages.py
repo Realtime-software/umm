@@ -235,6 +235,7 @@ class MType(IntEnum):
     UTILITY     = 20   # Miscellaneous utility / information messages
     RELAY       = 21   # umm_relay — passes messages on under another mtype/channel
     NOTIFY      = 22   # umm_notify — messages out as email, phone notifications, texts, calls
+    CMD_CONSOLE = 23   # umm_cmd_console — commands to any machine's umm_cmd, output kept
 
     # Manufacturing block
     SENSOR      = 100

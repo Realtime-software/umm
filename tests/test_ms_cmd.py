@@ -17,6 +17,7 @@ umm_cmd, mtype 17 by default:
 
 from __future__ import annotations
 
+import json
 import os
 import signal
 import subprocess
@@ -65,7 +66,7 @@ class _Base(unittest.TestCase):
         self.rt = _RouterThread()
         self.rt.start()
         self.env = dict(os.environ, UMM_ROUTER=f'127.0.0.1:{self.rt.port}',
-                        PYTHONPATH=ROOT)
+                        PYTHONPATH=ROOT, UMM_NODE='testnode')
 
     def tearDown(self):
         for p in self.procs:
@@ -243,10 +244,13 @@ class UmmCmdTest(_Base):
         self.run_cmd(w, 7, "printf 'one\\ntwo\\n' | umm_ms")
         self.assertTrue(_wait_until(lambda: r[103], 10), "no Exit")
         self.assertEqual(fields(r[102][0])[0], 7)
-        rid, _ref, code, _err = fields(r[103][0])
+        rid, _ref, code, _err, source = fields(r[103][0])
         self.assertEqual((rid, code), (7, 0))
+        self.assertEqual(source, 'Cmd@testnode')              # NAME@NODE
+        self.assertEqual(fields(r[102][0])[-1], source)
         self.assertTrue(_wait_until(lambda: len(lines) == 2, 3))
-        self.assertEqual([fields(m) for m in lines], [[7, 1, 'one'], [7, 2, 'two']])
+        self.assertEqual([fields(m) for m in lines],
+                         [[7, 1, 'one', source], [7, 2, 'two', source]])
 
     def test_exit_code_and_stderr(self):
         self.start_cmd('--allow-any')
@@ -255,7 +259,7 @@ class UmmCmdTest(_Base):
         time.sleep(0.3)
         self.run_cmd(w, 1, 'echo oops >&2; exit 3')
         self.assertTrue(_wait_until(lambda: r[103], 10))
-        _rid, _ref, code, err = fields(r[103][0])
+        _rid, _ref, code, err, _from = fields(r[103][0])
         self.assertEqual(code, 3)
         self.assertIn('oops', err)
 
@@ -304,6 +308,32 @@ class UmmCmdTest(_Base):
         self.assertIn('not allowed', fields(r[104][0])[2])
         self.assertEqual(r[102], [])
         self.assertFalse(os.path.exists('/tmp/umm_cmd_should_not_exist'))
+
+    def test_allowed_lists_the_patterns(self):
+        # Allowed (106) -> AllowedList (107): the allow-file's patterns, or any;
+        # with NAME@NODE, from each umm_cmd on the mtype
+        f = tempfile.NamedTemporaryFile('w', suffix='.allow', delete=False)
+        f.write('# a comment\nuptime | umm_ms *\ndf -h | umm_ms *\n')
+        f.close()
+        self.addCleanup(os.unlink, f.name)
+        self.start_cmd('--allow-file', f.name, '--type', '9410', name='CmdF')
+        self.start_cmd('--allow-any', '--type', '9410', name='CmdAny2')
+        w = self.agent()
+        got = self.watch(w, 9410, 107)
+        time.sleep(0.3)
+        w.send(9410, 106, [IntType().make_tlv(42)])
+        self.assertTrue(_wait_until(lambda: len(got) == 2, 10), got)
+        lists = {}
+        for m in got:
+            rid, _ref, body = fields(m)
+            self.assertEqual(rid, 42)
+            d = json.loads(body.rstrip(b'\x00'))
+            lists[d['from']] = d
+        self.assertEqual(lists['CmdF@testnode']['patterns'], ['uptime | umm_ms *', 'df -h | umm_ms *'])
+        self.assertFalse(lists['CmdF@testnode']['any'])
+        self.assertEqual((lists['CmdF@testnode']['node'], lists['CmdF@testnode']['mtype']), ('testnode', 9410))
+        self.assertTrue(lists['CmdAny2@testnode']['any'])
+        self.assertEqual(lists['CmdAny2@testnode']['patterns'], [])
 
     def test_last_allow_option_wins(self):
         # runumm adds options after umm.conf's: --allow-any must replace the

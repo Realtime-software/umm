@@ -60,6 +60,7 @@ AGENTS = [
     ('send',       ['-m', 'umm.tools.send'],           True,  None, None),
     ('ms',         ['-m', 'umm.tools.ms'],             True,  None, None),
     ('cmd',        ['-m', 'umm.modules.cmd'],          True,  ['--allow-file', EMPTY_FEED], 'umm_cmd'),
+    ('cmd-console', ['-m', 'umm.modules.cmd_console'], True,  [], 'umm_cmd_console'),
     ('gui',        [os.path.join(ROOT, 'umm_gui', 'server.py')], True, None, None),
     ('string',     ['-m', 'umm.plugins.string_match'], False, None, None),
     ('coord',      ['-m', 'umm.plugins.coord_match'],  False, None, None),

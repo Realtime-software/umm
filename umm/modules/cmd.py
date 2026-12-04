@@ -13,10 +13,20 @@ returned by piping it into umm_ms::
 Messages (mtype 17 by default; ``--type`` moves it):
 
     101 Run      in   Int request_id · Char command · [Int timeout seconds]
-    102 Started  out  Int request_id · MsgRef · Int pid
-    103 Exit     out  Int request_id · MsgRef · Int exit_code · Char stderr_tail
-    104 Error    out  Int request_id · MsgRef · Char reason
+    102 Started  out  Int request_id · MsgRef · Int pid · Char from
+    103 Exit     out  Int request_id · MsgRef · Int exit_code · Char stderr_tail · Char from
+    104 Error    out  Int request_id · MsgRef · Char reason · Char from
     105 Kill     in   Int request_id
+    106 Allowed  in   Int request_id
+    107 AllowedList out  Int request_id · MsgRef · JSON {from, name, node, mtype,
+                                                         any, patterns}
+
+``from`` is NAME@NODE: this agent's name and its machine's node name
+(``UMM_NODE``, which runumm sets, else the host name), so a sender can tell
+apart the answers of several umm_cmd agents on one mtype.  umm_cmd passes
+it to the command as ``UMM_CMD_FROM``, and umm_ms adds it to its Line and
+End.  Allowed returns the allow-file's patterns (or ``any``), so a console
+can offer the commands that will run.
 
 ``request_id`` is chosen by the sender; ``MsgRef`` names the Run message
 (sender's router, attach id, message id), so replies can be matched even if
@@ -90,7 +100,9 @@ from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
 logger = logging.getLogger(__name__)
 
 ST_RUN, ST_STARTED, ST_EXIT, ST_ERROR, ST_KILL = 101, 102, 103, 104, 105
+ST_ALLOWED, ST_ALLOWED_LIST = 106, 107
 TLV_MSGREF = 16
+TLV_JSON = 18
 
 STDERR_TAIL = 2048
 KILL_GRACE  = 3.0        # seconds between SIGTERM and SIGKILL
@@ -128,9 +140,19 @@ class AllowList:
         return any(r.fullmatch(command) for r in self._res)
 
 
+def node_name() -> str:
+    """This machine's node name: UMM_NODE (set by runumm), else the host name."""
+    node = os.environ.get('UMM_NODE', '').strip()
+    if node:
+        return node
+    from ..nodes import default_node_name
+    return default_node_name()
+
+
 def capability(mtype: int, name: str):
     rid = TLVSpec(TLV_INT, 'request_id', 'Chosen by the sender; returned in every reply.')
     ref = TLVSpec(TLV_MSGREF, 'run', 'The Run message: router, attach id, message id.')
+    frm = TLVSpec(TLV_STRING, 'from', "NAME@NODE: which umm_cmd answered.", required=False)
     return make_capability(
         what='CommandRunner', instance=name, mtype=mtype,
         description='Runs command lines through a shell and reports start, exit and '
@@ -143,17 +165,24 @@ def capability(mtype: int, name: str):
                                             required=False)],
                         response_subtype=ST_STARTED),
             SubtypeSpec(ST_STARTED, 'Started', 'The command has started.', 'out',
-                        output_tlvs=[rid, ref, TLVSpec(TLV_INT, 'pid', 'Process id.')],
+                        output_tlvs=[rid, ref, TLVSpec(TLV_INT, 'pid', 'Process id.'), frm],
                         responds_to=ST_RUN),
             SubtypeSpec(ST_EXIT, 'Exit', 'The command has finished.', 'out',
                         output_tlvs=[rid, ref,
                                      TLVSpec(TLV_INT, 'exit_code', 'Negative if ended by a signal.'),
-                                     TLVSpec(TLV_STRING, 'stderr_tail', 'Last 2 KB of standard error.')]),
+                                     TLVSpec(TLV_STRING, 'stderr_tail', 'Last 2 KB of standard error.'),
+                                     frm]),
             SubtypeSpec(ST_ERROR, 'Error', 'The command was refused, could not start, '
                                            'or timed out.', 'out',
-                        output_tlvs=[rid, ref, TLVSpec(TLV_STRING, 'reason', 'Why.')]),
+                        output_tlvs=[rid, ref, TLVSpec(TLV_STRING, 'reason', 'Why.'), frm]),
             SubtypeSpec(ST_KILL, 'Kill', 'Stop a running command (the whole pipeline).', 'in',
                         input_tlvs=[rid]),
+            SubtypeSpec(ST_ALLOWED, 'Allowed', 'Which command lines it runs.', 'in',
+                        input_tlvs=[rid], response_subtype=ST_ALLOWED_LIST),
+            SubtypeSpec(ST_ALLOWED_LIST, 'AllowedList', 'The allow-file patterns, or any.',
+                        'out', responds_to=ST_ALLOWED,
+                        output_tlvs=[rid, ref, TLVSpec(TLV_JSON, 'allowed',
+                                     '{from, name, node, mtype, any, patterns}')]),
         ],
         author='Philip Braham',
     )
@@ -191,6 +220,8 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self.running: Dict[Tuple[int, int, int], _Running] = {}
         self.lock = threading.Lock()
         self.names: Dict[int, str] = {}
+        self.node = node_name()
+        self.source = f"{args.name}@{self.node}"     # the 'from' of every reply
 
     @staticmethod
     def _pick_shell(choice: Optional[str]) -> List[str]:
@@ -208,6 +239,7 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         a.connect()
         a.register_request(self.mtype, ST_RUN, self._on_run)      # app bus and SERVICE
         a.register_request(self.mtype, ST_KILL, self._on_kill)
+        a.register_request(self.mtype, ST_ALLOWED, self._on_allowed)
         # what a bridge forwards here from another router arrives on channel 7
         for st, cb in ((ST_RUN, self._on_run), (ST_KILL, self._on_kill)):
             a.register(self.mtype, st, cb, channel=int(Channel.BRIDGE))
@@ -269,8 +301,24 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
 
     def _reply(self, subtype: int, rid: int, ref: bytes, *rest: TLV, channel: int = 1) -> None:
         self.agent.send(self.mtype, subtype,
-                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref)] + list(rest),
+                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref)] + list(rest)
+                        + [_text(self.source)],
                         channel=channel)
+
+    def allowed(self) -> dict:
+        return {'from': self.source, 'name': self.args.name, 'node': self.node,
+                'mtype': self.mtype, 'any': self.allow is None,
+                'patterns': [] if self.allow is None else list(self.allow.patterns)}
+
+    def _on_allowed(self, msg: UMMMsg) -> None:
+        fields, _ = self._payload(msg)
+        rid = fields[0] if fields and isinstance(fields[0], int) else 0
+        ref = struct.pack('!III', msg.origin.router, msg.origin.id, msg.msg_id)
+        body = json.dumps(self.allowed()).encode('utf-8') + b'\x00'
+        self.agent.send(self.mtype, ST_ALLOWED_LIST,
+                        [_int(rid), TLV(type_id=TLV_MSGREF, value=ref),
+                         TLV(type_id=TLV_JSON, value=body)],
+                        channel=reply_channel(msg, 1))
 
     def _on_run(self, msg: UMMMsg) -> None:
         fields, via = self._payload(msg)
@@ -302,6 +350,7 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                    UMM_REQUEST_ID=str(rid),
                    UMM_REPLY_CHANNEL=str(ch),     # umm_ms publishes the output here
                    UMM_CMD_TYPE=str(self.mtype),  # umm_ms will not take this mtype
+                   UMM_CMD_FROM=self.source,      # umm_ms adds it to its Line and End
                    UMM_PYTHON=sys.executable,
                    PATH=BIN_DIR + os.pathsep + os.environ.get('PATH', ''))
         try:

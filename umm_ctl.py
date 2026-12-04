@@ -1408,6 +1408,7 @@ def export_mode(cfg: 'Config') -> None:
     UMM_RESTRICTED_MODE and UMM_CONSOLE_PASSWORD_FILE (its --mode / --password-file
     defaults) rather than needing them in every supervisor.conf."""
     os.environ[MODE_VAR] = cfg.mode.upper()
+    os.environ['UMM_NODE'] = node_name(cfg)     # umm_cmd's 'from' (NAME@NODE)
     pw_file = _console_password_file(cfg)
     if pw_file:
         os.environ['UMM_CONSOLE_PASSWORD_FILE'] = pw_file

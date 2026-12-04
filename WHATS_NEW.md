@@ -104,6 +104,14 @@ Startup Guide, section 1.6, has the details.
   The Manager's Agents page has a section for each machine, with Start,
   Stop and Restart there too; Home lists the machines.
   Startup Guide, section 6.1.
+- **The command console** (`runumm start cmd-console`, mtype 23): a tab
+  on the console's Agents page that runs a command on the umm_cmd of any
+  machine, or of several at once, and shows each machine's output, exit
+  code and errors apart. It offers the commands each umm_cmd allows,
+  keeps the last 50 requests, stops a long one, and saves output to
+  files. umm_cmd's replies and umm_ms's lines now end with which
+  umm_cmd sent them (NAME@NODE), and umm_cmd answers Allowed (17,106)
+  with its allow-file's patterns. Startup Guide, section 6.5.
 - `runumm console-password --stdin` takes the password on standard input
   (the Manager uses it; the password is never on a command line).
 - **`runumm setup --defaults`** answers each question with its default

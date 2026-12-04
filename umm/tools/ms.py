@@ -10,13 +10,15 @@ chunk).  Made to sit at the end of a pipe::
 
 Messages (mtype 16 by default; ``--type`` moves it):
 
-    101 Line   Int request_id · Int seq · Char text
-    102 End    Int request_id · Int count       — when input closes
+    101 Line   Int request_id · Int seq · Char text · [Char from]
+    102 End    Int request_id · Int count · [Char from]      — when input closes
 
 ``seq`` counts from 1, so a receiver can spot a gap.  ``request_id`` comes
 from ``--request-id N``, else from ``UMM_REQUEST_ID`` — which umm_cmd sets
 for the commands it runs, so their output can be matched to the command —
-else 0.  A line is
+else 0.  ``from`` is ``UMM_CMD_FROM``, set by umm_cmd to NAME@NODE, so the
+output of several machines' umm_cmd agents can be told apart; outside
+umm_cmd it is left out.  A line is
 published without its newline; text is UTF-8 (undecodable bytes are
 replaced).  A line longer than the UMM message limit is split.
 
@@ -56,11 +58,14 @@ def capability(mtype: int, name: str):
                             TLVSpec(TLV_INT, 'request_id', 'From --request-id, else '
                                     'UMM_REQUEST_ID (set by umm_cmd), else 0.'),
                             TLVSpec(TLV_INT, 'seq', 'Line number, from 1.'),
-                            TLVSpec(TLV_STRING, 'text', 'The line, without its newline.')]),
+                            TLVSpec(TLV_STRING, 'text', 'The line, without its newline.'),
+                            TLVSpec(TLV_STRING, 'from', 'NAME@NODE of the umm_cmd that ran it '
+                                    '(UMM_CMD_FROM).', required=False)]),
             SubtypeSpec(ST_END, 'End', 'Input has closed.', 'out',
                         output_tlvs=[
                             TLVSpec(TLV_INT, 'request_id', 'As for Line.'),
-                            TLVSpec(TLV_INT, 'count', 'Lines (or chunks) sent.')]),
+                            TLVSpec(TLV_INT, 'count', 'Lines (or chunks) sent.'),
+                            TLVSpec(TLV_STRING, 'from', 'As for Line.', required=False)]),
         ],
         author='Philip Braham',
     )
@@ -142,14 +147,16 @@ def main(argv=None) -> int:
 
     stream = io.TextIOWrapper(sys.stdin.buffer, encoding='utf-8',
                               errors='replace', newline='')
+    source = os.environ.get('UMM_CMD_FROM', '')
+    tail = [_text(source)] if source else []
     count = 0
     try:
         for piece in _pieces(stream, args.chunk):
             count += 1
             agent.send(args.type, ST_LINE,
-                       [_int(request_id), _int(count), _text(piece)],
+                       [_int(request_id), _int(count), _text(piece)] + tail,
                        channel=args.channel)
-        agent.send(args.type, ST_END, [_int(request_id), _int(count)],
+        agent.send(args.type, ST_END, [_int(request_id), _int(count)] + tail,
                    channel=args.channel)
     except KeyboardInterrupt:
         pass
