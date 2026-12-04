@@ -176,6 +176,9 @@ function nodeWarnings() {
     out.push(`Two machines answer as node '${n}': set node = NAME in [settings] of each one's umm.local.conf ('runumm set node=NAME')`);
   const by = {};
   const add = (node, a) => { if (a.state === 'running' && a.mtype != null && !a.supervisor) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name]); };
+  for (const e of others)
+    if ((e.release || '') !== (S.release || ''))
+      out.push(`${e.node} has UMM ${e.release || '?'}, this machine ${S.release}: update one of them (modules and options can differ between releases).`);
   S.agents.forEach(a => add(S.node, a));
   others.forEach(e => ((e.report || {}).agents || []).forEach(a => add(e.node, a)));
   for (const [mt, who] of Object.entries(by))
@@ -541,7 +544,11 @@ function nodeSection(e) {
   const mode = rep.mode ? rep.mode.charAt(0).toUpperCase() + rep.mode.slice(1) : '';
   return `<div class="node ${on ? '' : 'off'}"><div class="node-h" id="node-${esc(e.node)}"><h2>${esc(e.node)}</h2>
     <span class="hint">${esc(e.host || '')}${e.release ? ' &middot; UMM ' + esc(e.release) : ''}${mode ? ' &middot; ' + esc(mode) : ''}</span>
-    ${on ? '' : `<span class="why">not heard from since ${clock(e.seen)}</span>`}</div>
+    ${on ? '' : `<span class="why">not heard from since ${clock(e.seen)}</span>`}
+    ${on && (e.release || '') !== (S.release || '') ? `<span class="badge open">UMM ${esc(e.release || '?')}, here ${esc(S.release)}</span>` : ''}
+    <span class="grow"></span>
+    <button class="btn sm p" data-run="start" data-node="${esc(e.node)}" ${!on || busy() ? 'disabled' : ''}
+      title="runumm --node ${esc(e.node)} start: its default agents that are not running">Start its agents</button></div>
     ${agents.length ? cardsFor(agents, rep.groups || []).map(g => card(g, on, e.node, rep.groups || [])).join('')
       : `<div class="empty">${rep.error ? esc(rep.error) : 'No agents in its umm.conf'}</div>`}</div>`;
 }

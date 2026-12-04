@@ -104,6 +104,15 @@ Startup Guide, section 1.6, has the details.
   The Manager's Agents page has a section for each machine, with Start,
   Stop and Restart there too; Home lists the machines.
   Startup Guide, section 6.1.
+- **One start for the system.** On the main machine `runumm start` (and
+  `restart`) also asks every other machine whose supervisor answers to
+  start its own default agents, from its own configuration (`runumm
+  start --missing` there: only what is not running, nothing stopped);
+  `--here` starts this machine alone. `runumm --node pi start` with no
+  name, and the Manager's Start its agents, do the same for one machine.
+  A machine's supervisor attaches again when the main machine restarts,
+  and runumm nodes and the Manager warn when a machine runs another UMM
+  release. A new machine can join while the system runs: start it there.
 - **The command console** (`runumm start cmd-console`, mtype 23): a tab
   on the console's Agents page that runs a command on the umm_cmd of any
   machine, or of several at once, and shows each machine's output, exit

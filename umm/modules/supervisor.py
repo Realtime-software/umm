@@ -432,9 +432,13 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             from .cmd import AllowList
             self._allow_start = AllowList.load(allow_start)
 
+        # A node's supervisor outlives the main machine's router: when that
+        # restarts, it attaches again and says hello, so the main node can
+        # reach it (runumm start there asks every node to start its agents).
         self._client = UMMAgent(host=host, port=port,
                                 process_name=name,
-                                agent_mtype=MT_SUPERVISOR)
+                                agent_mtype=MT_SUPERVISOR,
+                                reconnect=node_only, reconnect_delay=2.0)
 
         # name → ManagedAgent
         self._agents: Dict[str, ManagedAgent] = {}
@@ -613,6 +617,9 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._node_service.also_here = lambda n: any(
             a.is_running for a in self._agents.values() if a.name.lower() == n.lower())
         self._node_service.start()
+        # (from a thread: on_reconnect runs on the client's own event loop)
+        self._client.on_reconnect = lambda: threading.Thread(
+            target=self._node_service.hello, daemon=True).start()
         logger.info("Answering for node %r", self.node)
         print(f"[Supervisor] Node {self.node}" + (" (node only)" if self.node_only else ''))
 

@@ -285,7 +285,11 @@ class NodeService:
                          name=f'node-{action}', daemon=True).start()
 
     def refusal(self, action: str, name: str) -> Optional[str]:
-        """Why *action* of *name* is refused here, or None."""
+        """Why *action* of *name* is refused here, or None.  NodeStart with
+        no name starts this node's default agents that are not running
+        (runumm start --missing), stopping nothing."""
+        if name == '' and action == 'start':
+            return None
         if not AGENT_NAME.match(name) or name.lower() == 'all':
             return f"{name!r} is not an agent or group name"
         cfg = self.config()
@@ -321,7 +325,8 @@ class NodeService:
             if why:
                 self._result(req, CODE_REFUSED, why, ch)
                 return
-            code, text = self.run_runumm([action, name])
+            code, text = self.run_runumm(['start', '--missing'] if action == 'start' and not name
+                                         else [action, name])
             self._result(req, code, text, ch)
         except Exception as exc:
             self._result(req, CODE_REFUSED, f"{action} {name}: {exc}", ch)
@@ -526,6 +531,39 @@ def ask(host: str, port: int, node: str, action: str, name: str = '',
         except Exception:
             pass
     return got or None
+
+
+def other_releases(found: List[dict], mine: str) -> List[Tuple[str, str]]:
+    """(node, release) for each node on another UMM release than *mine*."""
+    return [(e['node'], e.get('release') or '?') for e in found
+            if (e.get('release') or '') != (mine or '')]
+
+
+def start_nodes(host: str, port: int, me: str, wait: float = 4.0,
+                timeout: float = 150.0) -> List[dict]:
+    """Ask every other node that answers to start its default agents
+    (NodeStart with no name), all at once; their answers, in name order:
+    {'node', 'host', 'release', 'code', 'text'} (code None: no answer)."""
+    found = [e for e in discover(host, port, wait=wait)
+             if not same_node(e['node'], me)]
+    out: List[dict] = []
+    lock = threading.Lock()
+
+    def one(e):
+        try:
+            got = ask(host, port, e['node'], 'start', '', timeout=timeout)
+        except Exception as exc:
+            got = {'code': None, 'text': str(exc)}
+        with lock:
+            out.append({'node': e['node'], 'host': e.get('host', ''),
+                        'release': e.get('release', ''),
+                        'code': (got or {}).get('code'), 'text': (got or {}).get('text', '')})
+    threads = [threading.Thread(target=one, args=(e,), daemon=True) for e in found]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout + 5)
+    return sorted(out, key=lambda r: r['node'])
 
 
 def discover(host: str, port: int, wait: float = 2.5) -> List[dict]:

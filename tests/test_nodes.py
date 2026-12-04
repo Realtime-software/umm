@@ -65,6 +65,11 @@ binary = true
 after  = manual
 group  = tools
 
+[agent.idler]
+module = {d}/sleep.sh
+binary = true
+group  = idle
+
 [agent.listener]
 module      = {d}/listen.sh
 binary      = true
@@ -154,9 +159,10 @@ class NodesTest(unittest.TestCase):
             subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
                             str(d / 'umm.conf'), 'stop', 'sleeper'],
                            env=env(), capture_output=True, timeout=60)
-            subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
-                            str(d / 'umm.conf'), 'stop', 'listener'],
-                           env=env(), capture_output=True, timeout=60)
+            for name in ('listener', 'idler'):
+                subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config',
+                                str(d / 'umm.conf'), 'stop', name],
+                               env=env(), capture_output=True, timeout=60)
         for p in reversed(cls.procs):
             p.terminate()
             try:
@@ -281,6 +287,36 @@ class NodesTest(unittest.TestCase):
         finally:
             os.environ.pop('UMM_MANAGER_PREFS', None)
 
+    def test_start_a_nodes_default_agents(self):
+        # Stage 4: NodeStart with no name starts that node's default agents
+        # not running (runumm start --missing), from its own configuration;
+        # the main node's runumm start asks every other node so.  The
+        # router and supervisor here are manual, so idler is the default.
+        got = self.ask('alpha', 'start', '')
+        self.assertEqual(got['code'], 0, got['text'])
+        self.assertEqual(self.state('alpha', 'idler'), 'running')
+        self.assertEqual(self.state('beta', 'idler'), 'stopped')
+        self.assertEqual(self.state('alpha', 'sleeper'), 'stopped')     # manual
+        pid = next(a['pid'] for a in self.ask('alpha', 'status')['report']['agents']
+                   if a['name'] == 'idler')
+        # again: nothing is stopped or started twice
+        got = self.ask('alpha', 'start', '')
+        self.assertEqual(got['code'], 0, got['text'])
+        self.assertNotIn('[OK]', got['text'])
+        self.assertEqual(next(a['pid'] for a in self.ask('alpha', 'status')['report']['agents']
+                              if a['name'] == 'idler'), pid)
+        self.assertEqual(self.ask('alpha', 'stop', 'idler')['code'], 0)
+        # from beta, the main node: every other node is asked, not beta itself
+        results = nodes.start_nodes('localhost', self.port, 'beta', wait=1.5)
+        self.assertEqual([(r['node'], r['code']) for r in results], [('alpha', 0)], results)
+        self.assertTrue(results[0]['release'])
+        self.assertEqual(self.state('alpha', 'idler'), 'running')
+        self.assertEqual(self.state('beta', 'idler'), 'stopped')
+        self.assertEqual(self.ask('alpha', 'stop', 'idler')['code'], 0)
+        # stop and restart still need a name
+        r = self.runumm('beta', '--node', 'alpha', 'stop')
+        self.assertNotEqual(r.returncode, 0)
+
     def test_runumm_node_from_another_folder(self):
         r = self.runumm('alpha', '--node', 'beta', 'status')
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -336,6 +372,13 @@ class MtypeTest(unittest.TestCase):
                 {'name': 'old', 'state': 'stopped', 'mtype': 1300}]}]
         self.assertEqual(nodes.shared_mtypes(reports),
                          {1200: [('mac', 'Relay'), ('pi', 'Relay')]})
+
+
+class ReleaseTest(unittest.TestCase):
+    def test_other_releases(self):
+        found = [{'node': 'pi', 'release': '1.3.3'}, {'node': 'mac', 'release': '1.3.4'},
+                 {'node': 'old', 'release': ''}]
+        self.assertEqual(nodes.other_releases(found, '1.3.4'), [('pi', '1.3.3'), ('old', '?')])
 
 
 class NodeConfigTest(unittest.TestCase):

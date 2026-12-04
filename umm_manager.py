@@ -301,11 +301,12 @@ class Runumm:
             return f"'{node}' is not a node name"
         if action not in ACTIONS:
             return f"'{action}' is not for another node (start, stop or restart)"
-        if not target:
-            return f"{action} on {node} needs an agent or group"
         known = self.node_targets(node)
         if known is None:
             return f"no node named '{node}' has answered"
+        if not target:
+            # start with no name: that node's default agents not running
+            return None if action == 'start' else f"{action} on {node} needs an agent or group"
         if target not in known:
             return f"no agent or group named '{target}' on {node}"
         a = known[target]
@@ -332,8 +333,8 @@ class Runumm:
                         '--folder', str(self.folder)]
                 title = action.replace('-', ' ')
             elif node:
-                argv = self.command('--node', node, action, target or '')
-                title = f"--node {node} {action} {target}"
+                argv = self.command('--node', node, action, *([target] if target else []))
+                title = f"--node {node} {action}" + (f" {target}" if target else '')
             else:
                 argv = self.command(action, *([target] if target else []))
                 title = f"{action} {target}" if target else action

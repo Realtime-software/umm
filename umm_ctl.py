@@ -2354,10 +2354,20 @@ def _reload_settings(cfg: Config) -> None:
 
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
               extra_args: Optional[List[str]] = None,
-              ask_if_running: bool = True) -> None:
+              ask_if_running: bool = True, missing: bool = False,
+              here: bool = False) -> None:
+    """missing: start the default agents that are not running, and stop
+    nothing (what a node's supervisor runs for NodeStart with no name).
+    here: on the main node, do not ask the other nodes to start theirs."""
     if cfg.mode_error:
         err(cfg.mode_error)
         return
+    if missing and target is not None:
+        err("--missing starts the default agents that are not running: give no "
+            "agent or group with it")
+        return
+    if missing:
+        ask_if_running = False
     mgroup = _message_group(cfg, target)
     if mgroup is not None:
         # A group of messages only: send them, if UMM is running to hear them
@@ -2398,7 +2408,8 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
                 return
 
     # Full stack start (no specific target): kill stale processes and roll logs
-    if target is None:
+    # (not with --missing, which adds to what runs)
+    if target is None and not missing:
         # Other UMM systems are only worth a mention if they hold our port,
         # and the router start reports that itself.
         cmd_killall(cfg, quiet=True, report=False)
@@ -2411,7 +2422,7 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
              f"target a single agent to pass extra arguments")
         extra_args = None
 
-    head(f"Starting {target or 'default stack'}")
+    head(f"Starting {target or ('the default agents not running' if missing else 'default stack')}")
     print()
 
     # A running supervisor reads the settings again first, so startup_msg
@@ -2424,6 +2435,8 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
     for agent in agents:
         if agent.is_manual and target is None:
             continue   # skip manual agents unless explicitly targeted
+        if missing and agent.status() == 'running':
+            continue
         if agent.is_router and node:
             # A node: the router is the main node's, elsewhere
             info(f"Not starting a router here: this machine uses the one at "
@@ -2479,12 +2492,55 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
     if target and target in cfg.groups:
         _send_startup_messages(cfg, target)
 
+    # The main node's whole-system start asks the other nodes to start theirs
+    if target is None and not missing and not here and router_here(cfg):
+        _start_other_nodes(cfg)
+
     print()
     info(f"Log: {pm._log_file}")
     info("Status:  runumm status")
     info("Logs:    runumm logs")
     info("Stop:    runumm stop")
     print()
+
+
+def _start_other_nodes(cfg: Config) -> None:
+    """Ask each other machine whose supervisor answers on this router to
+    start its own default agents, from its own configuration (runumm
+    start --missing there).  A machine whose supervisor is not running is
+    not reached: start it there."""
+    from umm import nodes
+    host = 'localhost' if _local_address(cfg.router) else cfg.router
+    try:
+        results = nodes.start_nodes(host, cfg.port, node_name(cfg))
+    except Exception as exc:
+        warn(f"Could not ask the other machines to start: {exc}")
+        return
+    if not results:
+        return
+    print()
+    head("Other machines on this router")
+    for r in results:
+        last = [l for l in (r['text'] or '').splitlines() if l.strip()]
+        if r['code'] == 0:
+            started = [l for l in last if '[OK]' in l]
+            ok(f"{r['node']}: " + (f"{len(started)} agent{'s' if len(started) != 1 else ''} "
+                                  f"started" if started else "its agents were already running"))
+        elif r['code'] is None:
+            warn(f"{r['node']}: no answer ({r['text'] or 'timed out'})")
+        else:
+            warn(f"{r['node']}: " + (last[-1] if last else f"runumm ended with code {r['code']}"))
+    _warn_releases(results)
+
+
+def _warn_releases(found: List[dict]) -> None:
+    """Warn about each machine on another UMM release than this one:
+    modules and options can differ between releases."""
+    from umm import nodes
+    mine = _release().get('release') or ''
+    for node, rel in nodes.other_releases(found, mine):
+        warn(f"{node} has UMM {rel}, this machine {mine}: update one of them "
+             f"(modules and options can differ between releases)")
 
 
 def _send_stop_lines(cfg: Config, gdef: 'GroupDef', pm: 'ProcessManager') -> bool:
@@ -2563,10 +2619,11 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
     print()
 
 
-def cmd_restart(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
+def cmd_restart(cfg: Config, target: Optional[str], pm: ProcessManager,
+                here: bool = False) -> None:
     cmd_stop(cfg, target, pm)
     time.sleep(1)
-    cmd_start(cfg, target, pm, ask_if_running=False)
+    cmd_start(cfg, target, pm, ask_if_running=False, here=here)
 
 
 def cmd_status(cfg: Config, target: Optional[str]) -> None:
@@ -2794,7 +2851,7 @@ def cmd_node(cfg: Config, node: str, command: str, target: Optional[str],
     if command not in NODE_WAIT:
         err(f"--node is for status, start, stop and restart, not {command}")
         return 2
-    if command != 'status' and not target:
+    if command in ('stop', 'restart') and not target:
         err(f"runumm --node {node} {command} NAME   (an agent or group on {node})")
         return 2
     try:
@@ -2879,6 +2936,7 @@ def cmd_nodes(cfg: Config, as_json: bool = False) -> int:
     for n in sorted(set(x for x in names if names.count(x) > 1)):
         warn(f"Two machines answer as node '{n}': set node = NAME in [settings] of "
              f"each one's umm.local.conf ('runumm set node=NAME')")
+    _warn_releases(found)
     for mtype, who in nodes.shared_mtypes([e.get('report') for e in found]).items():
         listed = ', '.join(f"{agent} on {node}" for node, agent in who)
         warn(f"mtype {mtype} is used on more than one node ({listed}): each gets every "
@@ -4663,6 +4721,12 @@ This machine's own settings (router_id, a bridge address, ...):
     p.add_argument('--json', action='store_true',
                    help='status, show, validate, mode, version: print the information as '
                         'JSON (for the UMM Manager and scripts)')
+    p.add_argument('--missing', action='store_true',
+                   help='start: only the default agents that are not running, stopping '
+                        'nothing')
+    p.add_argument('--here', action='store_true',
+                   help="start, restart: this machine only, without asking the other "
+                        "machines on the router to start theirs")
     p.add_argument('command', nargs='?', default=None,
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
@@ -4751,11 +4815,12 @@ This machine's own settings (router_id, a bridge address, ...):
         info(f"Debug mode: --debug will be appended to all agent commands")
 
     if args.command == 'start':
-        cmd_start(cfg, args.target, pm, extra_args=extra_args or None)
+        cmd_start(cfg, args.target, pm, extra_args=extra_args or None,
+                  missing=args.missing, here=args.here)
     elif args.command == 'stop':
         cmd_stop(cfg, args.target, pm)
     elif args.command == 'restart':
-        cmd_restart(cfg, args.target, pm)
+        cmd_restart(cfg, args.target, pm, here=args.here)
     elif args.command == 'killall':
         cmd_killall(cfg, everything=(args.target == 'all'))
     elif args.command == 'cleanstart':

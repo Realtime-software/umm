@@ -531,13 +531,16 @@ class NodesInManagerTest(unittest.TestCase):
         self.assertEqual(self.rn.argv[-4:], ['--node', 'pi', 'start', 'relays'])
         self.rn.run('stop', 'house', node='pi')               # a group of pi's
         self.assertEqual(self.rn.argv[-4:], ['--node', 'pi', 'stop', 'house'])
+        job = self.rn.run('start', None, node='pi')            # pi's default agents
+        self.assertEqual(self.rn.argv[-3:], ['--node', 'pi', 'start'])
+        self.assertEqual(job['title'], '--node pi start')
         for action, target, node, says in [
                 ('start', 'relays', 'gamma', "no node named 'gamma'"),
                 ('start', 'nothing', 'pi', "no agent or group named 'nothing' on pi"),
                 ('start', '--debug', 'pi', 'no agent or group'),
                 ('start', 'monitor', 'pi', 'runs in a terminal'),
                 ('setup', None, 'pi', 'not for another node'),
-                ('start', None, 'pi', 'needs an agent or group'),
+                ('restart', None, 'pi', 'needs an agent or group'),
                 ('start', 'relays', '-x', 'not a node name')]:
             with self.assertRaises(ValueError) as cm:
                 self.rn.run(action, target, node=node)
