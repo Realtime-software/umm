@@ -399,6 +399,13 @@ foreground = true
         import plistlib
         info = plistlib.loads((app / 'Info.plist').read_bytes())
         self.assertEqual(info['CFBundleExecutable'], 'UMM Manager')
+        # a compiled program that runs the script, so that macOS asks to let
+        # it use the folder (a script app is refused without asking)
+        self.assertEqual(exe.read_bytes()[:4], bytes.fromhex('cafebabe'))   # universal
+        self.assertIn(b'Resources/launch.sh', exe.read_bytes())
+        self.assertIn('exec "$DIR/umm-manager"', (app / 'Resources' / 'launch.sh').read_text())
+        self.assertIn('NSDocumentsFolderUsageDescription', info)
+        self.assertTrue((app / '_CodeSignature' / 'CodeResources').exists())
         cmd = (ROOT / 'UMM Manager.cmd').read_bytes()
         self.assertIn(b'\r\n', cmd)
         self.assertNotIn(b'\n', cmd.replace(b'\r\n', b''))    # CRLF throughout
@@ -491,6 +498,93 @@ foreground = true
             d = rn.edit_local(launch=lambda argv: opened.append(argv))
             self.assertEqual(d['file'], str(self.d / 'umm.local.conf'))
             self.assertEqual(opened[0][-1], str(self.d / 'umm.local.conf'))
+
+    # -- the Files page --------------------------------------------------------
+
+    def test_files_are_listed_and_only_those_read(self):
+        code, d = self.req('GET', '/api/files')
+        self.assertEqual(code, 200)
+        names = [f['name'] for f in d['files']]
+        self.assertEqual(names[:2], [str(self.d / 'umm.conf'), str(self.d / 'umm.local.conf')])
+        self.assertIn('cmd.allow', names)
+        self.assertNotIn('identities.conf', names)
+        allow = next(f for f in d['files'] if f['name'] == 'cmd.allow')
+        self.assertIn('umm_cmd', allow['what'])
+        self.assertFalse(allow['checked'])
+        code, f = self.req('GET', '/api/file?name=cmd.allow')
+        self.assertEqual(code, 200)
+        self.assertIn('umm_ms', f['text'])
+        for bad in ('../umm_ctl.py', 'umm_ctl.py', '/etc/passwd', 'identities.conf'):
+            self.assertEqual(self.req('GET', '/api/file?name=' + bad)[0], 400, bad)
+        self.assertEqual(self.req('POST', '/api/file', {'name': 'umm_ctl.py', 'text': 'x',
+                                                        'stamp': ''})[0], 400)
+
+    def test_conf_is_saved_only_if_runumm_can_use_it(self):
+        rn = umm_manager.Runumm(ROOT, sys.executable, str(self.d / 'umm.conf'))
+        local = self.d / 'umm.local.conf'
+        local.write_text('[settings]\nauto_install = no\n')
+        name = str(local)
+        try:
+            f = rn.read_file(name)
+            r = rn.save_file(name, '[settings]\nauto_install = yes\n', f['stamp'])
+            self.assertTrue(r['saved'])
+            self.assertEqual(local.read_text(), '[settings]\nauto_install = yes\n')
+            self.assertEqual((self.d / 'umm.local.conf.bak').read_text(),
+                             '[settings]\nauto_install = no\n')
+            r = rn.save_file(name, '[settings]\nauto_install = maybe\n', r['stamp'])
+            self.assertFalse(r['saved'])
+            self.assertTrue(r['errors'])
+            self.assertEqual(local.read_text(), '[settings]\nauto_install = yes\n')
+            self.assertEqual((self.d / 'umm.local.conf.bak').read_text(),     # as it was
+                             '[settings]\nauto_install = no\n')
+        finally:
+            local.unlink()
+            (self.d / 'umm.local.conf.bak').unlink(missing_ok=True)
+
+    def test_a_file_changed_on_disk_is_not_overwritten(self):
+        folder = Path(tempfile.mkdtemp(prefix='ummfiles'))
+        try:
+            (folder / 'x.allow').write_bytes(b'# x.allow - test patterns\r\nls\r\n')
+            rn = umm_manager.Runumm(folder)
+            self.assertEqual([f['name'] for f in rn.files()['files']][2:], ['x.allow'])
+            self.assertEqual(rn.files()['files'][2]['what'], 'test patterns')
+            f = rn.read_file('x.allow')
+            self.assertEqual(f['text'], '# x.allow - test patterns\nls\n')
+            r = rn.save_file('x.allow', f['text'] + 'df\n', f['stamp'])
+            self.assertTrue(r['saved'])
+            self.assertEqual((folder / 'x.allow').read_bytes(),
+                             b'# x.allow - test patterns\r\nls\r\ndf\r\n')   # its line ends
+            (folder / 'x.allow').write_text('changed elsewhere\n')
+            with self.assertRaises(RuntimeError):
+                rn.save_file('x.allow', 'mine\n', r['stamp'])
+            self.assertEqual((folder / 'x.allow').read_text(), 'changed elsewhere\n')
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_window_is_offered_once_and_can_be_declined(self):
+        from unittest import mock
+        rn = self.runumm_here()
+        with mock.patch.object(umm_manager, 'has_module', return_value=False), \
+                mock.patch.object(umm_manager, 'has_display', return_value=True):
+            self.assertTrue(rn.manager_info()['offer_window'])
+            umm_manager.BROWSER_CHOSEN['yes'] = True
+            try:
+                self.assertFalse(rn.manager_info()['offer_window'])
+            finally:
+                umm_manager.BROWSER_CHOSEN['yes'] = False
+            self.assertEqual(self.req('POST', '/api/window-offer', {'answer': 'no'})[0], 200)
+            self.assertFalse(rn.manager_info()['offer_window'])
+        umm_manager.save_prefs(window_offer=None)
+
+    def test_reopen_in_the_window(self):
+        called = threading.Event()
+        was = umm_manager.REOPEN['do']
+        umm_manager.REOPEN['do'] = lambda rn: called.set()
+        try:
+            self.assertEqual(self.req('POST', '/api/reopen', {})[0], 200)
+            self.assertTrue(called.wait(5))
+        finally:
+            umm_manager.REOPEN['do'] = was
 
 
 class StubRunumm(umm_manager.Runumm):

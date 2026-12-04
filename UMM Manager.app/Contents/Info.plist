@@ -2,23 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key>
-    <string>UMM Manager</string>
-    <key>CFBundleDisplayName</key>
-    <string>UMM Manager</string>
-    <key>CFBundleExecutable</key>
-    <string>UMM Manager</string>
-    <key>CFBundleIdentifier</key>
-    <string>net.braham.umm.manager</string>
-    <key>CFBundlePackageType</key>
-    <string>APPL</string>
-    <key>CFBundleShortVersionString</key>
-    <string>1.0</string>
-    <key>CFBundleVersion</key>
-    <string>1</string>
-    <key>LSMinimumSystemVersion</key>
-    <string>10.13</string>
-    <key>NSHighResolutionCapable</key>
-    <true/>
+	<key>CFBundleDisplayName</key>
+	<string>UMM Manager</string>
+	<key>CFBundleExecutable</key>
+	<string>UMM Manager</string>
+	<key>CFBundleIdentifier</key>
+	<string>net.braham.umm.manager</string>
+	<key>CFBundleName</key>
+	<string>UMM Manager</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.13</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
 </dict>
 </plist>

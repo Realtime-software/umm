@@ -176,12 +176,28 @@ Startup Guide, section 1.6, has the details.
   (install what is missing, build what is not built, rebuild nothing).
   runumm setup also makes the Manager's launchers executable and, on
   macOS, clears the download's quarantine mark from UMM Manager.app.
+- **The Manager edits the configuration files.** Its new Files page lists
+  umm.conf, umm.local.conf, cmd.allow and the other .conf files in the UMM
+  folder, and edits them in the page. umm.conf and umm.local.conf are saved
+  only if runumm can use them and they bring no new errors; every file's
+  old copy is kept as NAME.bak; a file changed on disk since it was opened
+  is not overwritten. **Text editor...** opens one in your own editor.
+- **The Manager offers its window.** Started in the browser without the
+  app window installed, the Manager asks once whether to install it; after
+  **Install** it closes and opens again in a window of its own. **Don't ask
+  again** keeps the browser (Setup still installs the window).
 - **Terminal agents show as running.** `runumm start parser` now keeps a
   pid file like a background agent, so `runumm status` shows it running
   and `runumm stop parser` stops it.
 
 ### Fixed
 
+- **UMM Manager.app opens from a protected folder.** In Documents, Desktop,
+  Downloads or on an external drive, macOS refused the app the UMM folder
+  without asking, and it closed at once. Its executable is now a small
+  compiled program (umm_manager/macos_launcher.c, built and signed ad hoc
+  by umm_manager/build_macos_app.sh) that runs the same script, so macOS
+  asks to allow it; if it is not allowed it says so.
 - The radio transcriber no longer puts the end of one recording in front of
   the next: it adds the overlap only where a chunk follows on from the last.
 - The relay no longer drops a message from a sender that comes and goes:

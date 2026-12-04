@@ -77,7 +77,7 @@ input.in.changed{border-color:var(--accent);background:var(--accent-bg)}
 .choice .opt.on{border-color:var(--accent);background:var(--accent-bg)}
 .choice .opt.dis{cursor:default;opacity:.6}
 .out{font:12px var(--mono);white-space:pre-wrap;margin-top:8px}
-.out .e{color:var(--danger)}
+.out .e{color:var(--danger)}.out .w{color:var(--warn)}
 dialog{border:1px solid var(--border2);border-radius:10px;background:var(--surface);color:var(--text);padding:18px 20px;max-width:460px;width:92vw}
 dialog::backdrop{background:rgba(0,0,0,.35)}
 .btn:disabled{opacity:.45;cursor:default}
@@ -104,6 +104,16 @@ a.link{color:var(--info);cursor:pointer}
 .node-h h2{font-size:17px}
 .node.off .card{opacity:.55}
 .warns div{color:var(--warn);font-size:13px;margin:3px 0}
+.files{display:flex;gap:14px;align-items:flex-start}
+.flist{width:230px;flex:none}
+.fitem{display:block;padding:7px 10px;border-radius:6px;cursor:pointer;margin-bottom:2px;color:var(--text)}
+.fitem:hover{background:var(--surface)}
+.fitem.on{background:var(--accent-bg)}
+.fitem .hint{font-size:12px}
+.fedit{flex:1;min-width:0}
+#ftext{display:block;width:100%;box-sizing:border-box;height:62vh;margin-top:8px;font:12.5px/1.45 var(--mono);
+  white-space:pre;overflow:auto;resize:vertical;tab-size:8}
+#ftext.changed{border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -121,6 +131,7 @@ a.link{color:var(--info);cursor:pointer}
     <a data-page="setup">Setup</a>
     <a data-page="security">Security</a>
     <a data-page="settings">Settings</a>
+    <a data-page="files">Files</a>
     <a data-page="logs">Logs</a>
   </nav>
   <main id="main"></main>
@@ -515,7 +526,7 @@ async function uncopy(name) {
 
 // ── setup ──────────────────────────────────────────────────────────────────
 let M = null, setupCache = null;
-function loadManager() { api('/api/manager').then(d => { M = d; render(); }).catch(() => {}); }
+function loadManager() { api('/api/manager').then(d => { M = d; render(); offerWindow(); }).catch(() => {}); }
 function setupPage() {
   const b = busy() ? 'disabled' : '';
   const linux = M && M.system.startsWith('linux');
@@ -699,6 +710,111 @@ function sideLog() {
   }).catch(() => {});
 }
 
+// ── files ──────────────────────────────────────────────────────────────────
+// The configuration files, edited here: umm.conf, umm.local.conf, cmd.allow
+// and the agents' own .conf files.  The page is drawn once per file; what is
+// typed lives in fileText, so the 2.5 s redraw never touches it.
+let FL = null, fileName = null, fileText = '', fileWas = '', fileStamp = '', fileInfo = null;
+const fileDirty = () => fileName !== null && fileText !== fileWas;
+function loadFiles(then) {
+  api('/api/files').then(d => { FL = d;
+    if (then) then(); else if (!fileName && d.files.length) openFile(d.files[0].name, true); else render(); })
+    .catch(e => toast(e.message));
+}
+async function openFile(name, quiet) {
+  if (!quiet && fileDirty() && !confirm(`Leave your changes to ${fileName}?`)) return;
+  try {
+    const d = await api('/api/file?name=' + encodeURIComponent(name));
+    fileName = d.name; fileText = fileWas = d.text; fileStamp = d.stamp;
+    fileInfo = FL ? FL.files.find(f => f.name === d.name) : null;
+    lastMain = null; render();
+    const o = $('fout'); if (o) o.innerHTML = d.exists ? '' : '<span class="hint">Not there yet: Save makes it.</span>';
+  } catch (e) { toast(e.message); }
+}
+function filesPage() {
+  if (!FL) { loadFiles(); return '<h1>Files</h1><div class="card"><p class="hint">Asking...</p></div>'; }
+  const f = fileInfo || {};
+  return `<h1>Files</h1>
+  <p class="hint">The configuration files in the UMM folder. UMM reads umm.conf and umm.local.conf when it starts,
+    and each agent reads its own file when it starts: restart UMM, or the agent, to use what you change.</p>
+  <div class="files"><div class="flist">${FL.files.map(x => `<a class="fitem ${x.name === fileName ? 'on' : ''}" data-file="${esc(x.name)}">
+      <span class="mono">${esc(x.name)}</span>${x.exists ? '' : ' <span class="hint">(not there yet)</span>'}
+      ${x.what ? `<br><span class="hint">${esc(x.what)}</span>` : ''}</a>`).join('')}</div>
+    <div class="fedit">${fileName === null ? '<p class="hint">Choose a file.</p>' : `<div class="row">
+      <b class="mono">${esc(fileName)}</b><span class="grow"></span>
+      <button class="btn" id="frevert">Undo changes</button>
+      <button class="btn" id="fext" title="Open it in your own text editor">Text editor...</button>
+      <button class="btn p" id="fsave">Save</button></div>
+      <textarea id="ftext" class="in" spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+      <p class="hint">${f.checked ? 'Saved only if runumm can use it and it brings no new errors.' :
+        'Saved as it is: the agent that reads it checks it when it starts.'}
+        The old one is kept as <span class="mono">${esc(fileName)}.bak</span>. Cmd+S or Ctrl+S saves.</p>
+      <div class="out" id="fout"></div>`}</div></div>`;
+}
+function fillFile() {
+  const t = $('ftext'); if (!t) return;
+  t.value = fileText; t.classList.toggle('changed', fileDirty());
+  t.oninput = () => { fileText = t.value; t.classList.toggle('changed', fileDirty()); };
+  t.onkeydown = e => { if ((e.metaKey || e.ctrlKey) && e.key === 's') { e.preventDefault(); saveFile(); } };
+  $('fsave').onclick = saveFile;
+  $('frevert').onclick = () => { if (!fileDirty() || confirm('Undo your changes?')) { fileText = fileWas; fillFile(); $('fout').innerHTML = ''; } };
+  $('fext').onclick = () => {
+    if (fileDirty()) { toast('Save or undo your changes first'); return; }
+    api('/api/edit-file', {name: fileName}).then(d => toast(`Opened ${d.file}. Click ${fileName} here again afterwards to see the changes.`, 9000))
+      .catch(e => toast(e.message)); };
+}
+async function saveFile() {
+  const o = $('fout');
+  if (!fileDirty()) { o.innerHTML = '<span class="hint">No changes.</span>'; return; }
+  o.innerHTML = '<span class="hint">Saving...</span>';
+  try {
+    const r = await api('/api/file', {name: fileName, text: fileText, stamp: fileStamp});
+    if (!r.saved) {
+      o.innerHTML = '<span class="e">Not saved: runumm could not use it.</span>\n' +
+        r.errors.map(x => `<span class="e">&#10007; ${esc(x)}</span>`).join('\n');
+      return;
+    }
+    fileWas = fileText; fileStamp = r.stamp; fillFile();
+    const name = fileName, was = FL.files.find(x => x.name === name);
+    o.innerHTML = `Saved${r.backup ? `; the old one is ${esc(r.backup)}` : ''}.` +
+      (upHere() ? ' Restart UMM, or the agent that reads it, to use it.' : '') +
+      r.errors.map(x => `\n<span class="e">&#10007; ${esc(x)}</span>`).join('') +
+      r.warnings.map(x => `\n<span class="w">&#9888; ${esc(x)}</span>`).join('');
+    issuesCache = null; SH = null;
+    if (was && !was.exists) loadFiles(() => { fileInfo = FL.files.find(x => x.name === name); lastMain = null; render(); });
+  } catch (e) { o.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
+}
+window.addEventListener('beforeunload', e => { if (fileDirty()) { e.preventDefault(); e.returnValue = ''; } });
+
+// ── a window of its own ──────────────────────────────────────────────────────
+// Started in the browser without the window installed: offer it, once a session.
+function offerWindow() {
+  if (!M || !M.offer_window || sessionStorage.getItem('ummWindowAsked')) return;
+  sessionStorage.setItem('ummWindowAsked', '1');
+  const d = $('dlg');
+  d.innerHTML = `<h2>A window of its own</h2>
+    <p>The Manager is in your browser. It can open in a window of its own instead, with menus, like an app.</p>
+    <p class="hint">That installs pywebview (about 30 MB) into <span class="mono">.venv</span> in the UMM folder.
+      ${M.system.startsWith('linux') ? `On Linux it first needs system packages that only an administrator can install:
+      <span class="mono">${esc(M.linux_packages)}</span>` : ''}</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="w_never">Don't ask again</button>
+      <button class="btn" id="w_later">Not now</button><button class="btn p" id="w_ok" autofocus>Install</button></div>`;
+  $('w_never').onclick = () => { d.close(); api('/api/window-offer', {answer: 'no'}).catch(() => {});
+    toast('The browser it is. Setup, The app window, installs it whenever you like.', 8000); };
+  $('w_later').onclick = () => d.close();
+  $('w_ok').onclick = () => {
+    d.close();
+    afterJob = async () => {
+      if (!(job && job.code === 0)) { toast('The window was not installed: see the output', 10000); return; }
+      try { await api('/api/reopen', {}); } catch (e) { toast(e.message); return; }
+      document.body.innerHTML = `<div class="empty" style="padding-top:20vh"><h2>The Manager has moved to its own window.</h2>
+        <p>You can close this tab.</p></div>`;
+    };
+    run('install-window');
+  };
+  d.showModal();
+}
+
 let logAgent = '';
 function logsPage() {
   return `<h1>Logs</h1><div class="row"><label>Agent <select id="lsel"><option value="">all</option>
@@ -726,13 +842,15 @@ function render() {
   if (page === 'logs' && $('lout')) { /* keep the log as it is */ }
   else {
     const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : page === 'setup' ? setupPage()
-      : page === 'security' ? securityPage() : page === 'settings' ? settingsPage() : logsPage();
+      : page === 'security' ? securityPage() : page === 'settings' ? settingsPage()
+      : page === 'files' ? filesPage() : logsPage();
     if (html !== lastMain) {
       // what is typed in the page's fields survives the redraw
       const typed = {}, focus = document.activeElement && document.activeElement.id;
       document.querySelectorAll('#main input[id]').forEach(i => { if (i.value !== (i.dataset.was ?? i.defaultValue)) typed[i.id] = i.value; });
       lastMain = html; $('main').innerHTML = html;
       if (page === 'settings') fillSettings();
+      if (page === 'files') fillFile();
       for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
       if (focus && $(focus)) $(focus).focus();
     } else { sidePanel(); return; }
@@ -753,6 +871,8 @@ function loadIssues(force) {
   api('/api/validate').then(v => { issuesCache = v; show(v); }).catch(() => {});
 }
 function go(p) {
+  if (page === 'files' && p !== 'files' && fileDirty() && !confirm(`Leave your changes to ${fileName}?`)) return;
+  if (p === 'files' && page !== 'files') FL = null;      // the list afresh
   page = p; document.querySelectorAll('nav a').forEach(x => x.classList.toggle('on', x.dataset.page === p));
   $('main').innerHTML = ''; lastMain = null; render();
 }
@@ -770,6 +890,8 @@ window.ummMenu = cmd => {
 document.addEventListener('click', e => {
   const nav = e.target.closest('nav a');
   if (nav) { go(nav.dataset.page); return; }
+  const fi = e.target.closest('[data-file]');
+  if (fi) { openFile(fi.dataset.file); return; }
   const j = e.target.closest('[data-jump]');
   if (j) { const t = $(j.dataset.jump); if (t) t.scrollIntoView({behavior: 'smooth'}); return; }
   const g = e.target.closest('[data-go]');

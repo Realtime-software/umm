@@ -27,3 +27,6 @@ identities.conf
 keys/
 enroll-pending.json
 enroll-window
+
+# kept by the Manager when it saves a file
+*.bak

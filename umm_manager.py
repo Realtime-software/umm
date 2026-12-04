@@ -26,6 +26,7 @@ window closes the Manager, not UMM.  (UMM Manager design, stages 2 and 3.)
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -85,6 +86,13 @@ def save_prefs(**changes) -> dict:
 
 
 LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1'
+# the Files page: these files in the UMM folder (identities.conf has its own
+# commands, runumm identity), at most this big
+FILE_SUFFIXES = ('.conf', '.allow')
+FILE_NOT = ('identities.conf',)
+FILE_MAX = 1 << 20
+# --browser given: the user wants the browser, so the window is not offered
+BROWSER_CHOSEN = {'yes': False}
 LOG_LINES_MAX = 2000
 
 
@@ -174,6 +182,156 @@ class Runumm:
         if not path.exists():
             path.write_text("# This machine's settings, laid over umm.conf "
                             "(umm.local.conf.example has examples).\n", encoding='utf-8')
+        if sys.platform == 'win32':
+            os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
+        elif sys.platform == 'darwin':
+            launch(['open', '-t', str(path)])
+        else:
+            launch(['xdg-open', str(path)])
+        return {'file': str(path)}
+
+    # -- the configuration files, edited on the Files page --------------------
+
+    def main_conf(self) -> Path:
+        if self.config:
+            conf = Path(self.config)
+            return conf if conf.is_absolute() else self.folder / conf
+        return self.folder / 'umm.conf'
+
+    def _file_map(self) -> Dict[str, Path]:
+        """Name shown -> path: umm.conf, umm.local.conf, then the folder's
+        other .conf and .allow files.  Only these can be read or saved."""
+        out: Dict[str, Path] = {}
+        for path in (self.main_conf(), self.local_conf()):
+            try:
+                name = str(path.relative_to(self.folder))
+            except ValueError:
+                name = str(path)
+            out[name] = path
+        try:
+            others = sorted(self.folder.iterdir(), key=lambda q: q.name.lower())
+        except OSError:
+            others = []
+        for path in others:
+            if (path.suffix in FILE_SUFFIXES and path.name not in FILE_NOT
+                    and path.name not in out and path.is_file()):
+                out[path.name] = path
+        return out
+
+    def _file(self, name: str) -> Path:
+        path = self._file_map().get(str(name))
+        if path is None:
+            raise ValueError(f"{name}: not a file the Manager edits")
+        return path
+
+    @staticmethod
+    def _stamp(data: Optional[bytes]) -> str:
+        return hashlib.sha256(data).hexdigest() if data is not None else ''
+
+    @staticmethod
+    def _what(path: Path) -> str:
+        """What a file is for: its first comment that says more than its name."""
+        try:
+            with open(path, encoding='utf-8', errors='replace') as f:
+                head = [next(f, '') for _ in range(8)]
+        except OSError:
+            return ''
+        for line in head:
+            t = line.strip()
+            if not t.startswith('#'):
+                continue
+            t = t.lstrip('#').strip()
+            for sep in (' - ', ' -- ', ' \u2014 ', ': '):
+                if t.startswith(path.name + sep):
+                    t = t[len(path.name) + len(sep):].strip()
+            if t and t != path.name and any(c.isalnum() for c in t):
+                return t[:120]
+        return ''
+
+    def files(self) -> dict:
+        main, local = self.main_conf(), self.local_conf()
+        out = []
+        for name, path in self._file_map().items():
+            what = ('the agents, groups and settings' if path == main
+                    else f"this machine's settings, laid over {main.name}" if path == local
+                    else self._what(path))
+            out.append({'name': name, 'what': what, 'exists': path.exists(),
+                        'checked': path in (main, local)})
+        return {'files': out, 'folder': str(self.folder)}
+
+    def read_file(self, name: str) -> dict:
+        path = self._file(name)
+        try:
+            data = path.read_bytes()
+        except FileNotFoundError:
+            data = None
+        if data is not None and len(data) > FILE_MAX:
+            raise ValueError(f"{name} is too big to edit here: use a text editor")
+        text = '' if data is None else data.decode('utf-8', errors='replace').replace('\r\n', '\n')
+        return {'name': name, 'text': text, 'stamp': self._stamp(data), 'exists': data is not None}
+
+    def save_file(self, name: str, text: str, stamp: str) -> dict:
+        """Save a file edited on the Files page.  Refused if it changed on disk
+        since it was read (stamp).  The old one is kept as NAME.bak.  umm.conf
+        and umm.local.conf are kept only if runumm can use the result: a
+        change that brings new errors is undone."""
+        if not isinstance(text, str):
+            raise ValueError('text is needed')
+        path = self._file(name)
+        try:
+            old = path.read_bytes()
+        except FileNotFoundError:
+            old = None
+        if self._stamp(old) != (stamp or ''):
+            raise RuntimeError(f"{name} has changed since you opened it: open it again "
+                               "(what you typed is lost if you do; copy it first)")
+        if old is not None and b'\r\n' in old:
+            text = text.replace('\r\n', '\n').replace('\n', '\r\n')
+        new = text.encode('utf-8')
+        if len(new) > FILE_MAX:
+            raise ValueError(f"{name}: too big")
+        if new == old:
+            return {'saved': True, 'stamp': stamp, 'unchanged': True, 'errors': [], 'warnings': []}
+        checked = path in (self.main_conf(), self.local_conf())
+        before = set(self.json('validate').get('errors', [])) if checked else set()
+        bak = path.with_name(path.name + '.bak')
+        try:
+            old_bak = bak.read_bytes()        # put back if this save is undone
+        except OSError:
+            old_bak = None
+        if old is not None:
+            bak.write_bytes(old)
+        path.write_bytes(new)
+        with self._lock:
+            self._status = None
+        result = {'saved': True, 'stamp': self._stamp(new), 'errors': [], 'warnings': [],
+                  'backup': bak.name if old is not None else None}
+        if checked:
+            try:
+                v = self.json('validate')
+            except RuntimeError as exc:
+                v = {'errors': [str(exc)], 'warnings': []}
+            fresh = [e for e in v.get('errors', []) if e not in before]
+            if fresh:
+                if old is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(old)
+                    if old_bak is None:
+                        bak.unlink()
+                    else:
+                        bak.write_bytes(old_bak)
+                return {'saved': False, 'stamp': self._stamp(old), 'errors': fresh,
+                        'warnings': []}
+            result['errors'] = v.get('errors', [])
+            result['warnings'] = v.get('warnings', [])
+        return result
+
+    def edit_file(self, name: str, launch=subprocess.Popen) -> dict:
+        """A Files page file in the user's own text editor."""
+        path = self._file(name)
+        if not path.exists():
+            path.write_text('', encoding='utf-8')
         if sys.platform == 'win32':
             os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
         elif sys.platform == 'darwin':
@@ -428,6 +586,10 @@ class Runumm:
             'env_mode': ENV_MODE,
             'chosen_mode': load_prefs().get('mode'),
             'local_conf': str(self.local_conf()),
+            # offer the window when the Manager starts in the browser
+            'offer_window': (not WINDOW['open'] and not BROWSER_CHOSEN['yes'] and has_display()
+                             and load_prefs().get('window_offer') != 'no'
+                             and not has_module(python, 'webview')),
         }
 
     # ── agents that run in a terminal ────────────────────────────────────────
@@ -640,6 +802,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
                         MenuAction('Setup', page('page:setup')),
+                        MenuAction('Files', page('page:files')),
                         MenuAction('Logs', page('page:logs'))]),
         ]
     except Exception:
@@ -789,6 +952,10 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.needs((q.get('target') or [None])[0] or None))
             elif url.path == '/api/job':
                 self._json(200, {'job': self.runumm.job()})
+            elif url.path == '/api/files':
+                self._json(200, self.runumm.files())
+            elif url.path == '/api/file':
+                self._json(200, self.runumm.read_file((q.get('name') or [''])[0]))
             elif url.path == '/api/log':
                 n = min(int((q.get('lines') or ['300'])[0]), LOG_LINES_MAX)
                 self._json(200, self.runumm.log((q.get('agent') or [None])[0], n))
@@ -805,7 +972,10 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         try:
             n = int(self.headers.get('Content-Length') or 0)
-            body = json.loads(self.rfile.read(min(n, 65536)) or b'{}')
+            if n > (FILE_MAX * 2 if url.path == '/api/file' else 65536):
+                self._json(413, {'error': 'too big'})
+                return
+            body = json.loads(self.rfile.read(n) or b'{}')
         except ValueError:
             self._json(400, {'error': 'not JSON'})
             return
@@ -816,6 +986,14 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {'error': str(exc)})
             except RuntimeError as exc:
                 self._json(409, {'error': str(exc)})
+            return
+        if url.path == '/api/reopen':
+            # the window is installed: this Manager makes way for one in it
+            if WINDOW['open']:
+                self._json(400, {'error': 'already in its own window'})
+                return
+            self._json(200, {'reopening': True})
+            threading.Thread(target=REOPEN['do'], args=(self.runumm,), daemon=True).start()
             return
         if url.path == '/api/terminal':
             try:
@@ -889,6 +1067,38 @@ def _console_password(rn: Runumm, body: dict) -> dict:
     return rn.run_now(['console-password', '--stdin'], stdin_text=pw + '\n')
 
 
+def _window_offer(rn: Runumm, body: dict) -> dict:
+    if body.get('answer') == 'no':
+        save_prefs(window_offer='no')
+    return {'ok': True}
+
+
+def reopen_in_window(rn: Runumm) -> None:
+    """Start a Manager for this folder in its own window, and end this one.
+    The note of this Manager goes first, so the new one does not find it."""
+    time.sleep(0.5)                       # the page gets its answer
+    folder = rn.folder
+    try:
+        (folder / '.pids' / 'manager.json').unlink()
+    except OSError:
+        pass
+    vpy = venv_python(folder)
+    cmd = [str(vpy) if vpy.exists() else sys.executable, str(folder / 'umm_manager.py'),
+           '--folder', str(folder)] + (['--config', rn.config] if rn.config else [])
+    log = folder / '.pids' / 'manager.log'
+    try:
+        out = open(log, 'ab')
+    except OSError:
+        out = subprocess.DEVNULL
+    kw = {'start_new_session': True} if sys.platform != 'win32' else {}
+    subprocess.Popen(cmd, cwd=str(folder), stdin=subprocess.DEVNULL, stdout=out,
+                     stderr=subprocess.STDOUT, **kw, **NO_WINDOW)
+    os._exit(0)
+
+
+REOPEN = {'do': reopen_in_window}     # tests put something harmless here
+
+
 POST_NOW = {
     '/api/set': _set,
     '/api/copy': _copy,
@@ -896,6 +1106,10 @@ POST_NOW = {
     '/api/console-password': _console_password,
     '/api/mode': lambda rn, body: rn.set_mode(str(body.get('mode'))),
     '/api/edit-local': lambda rn, body: rn.edit_local(),
+    '/api/edit-file': lambda rn, body: rn.edit_file(str(body.get('name') or '')),
+    '/api/file': lambda rn, body: rn.save_file(str(body.get('name') or ''), body.get('text'),
+                                               str(body.get('stamp') or '')),
+    '/api/window-offer': _window_offer,
 }
 
 
@@ -936,6 +1150,7 @@ def main() -> None:
     folder = Path(args.folder).expanduser().resolve()
     if not (folder / 'umm_ctl.py').exists():
         p.error(f"{folder} is not a UMM folder (no umm_ctl.py)")
+    BROWSER_CHOSEN['yes'] = bool(args.browser or args.no_browser)
     if args.install_window:
         sys.exit(install_window(folder))
     if args.install_desktop:
