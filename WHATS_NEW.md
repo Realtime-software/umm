@@ -132,6 +132,14 @@ Startup Guide, section 1.6, has the details.
   chess-speech` makes the chess demo say "White check", "Black check" and
   who has won, with five relay rules whose words are in umm.conf; a
   timer makes an alarm clock (Startup Guide, section 3.5; Vol 2, 8.16).
+- **Relay rules that replace a message** (RelayReplace, 21,107): the
+  same two Msgs as a RelayRequest, but the second is sent as written, and
+  none of the caught message's fields come along unless the rule copies
+  them: `Char[1002] copy`, `Int[index] <- Int[1001]` (converted between
+  types), or `{Char[1002]}` inside a text, as in `Char[text] "Played
+  {Char[1002]}"`. A rule whose field is missing sends nothing. The relay's
+  tab chooses the kind and marks each rule; stopping a group cancels both
+  kinds. The chess speech rules use it (Vol 2, 8.14).
 - **A daily timer can send a sequence.** With `Int[days]` and several
   Msgs, the timer sends them in turn once a day, each after the UTime
   written before it, then waits for the same time the next day: an alarm

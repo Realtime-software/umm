@@ -78,6 +78,8 @@ TLV_SEALED    = 21   # Sealed: fields encrypted with a named key (security stage
 MWORD_NONE         = 0
 META_NONE          = 0            # meta absent — always matches
 MWORD_IGNORE_MATCH = 0xFFFFFFFF   # subscription TLV only — skip this positional slot, always passes
+MWORD_COPY         = 0xFFFFFFFE   # a relay's RelayReplace template only: copy this field from
+                                  # the message caught (value: its type(4) + meta(4))
 
 
 # ── padding helper ───────────────────────────────────────────────────────────

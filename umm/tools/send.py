@@ -106,7 +106,8 @@ if sys.platform == 'win32':
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from umm.agent import UMMAgent, UMMConnectionError
-from umm.core.tlv import TLV, TLVBuffer, TLV_MSG, TLV_SUBSPEC, TLV_TERM, TLV_INT, MWORD_NONE, MWORD_IGNORE_MATCH
+from umm.core.tlv import (TLV, TLVBuffer, TLV_MSG, TLV_SUBSPEC, TLV_TERM, TLV_INT, MWORD_NONE,
+                          MWORD_IGNORE_MATCH, MWORD_COPY)
 from umm.core.messages import MType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag, UMMSubType, Channel
 from umm.core.registry import registry
 from umm.core.meta import meta_registry
@@ -168,6 +169,29 @@ def _parse_meta_token(token: str, type_id: int) -> int:
     # Unknown name — warn and return 0
     print(f"  WARNING: Unknown meta name '{token}' for type_id={type_id} — using 0")
     return 0
+
+
+def _copy_source(token: str) -> Tuple[int, int]:
+    """(type_id, meta) of 'Type[meta]', the field a copy is taken from; a
+    meta name must be known (a wrong 0 would copy the wrong field)."""
+    import re as _re
+    m = _re.fullmatch(r'(\w+)(?:\[([^\]]*)\])?', token)
+    h = None
+    if m:
+        h = registry.get_by_name(m.group(1)) or next(
+            (x for x in registry if x.TYPE_NAME.lower() == m.group(1).lower()), None)
+    if h is None:
+        raise ValueError(f"'<- {token}': give the field to copy from as Type[meta], "
+                         f"such as Char[1002] or Int[index]")
+    tok = (m.group(2) or '').strip()
+    if not tok:
+        return h.TYPE_ID, 0
+    if tok.isdigit():
+        return h.TYPE_ID, int(tok)
+    for n, name in meta_registry.entries_for_type(h.TYPE_ID):
+        if name.lower() == tok.lower():
+            return h.TYPE_ID, n
+    raise ValueError(f"'<- {token}': unknown meta name '{tok}' for {h.TYPE_NAME}: give its number")
 
 
 def parse_tlv_args(args: List[str]) -> List[TLV]:
@@ -293,6 +317,26 @@ def parse_tlv_args(args: List[str]) -> List[TLV]:
             tlvs.append(TLV(type_id=handler.TYPE_ID, value=b'', match=MWORD_IGNORE_MATCH,
                             meta=meta))
             print(f"    {type_name} ignore")
+            continue
+
+        # A relay's RelayReplace: 'Type[meta] copy' takes the caught message's
+        # field of the same type and meta; 'Type[meta] <- Type[meta]' another
+        if i < len(args) and args[i] in ('copy', '<-'):
+            if args[i] == 'copy':
+                src_type, src_meta = handler.TYPE_ID, meta
+                i += 1
+            else:
+                if i + 1 >= len(args):
+                    raise ValueError(f"'{type_name} <-' needs the field to copy from, "
+                                     f"such as Char[1002]")
+                src_type, src_meta = _copy_source(args[i + 1])
+                i += 2
+            if meta_token and not meta and meta_token.strip() and not meta_token.strip().isdigit():
+                raise ValueError(f"unknown meta name '{meta_token}' for {type_name}: "
+                                 f"give its number")
+            tlvs.append(TLV(type_id=handler.TYPE_ID, value=struct.pack('!II', src_type, src_meta),
+                            match=MWORD_COPY, meta=meta))
+            print(f"    {raw_name} <- copied from T{src_type}[{src_meta}]")
             continue
 
         # Check for operator

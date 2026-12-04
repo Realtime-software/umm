@@ -35,6 +35,8 @@ startup_msg = 5100,101 Int[index] 0 Bool true
 startup_msg   = Relay,RelayRequest Msg{2000,105} Msg{5100,101 Int[index] 0 Bool false}
 startup_msg_2 = 21,101 Msg{2000,105} Msg{5100,101 Int[index] 1 Bool false}
 startup_msg_3 = 5100,103
+startup_msg_4 = Relay,RelayReplace Msg{2000,103} Msg{24,101 Char[text] "{Char[1002]}"}
+startup_msg_5 = 21,107 Msg{2000,105} Msg{24,101 Char[text] "New game"}
 stop_msg      = 5100,101 Int[index] 0 Bool false
 
 [group.keep]
@@ -67,7 +69,9 @@ class MessageGroupTest(unittest.TestCase):
         self.assertEqual(self.cfg.groups['rules'].stop_lines(), [
             '5100,101 Int[index] 0 Bool false',
             'Relay,RelayCancel Msg{2000,105} Msg{5100,101 Int[index] 0 Bool false}',
-            '21,103 Msg{2000,105} Msg{5100,101 Int[index] 1 Bool false}'])
+            '21,103 Msg{2000,105} Msg{5100,101 Int[index] 1 Bool false}',
+            'Relay,RelayCancel Msg{2000,103} Msg{24,101 Char[text] "{Char[1002]}"}',
+            '21,103 Msg{2000,105} Msg{24,101 Char[text] "New game"}'])
         self.assertEqual(self.cfg.groups['keep'].stop_lines(), [])
         self.assertEqual(self.cfg.groups['lamps'].stop_lines(), [])
 

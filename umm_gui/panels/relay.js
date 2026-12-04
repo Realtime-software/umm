@@ -1,16 +1,17 @@
 /* The relay's panel: the rules in place, adding one as a pattern and a
-   template, and taking one away. */
+   template (passed on, or a replacement), and taking one away. */
 UMM.panel({
   name: 'relay',
   what: ['Relay'],
-  handles: [101, 103, 104],
+  handles: [101, 103, 104, 107],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
     const R = agent.mtype;
     el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
       <p class="sub">Catches messages and sends them on as other messages. A rule is two messages: what to
-      catch (with any tests on its fields), and what to send instead. The fields of the message caught are
-      carried over; the second message's fields replace or add to them.</p></div>`));
+      catch (with any tests on its fields), and what to send instead. A rule that <b>passes it on</b> carries the
+      caught message's fields over, the second message's fields replacing or adding to them; a rule that
+      <b>replaces it</b> sends the second message as written, with only the fields it copies.</p></div>`));
     const cards = h('<div class="cards"></div>'); el.appendChild(cards);
 
     const add = h(`<div class="card wide"><h3>Add a rule</h3>
@@ -21,6 +22,12 @@ UMM.panel({
       <p class="hint" style="margin:-4px 0 8px">Each is <code>mtype,subtype</code>, as numbers or names (<code>Pump,PumpCommand</code>), with the channel as a third number if it
       is not 1: <code>5001,102,7</code> catches 5001,102 on channel 7 (where a bridge puts what it brings in). In Catch,
       subtype 0 is any subtype and channel 0 any channel; in Send instead, subtype 0 keeps the one that arrived.</p>
+      <div class="field"><label for="rk">Kind</label>
+        <select id="rk"><option value="101">Pass it on: its fields, with these values set (RelayRequest)</option>
+        <option value="107">Replace it: send only this message (RelayReplace)</option></select></div>
+      <p class="hint kindhint" style="margin:-4px 0 8px;display:none">In a replacement, <code>Char[1002] copy</code> copies the caught
+      message's field, <code>Char[text] &lt;- Char[1002]</code> copies one field into another, and <code>{Char[1002]}</code> in a text
+      puts that field's value in it: <code>24,101 Char[text] "White played {Char[1002]}"</code>.</p>
       <div class="field"><label for="rs">For how long (seconds, empty = until cancelled)</label>
         <input id="rs" class="mono" style="max-width:12em"></div>
       <div class="line"></div>
@@ -30,9 +37,15 @@ UMM.panel({
     const line = () => {
       const p = add.querySelector('#rp').value.trim(), t = add.querySelector('#rt').value.trim();
       const secs = add.querySelector('#rs').value.trim();
-      return p && t ? `${R},101 Msg{${p}} Msg{${t}}` + (secs ? ` Int ${secs}` : '') : '';
+      const kind = add.querySelector('#rk').value;
+      return p && t ? `${R},${kind} Msg{${p}} Msg{${t}}` + (secs ? ` Int ${secs}` : '') : '';
     };
-    add.addEventListener('input', () => { add.querySelector('.line').textContent = line() || 'Write both messages.'; });
+    const shown = () => {
+      add.querySelector('.line').textContent = line() || 'Write both messages.';
+      add.querySelector('.kindhint').style.display = add.querySelector('#rk').value === '107' ? '' : 'none';
+    };
+    add.addEventListener('input', shown);
+    add.addEventListener('change', shown);
     add.querySelector('.line').textContent = 'Write both messages.';
     add.querySelector('button').onclick = async () => {
       const l = line(), res = add.querySelector('.res');
@@ -42,8 +55,8 @@ UMM.panel({
     };
 
     const list = h(`<div class="card wide"><h3>Rules in place</h3>
-      <table class="tbl"><thead><tr><th>Ref</th><th>Catch</th><th>Send as</th><th>Left</th><th></th></tr></thead>
-      <tbody><tr><td colspan="5" class="hint">Asking the relay…</td></tr></tbody></table>
+      <table class="tbl"><thead><tr><th>Ref</th><th>Catch</th><th></th><th>Send as</th><th>Left</th><th></th></tr></thead>
+      <tbody><tr><td colspan="6" class="hint">Asking the relay…</td></tr></tbody></table>
       <div class="br"><button class="btn sm">Ask again</button></div></div>`);
     cards.appendChild(list);
     const body = list.querySelector('tbody');
@@ -53,10 +66,11 @@ UMM.panel({
     ctx.subscribe(R, 105, [], msg => {
       let doc = {}; try { doc = JSON.parse(msg.get('Char') || '{}'); } catch {}
       const relays = doc.relays || [];
-      body.innerHTML = relays.length ? '' : '<tr><td colspan="5" class="hint">No rules.</td></tr>';
+      body.innerHTML = relays.length ? '' : '<tr><td colspan="6" class="hint">No rules.</td></tr>';
       for (const r of relays) {
         const tr = h(`<tr><td class="mono">${esc(r.ref)}</td>
           <td class="mono">${esc(head(r.channel, r.mtype, r.subtype))} ${esc(r.tests || '')}</td>
+          <td><span class="pill${r.replace ? ' on' : ''}" title="${r.replace ? 'sends only the message written, with the fields it copies' : 'passes the caught fields on'}">${r.replace ? 'replace' : 'pass on'}</span></td>
           <td class="mono">${esc(head(r.to_channel, r.to_mtype, r.to_subtype))} ${esc(r.values || '')}</td>
           <td>${r.seconds_left == null ? '' : esc(r.seconds_left + ' s')}</td>
           <td><button class="btn sm d">Cancel</button></td></tr>`);

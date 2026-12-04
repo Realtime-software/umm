@@ -252,7 +252,7 @@ class SpeakerTest(_Base):
         for line in Path(ROOT, 'umm.conf').read_text().splitlines():
             if line.startswith('['):
                 on = line == '[startup.chess-speech]'
-            elif on and line.startswith('Relay,RelayRequest '):
+            elif on and line.startswith('Relay,RelayReplace '):
                 rules.append(line)
         self.assertEqual(len(rules), 5)
         relay = subprocess.Popen([sys.executable, '-m', 'umm.modules.relay'], cwd=ROOT,
@@ -265,7 +265,7 @@ class SpeakerTest(_Base):
         import io
         for r in rules:
             with contextlib.redirect_stdout(io.StringIO()):
-                self.w.send(21, 101, send.parse_message(r)[2])
+                self.w.send(21, 107, send.parse_message(r)[2])
         time.sleep(0.5)
         I = IntType()
         # white (0) moved and gives check: black is in check

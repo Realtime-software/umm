@@ -591,7 +591,7 @@ class GroupDef:
 
     def stop_lines(self) -> List[str]:
         """What stopping the group sends: its stop_msg lines, then a
-        RelayCancel for each RelayRequest it sent at start-up."""
+        RelayCancel for each RelayRequest or RelayReplace it sent at start-up."""
         lines = [m.raw_line for m in self.stop_messages]
         if self.cancel_relays:
             lines += [c for c in (_cancel_line(m.raw_line) for m in self.startup_messages) if c]
@@ -2284,11 +2284,11 @@ def _message_group(cfg: Config, name: Optional[str]) -> Optional['GroupDef']:
 
 
 def _cancel_line(line: str) -> Optional[str]:
-    """The RelayCancel that undoes a RelayRequest line, else None."""
-    m = re.match(r'\s*(Relay|21)\s*,\s*(RelayRequest|101)\b', line)
+    """The RelayCancel that undoes a RelayRequest or RelayReplace line, else None."""
+    m = re.match(r'\s*(Relay|21)\s*,\s*(RelayRequest|RelayReplace|101|107)\b', line)
     if not m:
         return None
-    sub = 'RelayCancel' if m.group(2) == 'RelayRequest' else '103'
+    sub = '103' if m.group(2).isdigit() else 'RelayCancel'
     return f"{m.group(1)},{sub}" + line[m.end():]
 
 

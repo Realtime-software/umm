@@ -30,6 +30,21 @@ A relay changes no value it cannot see: a Sealed field is a field like any
 other, and a template cannot reach inside it.  (Sent on under another mtype
 or subtype, a sealed field cannot be opened, as sealing binds it to them.)
 
+RelayReplace (107) takes the same two Msgs, but sends the second as it is
+written and nothing else: none of the caught message's fields come along
+unless the rule copies them.  A field written 'copy' is copied from the
+caught message's field of the same type and meta word; 'Type[meta] <-
+Type[meta]' copies another field into it (converted, if the types differ);
+and '{Type[meta]}' in a Char value is replaced by that field, as text:
+
+    Relay,RelayReplace Msg{2000,103 Int[1001] 0 Int[1002] 1}
+                       Msg{24,101 Char[text] "Black check after {Char[1002]}"}
+    Relay,RelayReplace Msg{5000,102} Msg{5100,101 Int[index] 0 Bool <- Bool[alarm]}
+
+A rule whose caught message lacks a field it copies sends nothing (and the
+log says why).  '{name}' is a meta name the relay knows, of any type;
+'{{' and '}}' are braces.
+
 An unnamed Int is how long the relay lasts, in seconds (0 or none: until
 cancelled).  The older form, a relay given by named Ints (Int[mtype],
 Int[to-mtype] ...), is refused, with the same relay as two messages.
@@ -45,8 +60,10 @@ sends each time the relay attaches, so they come back after a restart::
 The messages:
 
     101 RelayRequest  in   two Msgs · [Int seconds] (0 / none = until cancelled)
+    107 RelayReplace  in   the same, but the second Msg is all that is sent
     102 RelayAck      out  Int reference · the two Msgs
     103 RelayCancel   in   Int reference, or the two Msgs as in the request
+                           (of either kind)
     104 Status        in   —
     105 StatusReply   out  Char JSON: the relays
     106 RelayRefused  out  Char why (not two Msgs, no mtype, the same mtype, a bad
@@ -72,8 +89,10 @@ Running standalone::
 from __future__ import annotations
 
 import collections
+import dataclasses
 import json
 import logging
+import re
 import struct
 import sys
 import threading
@@ -89,12 +108,13 @@ from ..core.messages import MType, MsgFlag, UMMMsg
 from ..core.meta import (INT_META_CHANNEL, INT_META_MTYPE, INT_META_SUBTYPE,
                          INT_META_TO_CHANNEL, INT_META_TO_MTYPE, INT_META_TO_SUBTYPE)
 from ..core.registry import registry
-from ..core.tlv import TLV, TLVBuffer, TLV_INT, TLV_MSG, TLV_STRING, decode_all
+from ..core.tlv import (TLV, TLVBuffer, TLV_INT, TLV_MSG, TLV_STRING, MWORD_COPY,
+                        decode_all)
 from ..mixins import HeartbeatMixin, ShutdownMixin, VersionMixin
 
 logger = logging.getLogger(__name__)
 
-ST_REQUEST, ST_ACK, ST_CANCEL, ST_STATUS, ST_STATUS_REPLY, ST_REFUSED = range(101, 107)
+ST_REQUEST, ST_ACK, ST_CANCEL, ST_STATUS, ST_STATUS_REPLY, ST_REFUSED, ST_REPLACE = range(101, 108)
 
 # The retired form's named Ints, recognised only to say how to write them now
 OLD_FIELDS = {INT_META_CHANNEL: 'channel', INT_META_MTYPE: 'mtype',
@@ -113,13 +133,25 @@ class Spec:
     to_subtype: Optional[int] = None     # None = as it arrived
     match:      bytes = b''              # tests on the content (encoded fields)
     template:   bytes = b''              # values to set (encoded fields)
+    replace:    bool = False             # RelayReplace: send the template, and only it
 
     def check(self) -> Optional[str]:
         """Why this relay is refused, or None."""
         if not self.mtype or not self.to_mtype:
             return "both messages need an mtype"
-        if any(t.match for t in self.template_fields()):
-            return "the second message's fields are values to send, not tests"
+        for t in self.template_fields():
+            if t.match == MWORD_COPY:
+                if not self.replace:
+                    return ("a field copied from the message caught ('copy' or '<-') "
+                            "is for RelayReplace, not RelayRequest")
+                if len(t.value) != 8:
+                    return "a copied field must name the field it is copied from"
+            elif t.match:
+                return "the second message's fields are values to send, not tests"
+            elif self.replace and t.type_id == TLV_STRING:
+                why = check_text(t.value.rstrip(b'\x00').decode('utf-8', 'replace'))
+                if why:
+                    return why
         if not 0 <= self.channel <= 255:
             return f"the channel caught on, {self.channel}, is not 0-255"
         if not 1 <= self.to_channel <= 255:
@@ -169,12 +201,156 @@ class Spec:
                 used.add(k)
         return out
 
+    def build(self, fields: List[TLV]) -> Tuple[Optional[List[TLV]], str]:
+        """RelayReplace: the template, its copies and text filled from the
+        caught message's fields; (None, why) if one is missing."""
+        out = []
+        for t in self.template_fields():
+            if t.match == MWORD_COPY:
+                src_type, src_meta = struct.unpack('!II', t.value[:8])
+                f = _field(fields, src_type, src_meta)
+                if f is None:
+                    return None, f"the message caught has no {_name(src_type, src_meta)} to copy"
+                v = _convert(f, t.type_id)
+                if v is None:
+                    return None, (f"cannot copy {_name(src_type, src_meta)} into "
+                                  f"{_name(t.type_id, t.meta)}")
+                out.append(TLV(type_id=t.type_id, value=v, meta=t.meta))
+            elif t.type_id == TLV_STRING and b'{' in t.value:
+                text, why = fill_text(t.value.rstrip(b'\x00').decode('utf-8', 'replace'), fields)
+                if why:
+                    return None, why
+                out.append(TLV(type_id=TLV_STRING, value=text.encode('utf-8') + b'\x00',
+                               meta=t.meta))
+            else:
+                out.append(t)
+        return out, ''
+
     def text(self) -> str:
         st = f",{self.to_subtype}" if self.to_subtype is not None else ''
         m = f" {fields_text(self.match_fields())}" if self.match else ''
         t = f" {fields_text(self.template_fields())}" if self.template else ''
-        return (f"{self.channel}:{self.mtype},{self.subtype}{m} → "
+        arrow = '⇒ (only)' if self.replace else '→'
+        return (f"{self.channel}:{self.mtype},{self.subtype}{m} {arrow} "
                 f"{self.to_channel}:{self.to_mtype}{st}{t}")
+
+
+# -- RelayReplace: fields copied from the caught message ------------------------
+
+_PLACE = re.compile(r'\{\{|\}\}|\{([A-Za-z][\w-]*)(?:\[([\w-]*)\])?\}')
+
+
+def _name(type_id: int, meta: int) -> str:
+    from ..core.meta import meta_registry
+    h = registry.get_by_id(type_id)
+    tn = h.TYPE_NAME if h else f'T{type_id}'
+    return tn + (f"[{meta_registry.name(type_id, meta) or meta}]" if meta else '')
+
+
+def _field(fields: List[TLV], type_id: Optional[int], meta: int,
+           meta_name: str = '') -> Optional[TLV]:
+    """The first caught field of this type and meta word (type None: any
+    type whose meta word has this name)."""
+    from ..core.meta import meta_registry
+    for f in fields:
+        if type_id is None:
+            if f.meta and (meta_registry.name(f.type_id, f.meta) or '').lower() == meta_name:
+                return f
+        elif f.type_id == type_id and f.meta == meta:
+            return f
+    return None
+
+
+def _as_text(f: TLV) -> Optional[str]:
+    if f.type_id == TLV_STRING:
+        return f.value.rstrip(b'\x00').decode('utf-8', 'replace')
+    h = registry.get_by_id(f.type_id)
+    try:
+        return h.to_text(h.unpack(f.value)) if h else None
+    except Exception:
+        return None
+
+
+def _convert(f: TLV, type_id: int) -> Optional[bytes]:
+    """The caught field's value as a value of type_id."""
+    if f.type_id == type_id:
+        return f.value
+    text = _as_text(f)
+    h = registry.get_by_id(type_id)
+    if text is None or h is None:
+        return None
+    try:
+        return h.pack(h.from_text(text))
+    except Exception:
+        pass
+    try:                                    # 95.5 into an Int: rounded
+        return h.pack(h.from_text(str(round(float(text)))))
+    except Exception:
+        return None
+
+
+def _placeholder(m) -> Tuple[Optional[int], int, str, str]:
+    """(type_id or None, meta, meta name, why not) for {Type[meta]} / {name}."""
+    from ..core.meta import meta_registry
+    word, meta_tok = m.group(1), m.group(2)
+    h = registry.get_by_name(word) or next(
+        (x for x in registry if x.TYPE_NAME.lower() == word.lower()), None)
+    if h is not None:
+        if not meta_tok:
+            return h.TYPE_ID, 0, '', ''
+        if meta_tok.isdigit():
+            return h.TYPE_ID, int(meta_tok), '', ''
+        for n, name in meta_registry.entries_for_type(h.TYPE_ID):
+            if name.lower() == meta_tok.lower():
+                return h.TYPE_ID, n, '', ''
+        return None, 0, '', (f"'{m.group(0)}': the relay does not know the meta name "
+                             f"'{meta_tok}' - give its number, {{{h.TYPE_NAME}[N]}}")
+    if meta_tok is not None:
+        return None, 0, '', f"'{m.group(0)}': '{word}' is not a field type"
+    known = any(name.lower() == word.lower() for _, entries in _all_meta_names()
+                for _, name in entries)
+    if not known:
+        return None, 0, '', (f"'{m.group(0)}': '{word}' is not a meta name the relay knows - "
+                             f"write it as {{Type[number]}}, such as {{Char[1002]}} "
+                             f"(and {{{{ for a brace)")
+    return None, 0, word.lower(), ''
+
+
+def _all_meta_names():
+    from ..core.meta import meta_registry
+    for h in registry:
+        yield h.TYPE_ID, list(meta_registry.entries_for_type(h.TYPE_ID))
+
+
+def check_text(text: str) -> str:
+    """Why a RelayReplace Char value's {placeholders} cannot be filled, or ''."""
+    for m in _PLACE.finditer(text):
+        if m.group(1):
+            why = _placeholder(m)[3]
+            if why:
+                return why
+    return ''
+
+
+def fill_text(text: str, fields: List[TLV]) -> Tuple[str, str]:
+    """The text with each {Type[meta]} / {name} replaced by the caught
+    field's value; ('', why) if one is missing."""
+    missing = []
+
+    def sub(m):
+        if not m.group(1):
+            return m.group(0)[0]                    # {{ or }}
+        type_id, meta, meta_name, why = _placeholder(m)
+        f = None if why else _field(fields, type_id, meta, meta_name)
+        v = _as_text(f) if f is not None else None
+        if v is None:
+            missing.append(m.group(0))
+            return ''
+        return v
+    out = _PLACE.sub(sub, text)
+    if missing:
+        return '', f"the message caught has nothing for {', '.join(missing)}"
+    return out, ''
 
 
 _OPS = {1: '!=', 2: '>', 3: '<', 4: '>=', 5: '<=', 6: 'contains', 18: 'word', 0xFFFFFFFF: 'ignore'}
@@ -192,6 +368,10 @@ def fields_text(fields: List[TLV]) -> str:
             value = h.to_text(h.unpack(t.value)) if h and t.value else t.value.hex()
         except Exception:
             value = t.value.hex()
+        if t.match == MWORD_COPY and len(t.value) == 8:
+            src = _name(*struct.unpack('!II', t.value[:8]))
+            out.append(f"{name}{meta} copy" if src == name + meta else f"{name}{meta} <- {src}")
+            continue
         op = _OPS.get(t.match, f'{{{t.match}}}' if t.match else '')
         out.append(' '.join(x for x in (name + meta, op, value) if x))
     return ' '.join(out)
@@ -220,7 +400,7 @@ def old_form(got: Dict[str, int]) -> str:
             f"give it as two messages, what to catch and what to send: {new}")
 
 
-def parse_fields(fields: List[TLV]) -> Request:
+def parse_fields(fields: List[TLV], replace: bool = False) -> Request:
     """The relay a request's fields name - two Msgs - and its unnamed Int
     (seconds; 0 = until cancelled)."""
     old: Dict[str, int] = {}
@@ -259,11 +439,11 @@ def parse_fields(fields: List[TLV]) -> Request:
                         # 0 keeps the subtype it arrived with (0 is "any" in a
                         # subscription, never a subtype to send as)
                         to_subtype=tst or None, match=msgs[0].value[12:],
-                        template=msgs[1].value[12:]), seconds)
+                        template=msgs[1].value[12:], replace=replace), seconds)
 
 
-def parse_request(msg: UMMMsg) -> Request:
-    return parse_fields(decode_all(msg.tdata.value) if msg.tdata.value else [])
+def parse_request(msg: UMMMsg, replace: bool = False) -> Request:
+    return parse_fields(decode_all(msg.tdata.value) if msg.tdata.value else [], replace)
 
 
 def capability(mtype: int, name: str):
@@ -283,6 +463,14 @@ def capability(mtype: int, name: str):
                         'what to catch (mtype,subtype[,channel] and tests on its fields) '
                         'and what to send (mtype,subtype[,channel] and values to set); and '
                         'an unnamed Int seconds (optional).',
+                        'in', input_tlvs=msgs + [i('seconds', 'For this long (0 = until '
+                                                              'cancelled).')],
+                        response_subtype=ST_ACK),
+            SubtypeSpec(ST_REPLACE, 'RelayReplace', 'Replace these messages: two Msgs - '
+                        'what to catch, and the message to send instead, as written: none '
+                        'of the caught fields come along but those it copies (Type[meta] '
+                        'copy, Type[meta] <- Type[meta], {Type[meta]} in a Char); and an '
+                        'unnamed Int seconds (optional).',
                         'in', input_tlvs=msgs + [i('seconds', 'For this long (0 = until '
                                                               'cancelled).')],
                         response_subtype=ST_ACK),
@@ -318,7 +506,8 @@ class Relay:
         left = None if self.expires is None else max(0, round(self.expires - time.monotonic()))
         d = {'ref': self.ref, 'channel': s.channel, 'mtype': s.mtype, 'subtype': s.subtype,
              'to_channel': s.to_channel, 'to_mtype': s.to_mtype,
-             'to_subtype': s.to_subtype, 'origin': self.origin, 'seconds_left': left}
+             'to_subtype': s.to_subtype, 'origin': self.origin, 'seconds_left': left,
+             'replace': s.replace}
         if s.match:
             d['tests'] = fields_text(s.match_fields())
         if s.template:
@@ -343,6 +532,7 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         a = self.agent
         a.connect()
         a.register_request(self.mtype, ST_REQUEST, self._on_request)
+        a.register_request(self.mtype, ST_REPLACE, self._on_replace)
         a.register_request(self.mtype, ST_CANCEL, self._on_cancel)
         a.register_request(self.mtype, ST_STATUS, self._on_status)
         register_capability_handler(a, capability(self.mtype, self.args.name))
@@ -392,16 +582,18 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
             return r
 
     def cancel(self, spec: Optional[Spec], ref: int = 0) -> bool:
+        """Cancel by reference, or by the two Msgs: a relay of either kind
+        (RelayRequest or RelayReplace) with them."""
         with self._lock:
             if spec is None:
-                spec = next((k for k, r in self._relays.items() if r.ref == ref), None)
-            r = self._relays.get(spec) if spec is not None else None
-            if r is None:
-                return False
-            self._deactivate(r)
-            del self._relays[spec]
-            logger.info("Stopped relaying %s", spec.text())
-            return True
+                specs = [k for k, r in self._relays.items() if r.ref == ref]
+            else:
+                specs = [k for k in (spec, dataclasses.replace(spec, replace=not spec.replace))
+                         if k in self._relays]
+            for k in specs:
+                self._deactivate(self._relays.pop(k))
+                logger.info("Stopped relaying %s", k.text())
+            return bool(specs)
 
     def _housekeeping(self) -> None:
         while True:
@@ -422,12 +614,17 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         # send) may get the same attach slot and message number again.
         tm = (msg.tm.secs, msg.tm.ms) if msg.tm else None
         ident = (msg.origin.router, msg.origin.id, msg.msg_id, tm,
-                 s.to_channel, s.to_mtype, to_subtype, s.template)
+                 s.to_channel, s.to_mtype, to_subtype, s.template, s.replace)
         if ident in self._recent:
             return
         self._recent.append(ident)
         tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
-        if s.template:
+        if s.replace:
+            tlvs, why = s.build(tlvs)
+            if tlvs is None:
+                logger.info("Not sent (%s): %s", s.text(), why)
+                return
+        elif s.template:
             tlvs = s.apply(tlvs)
         await self.agent._async_send(s.to_mtype, to_subtype, tlvs or None,
                                      msg.flags & int(MsgFlag.RELAY_TIER),
@@ -441,8 +638,11 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                                [TLV(type_id=TLV_STRING, value=why.encode() + b'\x00')],
                                channel=reply_channel(msg))
 
-    async def _on_request(self, msg: UMMMsg) -> None:
-        req = parse_request(msg)
+    async def _on_replace(self, msg: UMMMsg) -> None:
+        await self._on_request(msg, replace=True)
+
+    async def _on_request(self, msg: UMMMsg, replace: bool = False) -> None:
+        req = parse_request(msg, replace)
         spec = req.spec
         why = req.error or ("give two Msgs - what to catch, and what to send"
                             if spec is None else spec.check())

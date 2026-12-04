@@ -38,12 +38,12 @@ sys.path.insert(0, HERE)
 from umm.core.messages import MsgFlag                             # noqa: E402
 from umm.core.meta import (INT_META_MTYPE, INT_META_TO_MTYPE,     # noqa: E402
                            INT_META_CHANNEL, INT_META_TO_CHANNEL, INT_META_TO_SUBTYPE)
-from umm.core.tlv import (TLV, TLV_INT, TLV_ROUTER_ID, decode_all,   # noqa: E402
+from umm.core.tlv import (TLV, TLV_INT, TLV_ROUTER_ID, TLV_STRING, decode_all,   # noqa: E402
                           META_SOURCE_ROUTER)
 from umm.modules.relay import (ST_REQUEST, ST_ACK, ST_CANCEL,     # noqa: E402
                                ST_STATUS, ST_STATUS_REPLY, ST_REFUSED)
 from umm.types._base import MatchOp                               # noqa: E402
-from umm.types.builtin import IntType                             # noqa: E402
+from umm.types.builtin import FloatType, IntType                  # noqa: E402
 
 from test_bridge import _BridgeFixture, _ints, _i, SETTLE         # noqa: E402
 from test_slow_subscriber import _wait_until                      # noqa: E402
@@ -228,14 +228,15 @@ class RelayTests(_BridgeFixture):
         time.sleep(1.0)
         self.assertEqual(moved, [], "relayed after RelayCancel")
 
-    def ask(self, *lines):
-        """RelayRequests written as for the send tool; the acks."""
+    def ask(self, *lines, subtype=None):
+        """RelayRequests (or, with subtype=107, RelayReplaces) written as for
+        the send tool; the acks."""
         acks = []
         asker = self.agent(self.ra, 'Asker')
         asker.register(RELAY, ST_ACK, acks.append)
         time.sleep(0.3)
         for line in lines:
-            asker.send(RELAY, ST_REQUEST, _req(line))
+            asker.send(RELAY, subtype or ST_REQUEST, _req(line))
         self.assertTrue(_wait_until(lambda: len(acks) == len(lines), SETTLE))
         time.sleep(0.3)
         return asker, acks
@@ -282,6 +283,47 @@ class RelayTests(_BridgeFixture):
         time.sleep(0.5)
         self.assertEqual([(m.subtype, m.channel, _fields(m)) for m in got],
                          [(7, 4, [(6, 0, 95.0), (2, 0, 1), (7, 2, True)])])
+
+    def test_replace_sends_only_what_it_says(self):
+        # the caught message's fields stay behind, but for those copied:
+        # 'copy', '<-' (converted), and {Type[meta]} in a text
+        self.relay(self.ra)
+        asker, _ = self.ask('Msg{5000,102 Float >= 90} Msg{5101,7 Char[text] "level {Float} at {Char[1002]}, {{ok}}" '
+                            'Int <- Float Char[1002] copy Bool[alarm] true}', subtype=107)
+        got = self.watch(self.ra, 5101, channel=1, name='W')
+        pub = self.agent(self.ra, 'Pub')
+        time.sleep(0.5)
+        pub.send(5000, 102, [FloatType().make_tlv(95.5), _i(1),
+                             TLV(type_id=TLV_STRING, value=b'tank A\x00', meta=1002)])
+        pub.send(5000, 102, [FloatType().make_tlv(96.0), _i(2)])    # no Char[1002]: not sent
+        self.assertTrue(_wait_until(lambda: got, SETTLE))
+        time.sleep(0.8)
+        self.assertEqual([(m.subtype, _fields(m)) for m in got],
+                         [(7, [(8, 11, 'level 95.5 at tank A, {ok}'), (2, 0, 96),
+                               (8, 1002, 'tank A'), (7, 2, True)])])
+        # RelayCancel with the two Msgs cancels a replacement too
+        asker.send(RELAY, ST_CANCEL, _req('Msg{5000,102 Float >= 90} Msg{5101,7 Char[text] '
+                                          '"level {Float} at {Char[1002]}, {{ok}}" Int <- Float '
+                                          'Char[1002] copy Bool[alarm] true}'))
+        time.sleep(0.5)
+        got.clear()
+        pub.send(5000, 102, [FloatType().make_tlv(97.0),
+                             TLV(type_id=TLV_STRING, value=b'x\x00', meta=1002)])
+        time.sleep(1.0)
+        self.assertEqual(got, [], "replaced after RelayCancel by its Msgs")
+
+    def test_replace_refusals(self):
+        self.relay(self.ra)
+        refused = []
+        asker = self.agent(self.ra, 'Asker')
+        asker.register(RELAY, ST_REFUSED, refused.append)
+        time.sleep(0.3)
+        asker.send(RELAY, ST_REQUEST, _req('Msg{5000,102} Msg{5101,7 Char[1002] copy}'))
+        asker.send(RELAY, 107, _req('Msg{5000,102} Msg{5101,7 Char[text] "{nosuchname}"}'))
+        self.assertTrue(_wait_until(lambda: len(refused) == 2, SETTLE))
+        why = ' | '.join(_text(m) for m in refused)
+        self.assertIn('is for RelayReplace', why)
+        self.assertIn('{Type[number]}', why)
 
     def test_msg_form_ack_cancel_and_refusals(self):
         self.relay(self.ra)

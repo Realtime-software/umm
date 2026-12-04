@@ -27,7 +27,7 @@ Sends:
 
 A relay rule makes any message speak, with no code:
 
-    Relay,RelayRequest Msg{2000,103 Int[1001] 0 Int[1002] 1}
+    Relay,RelayReplace Msg{2000,103 Int[1001] 0 Int[1002] 1}
                        Msg{Speaker,Say Char[text] "Black check"}
 
 What is said or played waits its turn: one at a time, at most 20 waiting
