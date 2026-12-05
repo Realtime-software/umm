@@ -27,7 +27,7 @@ The worker searches and sends the proposal. Latest-position-wins: if a
 new authoritative position arrives mid-search the result is discarded
 (stale-FEN check before sending).
 
-Requires: python-chess (see the UMM Startup Guide section 1.1).
+Requires: python-chess (see the UMM Manager Guide, section 1.1).
 """
 
 from __future__ import annotations
@@ -55,7 +55,7 @@ except ImportError:
     print("       refuses, and runs the agents with it).  By hand, into the")
     print("       Python that runs this agent:")
     print(f"       {sys.executable} -m pip install python-chess")
-    print("       See the UMM Startup Guide, sections 1.2 and 1.3.")
+    print("       See the UMM Manager Guide, section 1.2 (or the runumm Reference, 1.4).")
     sys.exit(1)
 
 from umm.agent import UMMAgent

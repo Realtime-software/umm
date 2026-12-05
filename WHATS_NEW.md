@@ -7,7 +7,7 @@ have 1.0.0.
 To upgrade, unzip the new release beside the old one, copy across your
 own files (umm.local.conf, identities.conf and keys/, and any agents or
 .conf files you wrote), then run `./runumm setup` in the new folder. The
-Startup Guide, section 1.6, has the details.
+UMM Manager Guide, section 1.4, has the details.
 
 
 ## 1.3.5 - not yet released
@@ -18,9 +18,21 @@ Startup Guide, section 1.6, has the details.
   leaves UMM running in the background, which was easy to forget: it now
   asks whether to stop UMM and close, close and leave it running, or not
   close. Closed again while it asks, the window closes.
+- **Two manuals in place of the Startup Guide.** The *UMM Manager Guide*
+  does everything with the Manager, with a one-line "From a terminal"
+  pointer where there is one, and starts with A First Session. The
+  *runumm Reference* is the command underneath: every command and option,
+  a machine with no screen, a service that starts UMM at boot, the
+  Manager over SSH, scripts (`--json`, exit codes) and the tests. Its
+  Appendix A lists every command, checked against `runumm help`. The
+  radio's messages moved to Volume 3, Appendix E.
 
 ### Fixed
 
+- **`runumm help nodes` and `runumm help setup`.** `help nodes` said it
+  did not know `nodes`. `help setup` showed the demos' `setup` group, whose
+  name it shares, instead of the command: a command's help now comes
+  first, and an agent or group of the same name is named after it.
 - **The notify agent's settings file on the Files page.** umm_notify said
   "no settings file", and the Manager's Files page did not offer one: it
   listed only files already made. It now lists `notify.local.conf` (and the

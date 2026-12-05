@@ -4284,10 +4284,16 @@ def _cmd_agent_help(args, p) -> None:
     # Load config to find the agent's module
     cfg = load_config(args)
 
-    # 'help start': a command, unless an agent or group has that name
-    if (agent_name in COMMANDS and agent_name not in cfg.agents
-            and not cfg.get_group(agent_name) and agent_name not in cfg.groups):
+    # 'help start': a command first; an agent or group of the same name (the
+    # demos' 'setup' group) is named after it, with how to see its programs
+    if agent_name in COMMANDS:
         _command_help(agent_name, p, cfg)
+        members = cfg.get_group(agent_name)
+        if agent_name in cfg.agents:
+            info(f"'{agent_name}' is also an agent: 'runumm start {agent_name} -- --help' shows its options")
+        elif members:
+            names = ', '.join(a.name for a in members)
+            info(f"'{agent_name}' is also a group: {names}  ('runumm help AGENT' shows each one's options)")
         return
 
     mgroup = _message_group(cfg, agent_name)
@@ -4349,7 +4355,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'needs']
+            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:

@@ -65,6 +65,23 @@ class TestHelp(unittest.TestCase):
         self.assertIn('logs [list|reset]', out)
         self.assertNotIn('Groups:', out)
 
+    def test_every_command_has_help(self):
+        # nodes was missing from the list, so 'help nodes' was unknown
+        code, out = runumm('help', 'nodes')
+        self.assertEqual(code, 0)
+        self.assertIn('runumm nodes', out)
+        self.assertNotIn('Unknown', out)
+
+    def test_a_command_comes_before_a_group_of_its_name(self):
+        # 'setup' is a command and the demos' database group: the command's
+        # help, then the group named, rather than the group's programs' help
+        code, out = runumm('help', 'setup')
+        self.assertEqual(code, 0)
+        self.assertIn('runumm setup', out)
+        self.assertIn('setup whisper', out)
+        self.assertIn("'setup' is also a group", out)
+        self.assertNotIn('usage:', out)
+
     def test_message_group_shows_its_lines(self):
         code, out = runumm('help', 'chess-lights')
         self.assertEqual(code, 0)

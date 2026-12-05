@@ -13,7 +13,8 @@ what each release changes.
 
 The manuals are a separate download, **Manuals.zip**, alongside this project:
 
-- **Startup Guide** (`UMM_Startup_Guide.md`) - installing, running and configuring UMM, multiple machines, bridges, troubleshooting.
+- **UMM Manager Guide** (`UMM_Manager_Guide.md`) - installing, running and configuring UMM with the UMM Manager: a first session, the demos, multiple machines, bridges, troubleshooting.
+- **runumm Reference** (`UMM_runumm_Reference.md`) - the `runumm` command the Manager runs: every command and option, a machine with no screen, a service, scripts, the tests.
 - **Volume 1 - Introduction & Concepts** (`UMM_Vol1_Introduction.md`) - start here to learn what UMM is.
 - **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.md`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
 - **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
@@ -54,14 +55,14 @@ single `UMMProject/` directory.
 **Upgrading?** Don't unzip over an existing `UMMProject`: the release carries an
 empty `umm_data.db`, which would replace your database. Stop UMM, rename the old
 folder, unzip the new one beside it, and copy across `umm.local.conf`, your own
-files and, if you want its records, `umm_data.db`. The Startup Guide section 1.6 has the
+files and, if you want its records, `umm_data.db`. The UMM Manager Guide, section 1.4, has the
 steps.
 
 **The easy way: the UMM Manager.** Double-click `UMM Manager.app` (macOS) or
 `UMM Manager.cmd` (Windows) in the folder, or run `./umm-manager` (Linux). It
 sets UMM up, starts and stops it, and shows the agents, logs and settings, in a
-window or in your browser. Chapter 2 of the Startup Guide describes it. The
-steps below do the same from a terminal.
+window or in your browser. The UMM Manager Guide describes it. The
+steps below do the same from a terminal, as the runumm Reference does.
 
 ### 2. Open a terminal in the project directory
 
@@ -242,7 +243,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
 | `runumm status` | Show running processes, the router address/port, and GUI port. Each agent is running, stopped, restarting, finished or failed, with why it stopped (exit code, signal, gave up after 5 restarts). |
-| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). Startup Guide, chapter 2. |
+| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). UMM Manager Guide, chapter 3. |
 | `runumm --json status` | The same as JSON, for scripts; also `show`, `validate`, `mode` and `version`. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |
@@ -323,7 +324,7 @@ runumm start pump-rust               # umm-rust/examples/pump.rs
 
 Volume 3, Chapter 11 explains how to write an agent in another language.
 
-The Startup Guide section 4 covers all the demos (including chess and the
+The UMM Manager Guide, chapter 5, covers all the demos (including chess and the
 COBOL currency service); Volume 3's appendices explain how each one works.
 
 ---
@@ -338,7 +339,7 @@ environment variable (no code or config change needed):
 export UMM_ROUTER=192.168.1.31:5300        # host:port of the router
 ```
 
-This is read by all UMM tools and agents. See the Startup Guide section 6.
+This is read by all UMM tools and agents. See the UMM Manager Guide, chapter 7.
 
 ---
 
@@ -501,7 +502,7 @@ realtime@gmail.com. On 1 July 2030 the licence changes to the Apache Licence 2.0
 
 ## Where to read next
 
-- **Setting up or running a system?** The Startup Guide.
+- **Setting up or running a system?** The UMM Manager Guide; from a terminal, the runumm Reference.
 - **New to UMM?** Read Volume 1, then try the Getting Started walkthrough in it.
 - **Writing an agent?** Volume 3.
 - **Need the wire format / matching rules / service reference?** Volume 2.
