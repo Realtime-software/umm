@@ -914,6 +914,15 @@ function renderSubs(){
 
 // ── Agents tab ────────────────────────────────────────────────────────────────
 
+// How an agent is trusted, as runumm agents shows it (umm.core.permissions.who_text):
+// "ops (privileged)" for a proven identity, else its tier; '' for the router.
+function whoText(a){
+  if(!a.via) return '';
+  const f=a.facts||{};
+  const tier=a.via==='link-control'?'privileged':(f.tier||'open');
+  return f.identity?`${f.identity} (${tier})`:tier;
+}
+
 function renderAgents(jsonStr, supJsonStr){
   const el=document.getElementById('agn-result');
   if(!jsonStr){el.innerHTML='<div style="color:var(--danger);font-size:12px">No response — is the router running?</div>';return;}
@@ -970,7 +979,8 @@ function renderAgents(jsonStr, supJsonStr){
                 padding:6px 10px;border:0.5px solid var(--border);border-radius:6px;margin-bottom:4px;
                 background:var(--surface)">
       <span style="font-family:var(--mono);font-size:10px;color:var(--text3)">${a.attach_id}</span>
-      <span style="font-size:12px;font-weight:500">${a.name||'—'}</span>
+      <span style="font-size:12px;font-weight:500">${a.name||'—'}${whoText(a)
+        ? `<span style="display:block;font-size:10px;font-weight:400;color:var(--text3)" title="Identity and tier: what the router judges its messages by">${escHtml(whoText(a))}</span>` : ''}</span>
       <span style="font-family:var(--mono);font-size:11px;color:var(--info)">mtype ${a.mtype}</span>
       ${restartBadge}
       <button class="btn sm" onclick="queryCapFromAgents(${a.mtype})"

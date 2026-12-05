@@ -212,6 +212,12 @@ Startup Guide, section 1.6, has the details.
   umm.conf (such as `--project examples/tankLevel/tank.conf` or
   `--channel 1`), kept for next time, and "Its options..." shows what the
   agent takes.
+- **Who each agent is, in the agent lists.** `runumm agents` has an
+  "identity / tier" column, and the console's Agents tab shows the same
+  under each name: `hall-panel (authenticated)` for an agent that proved
+  an identity, otherwise its tier (`open`; umm_link itself is
+  `privileged`). Both read it from the router's ListAgents reply, which
+  already carried it. Security Guide, Chapter 3, step 7.
 
 ### Fixed
 
@@ -243,6 +249,21 @@ Startup Guide, section 1.6, has the details.
 - The relay no longer drops a message from a sender that comes and goes:
   a second `runumm start send` of the same message (a new sender given the
   same slot and message number) was taken for a repeat and not relayed.
+- **The parser names the supervisor's node messages.** NodeReport,
+  NodeHello and the rest (12,110-113 and -110 to -113), which the Manager
+  asks for every few seconds, showed as `Supervisor,-110`; umm_names.conf
+  now names them. Volume 2, Appendix E.3, lists them with the agents'
+  lifecycle events.
+- **The security messages have names everywhere.** AuthFailed and the
+  enrollment messages (18,111-117) and the key service's messages (19,
+  `Keys`) were named only while those agents ran; umm_names.conf now
+  names them, so the send tool takes `Keys,KeyRequest` and the parser
+  names them in a recording.
+- **The parser shows a relay's copy fields as written.** In a
+  RelayReplace, `Float[level] copy` showed as `Float[level]{4294967294}
+  1.2732e-313` (the copy marker read as a number); it now shows
+  `Float[level] copy`, or `Int[index] <- Int[1001]`. The relay was never
+  affected.
 
 
 ## 1.3.3 - 3 December 2026

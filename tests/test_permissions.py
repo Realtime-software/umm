@@ -84,6 +84,26 @@ class RulesTest(unittest.TestCase):
             Permissions.load(f)
 
 
+class WhoTextTest(unittest.TestCase):
+    """runumm agents and the console show each agent's identity and tier
+    from its ListAgents entry, by the routers' own rule."""
+
+    def test_entries(self):
+        from umm.core.permissions import who_text
+        self.assertEqual(who_text({'name': 'router', 'mtype': 1}), '')
+        self.assertEqual(who_text({'via': 'tcp', 'facts': {}}), 'open')
+        self.assertEqual(who_text({'via': 'link-control', 'facts': {}}), 'privileged')
+        self.assertEqual(who_text({'via': 'link', 'facts': {
+            'identity': 'ops', 'tier': 'privileged', 'link': 'tcp:5310'}}), 'ops (privileged)')
+        self.assertEqual(who_text({'via': 'link', 'facts': {'link': 'ble'}}), 'open')
+
+    def test_console_mirrors_it(self):
+        page = (ROOT / 'umm_gui' / 'gui.html').read_text(encoding='utf-8')
+        self.assertIn("function whoText(a)", page)
+        self.assertIn("a.via==='link-control'?'privileged':(f.tier||'open')", page)
+        self.assertIn("escHtml(whoText(a))", page)
+
+
 class RunummTest(unittest.TestCase):
 
     def setUp(self):

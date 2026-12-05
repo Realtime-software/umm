@@ -72,7 +72,7 @@ if sys.platform == 'win32':
 
 
 from ..agent import UMMAgent, UMMConnectionError
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH, MWORD_COPY
 from ..core.meta import meta_registry
 from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
@@ -462,6 +462,21 @@ class MessageFormatter:
         if tlv.meta != 0:
             meta_name = meta_registry.name(tlv.type_id, tlv.meta)
             meta_str = f'[{meta_name}]' if meta_name else f'[{tlv.meta}]'
+
+        # A relay's RelayReplace template: the value names the caught
+        # message's field to copy (type(4) + meta(4)), not a value of this type
+        if tlv.match == MWORD_COPY and len(tlv.value) == 8:
+            import struct as _s
+            src_type, src_meta = _s.unpack('!II', tlv.value)
+            if (src_type, src_meta) == (tlv.type_id, tlv.meta):
+                return f'{type_name}{meta_str} copy'
+            src = registry.get_by_id(src_type)
+            src_name = src.TYPE_NAME if src else f'Type{src_type}'
+            src_meta_str = ''
+            if src_meta:
+                m = meta_registry.name(src_type, src_meta)
+                src_meta_str = f'[{m}]' if m else f'[{src_meta}]'
+            return f'{type_name}{meta_str} <- {src_name}{src_meta_str}'
 
         # Match-word annotation
         mword_str = ''

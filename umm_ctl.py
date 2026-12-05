@@ -3066,9 +3066,10 @@ def cmd_agents(cfg: Config) -> None:
     print()
 
     # Header
+    from umm.core.permissions import who_text
     print(f"  {CYAN}{'Name':<22} {'mtype':>6}  {'attach':>7}  {'pid':>7}  "
-          f"{'policy':<6}  {'restarts':>8}  {'kind'}{RESET}")
-    print(f"  {'-'*22} {'-'*6}  {'-'*7}  {'-'*7}  {'-'*6}  {'-'*8}  {'-'*8}")
+          f"{'policy':<6}  {'restarts':>8}  {'kind':<10}  {'identity / tier'}{RESET}")
+    print(f"  {'-'*22} {'-'*6}  {'-'*7}  {'-'*7}  {'-'*6}  {'-'*8}  {'-'*10}  {'-'*15}")
 
     for a in agents:
         name      = a.get('name', '?')
@@ -3093,7 +3094,8 @@ def cmd_agents(cfg: Config) -> None:
 
         col = GREEN if status == 'running' else RED
         print(f"  {col}{name:<22}{RESET} {mtype:>6}  {str(attach_id):>7}  "
-              f"{str(pid):>7}  {str(policy):<6}  {str(restarts):>8}  {kind}")
+              f"{str(pid):>7}  {str(policy):<6}  {str(restarts):>8}  {kind:<10}  "
+              f"{who_text(a) or '-'}")
 
     if not agents:
         warn("No agents returned from router — is ListAgents supported?")

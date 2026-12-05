@@ -146,3 +146,18 @@ def parse_section(items: Iterable[Tuple[str, str]]) -> Permissions:
             raise ValueError(f"[permissions] {key!r}: the range runs backwards")
         p.rules.append(Rule(mtype, lo & 0xFFFFFFFF, hi & 0xFFFFFFFF, tier))
     return p
+
+
+def who_text(entry: dict) -> str:
+    """How a ListAgents entry is trusted, for people: ``ops (privileged)``
+    for a proven identity, else the connection's tier.  The router's own
+    entry (no ``via``) gives ''.  As the routers' own rule: a link plug-in
+    on the link control socket is privileged; a connection without a tier
+    fact is open."""
+    via = entry.get('via')
+    if not via:
+        return ''
+    facts = entry.get('facts') or {}
+    tier = 'privileged' if via == 'link-control' else (facts.get('tier') or 'open')
+    ident = facts.get('identity')
+    return f"{ident} ({tier})" if ident else tier
