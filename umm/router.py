@@ -67,6 +67,7 @@ EAS_RUNNING        = 0x20
 
 MAX_ACCOUNTS       = 100
 MAX_REGISTRATION   = MAX_REGISTRATIONS
+PLUGIN_MATCH_TIMEOUT = 5.0     # seconds a sender waits for a match plugin's answer
 
 # Outbound flow control (see _ClientConn).  Both are overridable per router
 # with --max-queue / --write-timeout.
@@ -462,6 +463,12 @@ class _PendingPluginReq:
     dry_run_q_mtype:       int  = 0
     dry_run_q_subtype:     int  = 0
     dry_run_channel:       int  = 1
+    # Plugins still to answer, and the subscriptions (plugin keys) they matched
+    waiting:        int = 1
+    matched:        Set[int] = field(default_factory=set)
+    # Resolved once every plugin has answered: the sender waits for it, so its
+    # next message cannot overtake this one (Volume 2, 1.3)
+    done:           Optional['asyncio.Future'] = None
 
 
 def router_subtypes() -> List[dict]:
@@ -1582,10 +1589,13 @@ class UMMRouter:
                                 pid = id(plugin)
                                 if pid not in by_plugin:
                                     by_plugin[pid] = (plugin, [])
-                                by_plugin[pid][1].append(entry.reg_id)
+                                by_plugin[pid][1].append(self._plugin_key(entry.attach_id, entry.reg_id))
                                 break
                     except Exception:
                         pass
+            self._plugin_reqs[req_id].waiting = max(1, len(by_plugin))
+            if not by_plugin:
+                await self._on_plugin_match_resp({'req_id': req_id, 'results': []})
             for plugin, reg_ids in by_plugin.values():
                 try:
                     await plugin.send({
@@ -1596,6 +1606,7 @@ class UMMRouter:
                     })
                 except Exception as exc:
                     logger.warning("MATCH_QUERY: plugin send error: %s", exc)
+                    await self._on_plugin_match_resp({'req_id': req_id, 'results': []})
 
     async def _send_match_result(self,
                                   from_attach: int,
@@ -2050,6 +2061,9 @@ class UMMRouter:
         info = self._attaches.get(from_attach)
         if info and msg.reg_id in info.reg_list:
             del info.reg_list[msg.reg_id]
+            if self._plugins:
+                await self._notify_plugin_sub_remove(
+                    [self._plugin_key(from_attach, msg.reg_id)])
         if not removed:
             await self._send_error(from_attach,
                 f"No registration {msg.reg_id} to remove")
@@ -2307,7 +2321,7 @@ class UMMRouter:
                 if self._entry_uses_plugin(entry, plugin_set):
                     await conn.send({
                         'msg':      'sub_add',
-                        'reg_id':   reg_id,
+                        'reg_id':   self._plugin_key(attach_info.attach_id, reg_id),
                         'sub_tlvs': (entry.msg.tdata.value.hex()
                                      if entry.msg.tdata.value else ''),
                     })
@@ -2334,6 +2348,13 @@ class UMMRouter:
             conn.close()
             logger.info("Match plugin '%s' disconnected – falling back to internal match",
                         name)
+
+    @staticmethod
+    def _plugin_key(attach_id: int, reg_id: int) -> int:
+        """A subscription's id as the match plugins know it.  Each agent
+        numbers its own subscriptions, so the agent's reg id alone would mix
+        up two agents' criteria."""
+        return attach_id * MAX_REGISTRATION + reg_id
 
     @staticmethod
     def _entry_uses_plugin(entry: 'RegEntry', plugin_type_ids: Set[int]) -> bool:
@@ -2364,7 +2385,7 @@ class UMMRouter:
                     seen.add(id(plugin))
                     await plugin.send({
                         'msg':      'sub_add',
-                        'reg_id':   reg_id,
+                        'reg_id':   self._plugin_key(entry.attach_id, reg_id),
                         'sub_tlvs': tdata.value.hex(),
                     })
         except Exception as exc:
@@ -2420,11 +2441,21 @@ class UMMRouter:
                             pid = id(plugin)
                             if pid not in by_plugin:
                                 by_plugin[pid] = (plugin, [])
-                            by_plugin[pid][1].append(entry.reg_id)
+                            by_plugin[pid][1].append(self._plugin_key(entry.attach_id, entry.reg_id))
                             break
                 except Exception:
                     pass
 
+        pending = self._plugin_reqs[req_id]
+        pending.waiting = max(1, len(by_plugin))
+        # A message from an agent waits here until the plugins have answered,
+        # so that the agent's next message cannot be delivered before it.  The
+        # router's own messages (from_attach 0) do not wait: some are sent
+        # from the plugin's own reader, which must stay free to read answers.
+        if from_attach != 0:
+            pending.done = asyncio.get_running_loop().create_future()
+        if not by_plugin:
+            await self._on_plugin_match_resp({'req_id': req_id, 'results': []})
         for plugin, reg_ids in by_plugin.values():
             try:
                 await plugin.send({
@@ -2435,7 +2466,19 @@ class UMMRouter:
                 })
             except Exception as exc:
                 logger.warning("Error sending match_req to plugin: %s", exc)
-                # Fallback: treat all entries as no-match (don't deliver)
+                # That plugin matches nothing this time
+                await self._on_plugin_match_resp({'req_id': req_id, 'results': []})
+        if pending.done is not None:
+            try:
+                await asyncio.wait_for(asyncio.shield(pending.done), PLUGIN_MATCH_TIMEOUT)
+            except asyncio.TimeoutError:
+                if self._plugin_reqs.get(req_id) is pending:
+                    logger.warning("Match plugin did not answer within %.0fs: message "
+                                   "mtype=%d subtype=%d not delivered to its %d "
+                                   "plugin-matched subscriber(s)", PLUGIN_MATCH_TIMEOUT,
+                                   msg.mtype, msg.subtype, len(plugin_entries))
+                    pending.waiting = 1
+                    await self._on_plugin_match_resp({'req_id': req_id, 'results': []})
 
     async def _on_plugin_message(self, msg: dict) -> None:
         """Dispatch an incoming message from a plugin."""
@@ -2450,12 +2493,24 @@ class UMMRouter:
         req_id  = msg.get('req_id')
         results = msg.get('results', [])
 
-        pending = self._plugin_reqs.pop(req_id, None)
+        pending = self._plugin_reqs.get(req_id)
         if pending is None:
             logger.debug("match_resp for unknown req_id=%s – ignoring", req_id)
             return
+        pending.matched |= {r[0] for r in results if r[1]}
+        pending.waiting -= 1
+        if pending.waiting > 0:            # another plugin has still to answer
+            return
+        del self._plugin_reqs[req_id]
+        try:
+            await self._finish_plugin_match(pending)
+        finally:
+            if pending.done is not None and not pending.done.done():
+                pending.done.set_result(None)
 
-        matched_ids: Set[int] = {r[0] for r in results if r[1]}
+    async def _finish_plugin_match(self, pending: '_PendingPluginReq') -> None:
+        """Every plugin has answered: deliver to the subscriptions they matched."""
+        matched_ids = pending.matched
 
         if pending.dry_run:
             # MATCH_QUERY: send a second MATCH_RESULT with the plugin results
@@ -2471,7 +2526,7 @@ class UMMRouter:
                 }
             plugin_matches = [
                 _entry_to_dict(e) for e in pending.entries
-                if e.reg_id in matched_ids and not (
+                if self._plugin_key(e.attach_id, e.reg_id) in matched_ids and not (
                     e.attach_id == pending.from_attach and
                     e.flags & RequestFlag.DONT_SEND_SELF)
             ]
@@ -2490,7 +2545,7 @@ class UMMRouter:
         delivered = pending.sync_delivered
 
         for entry in pending.entries:
-            if entry.reg_id not in matched_ids:
+            if self._plugin_key(entry.attach_id, entry.reg_id) not in matched_ids:
                 continue
             if (entry.attach_id == pending.from_attach and
                     entry.flags & RequestFlag.DONT_SEND_SELF):
@@ -2864,7 +2919,8 @@ class UMMRouter:
             if info.reg_list:
                 if self._plugins:
                     asyncio.ensure_future(
-                        self._notify_plugin_sub_remove(list(info.reg_list.keys())))
+                        self._notify_plugin_sub_remove(
+                            [self._plugin_key(attach_id, r) for r in info.reg_list]))
                 for reg_id, entry in list(info.reg_list.items()):
                     unregister_msg = UMMMsg(
                         version   = VersionId(),

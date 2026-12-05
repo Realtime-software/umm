@@ -221,6 +221,18 @@ Startup Guide, section 1.6, has the details.
 
 ### Fixed
 
+- **Text and coordinate criteria with two agents.** The match plugins knew
+  a subscription only by the agent's own registration id, so two agents
+  subscribing with text (Char) or coordinate criteria could be given each
+  other's messages, and one agent leaving removed the other's criteria.
+  The Python router now gives the plugins an id of its own for each
+  subscription. (The C router was not affected.)
+- **Message order through a match plugin.** A message matched by a plugin
+  was delivered after the plugin answered, so the same sender's next
+  message could reach the same agent first. An agent's messages now wait
+  for the plugin's answer in turn, and keep their order as Volume 2, 1.3
+  promises. A plugin that does not answer within 5 seconds is logged, and
+  the message goes only to the subscribers that did not need it.
 - **Typed quotes in a message.** A Mac turns "text" into curly quotes as
   you type, and the Agents page, the console and the send tool refused the
   message ("cannot read the field"). Curly quotes now count as plain ones
