@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
-## 1.3.4 - not yet released
+## 1.3.4 - 5 December 2026
 
 ### New
 
