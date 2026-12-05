@@ -22,7 +22,12 @@ sys.path.insert(0, str(ROOT))
 
 from umm.types.builtin import UTimeType  # noqa: E402
 from umm.capability import AgentCapability, TIMER_CAPABILITY  # noqa: E402
-from umm.modules.timer import _next_day  # noqa: E402
+from umm.modules.timer import _next_on_calendar  # noqa: E402
+
+
+def _next_day(due, days, now):
+    """The first of due + days, due + 2 * days ... that is after now."""
+    return _next_on_calendar(due, 'days', days, 0, now)[0]
 
 
 class ClockTimeTest(unittest.TestCase):
