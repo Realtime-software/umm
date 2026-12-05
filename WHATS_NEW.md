@@ -10,6 +10,33 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 Startup Guide, section 1.6, has the details.
 
 
+## 1.3.5 - not yet released
+
+### New
+
+- **The Manager asks before its window closes while UMM runs.** Closing it
+  leaves UMM running in the background, which was easy to forget: it now
+  asks whether to stop UMM and close, close and leave it running, or not
+  close. Closed again while it asks, the window closes.
+
+### Fixed
+
+- **The notify agent's settings file on the Files page.** umm_notify said
+  "no settings file", and the Manager's Files page did not offer one: it
+  listed only files already made. It now lists `notify.local.conf` (and the
+  `NAME.local.conf` of any `NAME.conf.example`) before it is made, showing
+  the example to fill in; Save makes it, readable only by you.
+- **Starting a group with terminal agents.** `runumm start dev` ran the
+  parser in the foreground and stopped there: the rest never started, and in
+  the Manager the parser's output filled the job panel, which could not be
+  stopped, and every button waited for it. Starting a group (or `all`) now
+  skips agents that run in a terminal and says how to open each. The parser
+  and send tools are in no group now (the `dev` group is gone): the
+  Manager shows them on an "In a terminal" card. The Manager's job panel
+  has a Stop button, keeps its place when you scroll up, and keeps the last
+  2000 lines.
+
+
 ## 1.3.4 - 5 December 2026
 
 ### New

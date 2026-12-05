@@ -142,7 +142,8 @@ class Settings:
                 self.problems.append(f"{path.name} can be read by other users: it holds "
                                      f"passwords, so run  chmod 600 {path}")
         else:
-            self.problems.append(f"no settings file {path}: copy notify.conf.example to it")
+            self.problems.append(f"no settings file {path}: copy notify.conf.example to it, "
+                                 f"or open {path.name} on the UMM Manager's Files page")
         self.recipients: Dict[str, dict] = {}
         for sec in self.cp.sections():
             if sec.lower().startswith('recipient.'):

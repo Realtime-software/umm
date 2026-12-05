@@ -2453,9 +2453,17 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
         _reload_settings(cfg)
 
     node = not router_here(cfg)
+    # A terminal (foreground) agent takes over this terminal, so only one
+    # named by itself runs: in a group it is left for its own terminal
+    alone = target not in (None, 'all') and not cfg.get_group(target)
+    in_terminal = []
     for agent in agents:
         if agent.is_manual and target is None:
             continue   # skip manual agents unless explicitly targeted
+        if agent.foreground and not alone:
+            if target is not None:
+                in_terminal.append(agent.name)
+            continue
         if missing and agent.status() == 'running':
             continue
         if agent.is_router and node:
@@ -2495,10 +2503,9 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
         # Special delay after router
         wait = 1.0 if agent.module == 'umm.router' else 0.5
 
-        # Foreground agents run in the terminal — only when targeting
-        # a specific agent, not during bulk start
+        # Foreground agents run in the terminal: only one named by itself
         try:
-            if agent.foreground and target is not None:
+            if agent.foreground:
                 pm.start_foreground(agent, extra_args=extra_args)   # exec — never returns
                 return
             success = pm.start(agent, wait=wait, extra_args=extra_args)
@@ -2508,6 +2515,12 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
         if not success and agent.required:
             err(f"Required agent {agent.display_name} failed — aborting startup")
             return
+
+    if in_terminal:
+        info(f"Not started here, as each runs in a terminal of its own: "
+             f"{', '.join(in_terminal)}. Start one with "
+             f"'./runumm start {in_terminal[0]}' in another terminal, or "
+             f"Open in Terminal in the UMM Manager.")
 
     # Send any startup messages defined for this group
     if target and target in cfg.groups:

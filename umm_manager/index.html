@@ -147,7 +147,8 @@ a.link{color:var(--info);cursor:pointer}
   <dialog id="dlg"></dialog>
 </div>
 <div id="job"><div class="row"><span class="t" id="jtitle"></span><span id="jstate" class="hint"></span>
-  <div class="grow"></div><button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
+  <div class="grow"></div><button class="btn sm d" id="jstop" title="Stops runumm; agents it started keep running">Stop</button>
+  <button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
 <div class="toast" id="toast"></div>
 
 <script>
@@ -309,10 +310,14 @@ function showJob() {
   $('jtitle').textContent = 'runumm ' + job.title;
   $('jstate').textContent = job.running ? 'running...' : (job.code === 0 ? 'done' : `ended with code ${job.code}`);
   $('jstate').style.color = !job.running && job.code ? 'var(--danger)' : '';
-  const o = $('jout'); o.textContent = job.lines.join('\n'); o.scrollTop = o.scrollHeight;
+  $('jstop').style.display = job.running ? '' : 'none';
+  // follows the end, unless you have scrolled up to read
+  const o = $('jout'), atEnd = o.scrollHeight - o.scrollTop - o.clientHeight < 40;
+  o.textContent = job.lines.join('\n'); if (atEnd) o.scrollTop = o.scrollHeight;
   render();
 }
 $('jhide').onclick = () => $('job').classList.remove('show');
+$('jstop').onclick = () => api('/api/job-stop', {}).catch(e => toast(e.message));
 
 // ── pages ──────────────────────────────────────────────────────────────────
 function header() {
@@ -596,13 +601,16 @@ function cardsFor(agents, groupList) {
   const core = groups.find(g => g.name === 'core');
   const rest = groups.filter(g => g.name !== 'core').sort((a, b) => a.name.localeCompare(b.name));
   const grouped = new Set(groups.flatMap(g => g.agents.map(a => a.name)));
-  const other = agents.filter(a => !grouped.has(a.name));
+  const other = agents.filter(a => !grouped.has(a.name) && !a.foreground);
+  // tools in no group that run in a terminal (the parser, send): each opened alone
+  const term = agents.filter(a => !grouped.has(a.name) && a.foreground);
   // a group of messages only ([group.NAME] with startup_msg, no agents): a card
   // of its own, whose Start group sends its lines and Stop group undoes them
   const msgs = groupList.filter(g => !g.agents.length && g.startup_messages)
     .map(g => ({name: g.name, agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0}))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return [...(core ? [core] : []), ...rest, ...msgs, ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])];
+  return [...(core ? [core] : []), ...rest, ...msgs, ...(other.length ? [{name: 'other', agents: other, plain: true}] : []),
+    ...(term.length ? [{name: 'terminal', agents: term, plain: true}] : [])];
 }
 function agentsPage() {
   const others = otherNodes(), up = upHere();
@@ -661,7 +669,8 @@ function msgCard(g, enabled, node) {
     </div><p class="hint" style="margin:8px 0 0">No agents: Start group sends ${n(g.nstart, '')}${g.nstop
       ? `; Stop group sends ${g.nstop} that undo ${g.nstart === 1 ? 'it' : 'them'}` : ''}. ${enabled ? '' : 'UMM must be running to hear them.'}</p></div>`;
 }
-function title(n) { return n === 'other' ? 'Other' : n.charAt(0).toUpperCase() + n.slice(1); }
+function title(n) { return n === 'other' ? 'Other' : n === 'terminal' ? 'In a terminal'
+  : n.charAt(0).toUpperCase() + n.slice(1); }
 function chip(a, enabled, node) {
   const st = a.state === 'finished' || a.state === 'elsewhere' ? 'stopped' : a.state;
   const why = a.exit ? exitText(a.exit) : a.why || '';
@@ -797,7 +806,9 @@ async function openFile(name, quiet) {
     fileName = d.name; fileText = fileWas = d.text; fileStamp = d.stamp;
     fileInfo = FL ? FL.files.find(f => f.name === d.name) : null;
     lastMain = null; render();
-    const o = $('fout'); if (o) o.innerHTML = d.exists ? '' : '<span class="hint">Not there yet: Save makes it.</span>';
+    const o = $('fout'); if (o) o.innerHTML = d.exists ? '' : d.example ?
+      `<span class="hint">Not there yet: this is ${esc(d.example)}. Fill it in, and Save makes ${esc(d.name)}.</span>` :
+      '<span class="hint">Not there yet: Save makes it.</span>';
   } catch (e) { toast(e.message); }
 }
 function filesPage() {
@@ -857,7 +868,7 @@ async function checkFile() {
 window.addEventListener('focus', checkFile);
 async function saveFile() {
   const o = $('fout');
-  if (!fileDirty()) { o.innerHTML = '<span class="hint">No changes.</span>'; return; }
+  if (!fileDirty() && !(fileInfo && !fileInfo.exists)) { o.innerHTML = '<span class="hint">No changes.</span>'; return; }
   o.innerHTML = '<span class="hint">Saving...</span>';
   try {
     const r = await api('/api/file', {name: fileName, text: fileText, stamp: fileStamp});
@@ -1005,6 +1016,33 @@ async function openWeb(path) {
     if (tab) tab.location = r.url; else window.open(r.url, '_blank');
   } catch (e) { if (tab) tab.close(); toast(e.message); }
 }
+// The window is closing while UMM runs (UMM Manager app): ask first.
+window.ummAskClose = () => {
+  const d = $('dlg');
+  if (d.open) return;
+  const close = () => api('/api/close', {action: 'close'}).catch(e => toast(e.message));
+  if (!upHere()) { close(); return; }
+  const n = S.agents.filter(a => a.state === 'running' || a.state === 'restarting').length;
+  d.innerHTML = `<h2>UMM is still running</h2>
+    <p>${n} agent${n === 1 ? '' : 's'} running here. Closing the Manager leaves UMM running in the background:
+      open the Manager again to see it or stop it.</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="q_no">Cancel</button>
+      <button class="btn d" id="q_stop" ${busy() ? 'disabled title="Wait for the current action to finish"' : ''}>Stop UMM and close</button>
+      <button class="btn p" id="q_leave" autofocus>Close, leave it running</button></div>`;
+  let answered = false;
+  d.style.maxWidth = '560px';                  // three buttons on one row
+  d.onclose = () => { d.onclose = null; d.style.maxWidth = ''; if (!answered) api('/api/close', {action: 'cancel'}).catch(() => {}); };
+  $('q_no').onclick = () => d.close();
+  $('q_leave').onclick = () => { answered = true; d.close(); close(); };
+  $('q_stop').onclick = () => {
+    answered = true; d.close();
+    afterJob = () => { if (job && job.code === 0) close();
+      else { api('/api/close', {action: 'cancel'}).catch(() => {});
+        toast('UMM did not stop cleanly: see the output. The Manager stays open.', 10000); } };
+    run('stop', null);
+  };
+  d.showModal();
+};
 // the window's menus (UMM Manager app) call this
 window.ummMenu = cmd => {
   if (cmd.startsWith('page:')) { go(cmd.slice(5)); return; }

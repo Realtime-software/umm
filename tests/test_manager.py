@@ -673,6 +673,94 @@ foreground = true
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_an_agents_settings_file_is_offered_from_its_example(self):
+        folder = Path(tempfile.mkdtemp(prefix='ummex'))
+        try:
+            (folder / 'notify.conf.example').write_text(
+                '# notify.conf.example - settings for umm_notify\n[email]\nuser = you\n')
+            (folder / 'umm.local.conf.example').write_text('[settings]\nrouter_id = 1.1\n')
+            rn = umm_manager.Runumm(folder)
+            files = {f['name']: f for f in rn.files()['files']}
+            self.assertIn('notify.local.conf', files)
+            self.assertNotIn('notify.conf.example', files)
+            n = files['notify.local.conf']
+            self.assertFalse(n['exists'])
+            self.assertEqual(n['example'], 'notify.conf.example')
+            self.assertEqual(n['what'], 'settings for umm_notify')
+            f = rn.read_file('notify.local.conf')
+            self.assertFalse(f['exists'])
+            self.assertIn('user = you', f['text'])            # the example, to fill in
+            self.assertEqual(rn.read_file('umm.local.conf')['text'], '')     # not its examples
+            r = rn.save_file('notify.local.conf', f['text'], f['stamp'])   # unchanged: made
+            self.assertTrue(r['saved'])
+            self.assertIn('user = you', (folder / 'notify.local.conf').read_text())
+            if os.name == 'posix':                            # it will hold passwords
+                self.assertEqual((folder / 'notify.local.conf').stat().st_mode & 0o777, 0o600)
+            self.assertTrue(rn.read_file('notify.local.conf')['exists'])
+            made = next(x for x in rn.files()['files'] if x['name'] == 'notify.local.conf')
+            self.assertEqual(made['what'], 'settings for umm_notify')     # not the example's name
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    # -- jobs that go on, and groups of terminal agents ------------------------
+
+    def test_a_job_that_goes_on_can_be_stopped(self):
+        rn = umm_manager.Runumm(self.d)
+        job = {'id': 1, 'title': 'start forever', 'running': True, 'code': None,
+               'lines': [], 'started': time.time(), 'node': None}
+        rn._job = job
+        t = threading.Thread(target=rn._run_job, args=(job, [
+            sys.executable, '-u', '-c', 'import time\nwhile True:\n print("x")\n time.sleep(0.001)']))
+        t.start()
+        deadline = time.time() + 10
+        while len(job['lines']) < 5 and time.time() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(rn.stop_job(), {'stopped': True})
+        t.join(10)
+        self.assertFalse(job['running'])
+        self.assertIn('[Manager] stopped', job['lines'])
+        self.assertLessEqual(len(job['lines']), 2 * umm_manager.LOG_LINES_MAX + 1)
+        with self.assertRaises(ValueError):
+            rn.stop_job()                                 # nothing running now
+
+    def test_a_group_of_terminal_agents_is_not_started_as_a_job(self):
+        from unittest import mock
+        rn = umm_manager.Runumm(self.d)
+        known = {'tools': {'group': True, 'name': 'tools', 'agents': ['p', 's']},
+                 'p': {'name': 'p', 'foreground': True}, 's': {'name': 's', 'foreground': True},
+                 'mixed': {'group': True, 'name': 'mixed', 'agents': ['p', 'q']},
+                 'q': {'name': 'q'}}
+        with mock.patch.object(rn, 'known_targets', return_value=known):
+            self.assertIn('Open in Terminal', rn.check('start', 'tools'))
+            self.assertIsNone(rn.check('stop', 'tools'))
+            self.assertIsNone(rn.check('start', 'mixed'))      # runumm skips p, starts q
+
+    def test_closing_the_window_asks_while_umm_runs(self):
+        rn = umm_manager.Runumm(self.d)
+        asked, closed = [], []
+        ask = lambda: asked.append(1)                       # noqa: E731
+        saved = dict(umm_manager.CLOSE)
+        try:
+            umm_manager.CLOSE.update(ok=False, asked=0.0, now=lambda: closed.append(1))
+            rn._last_status = {'agents': [{'name': 'router', 'state': 'stopped'}]}
+            self.assertTrue(umm_manager.window_closing(rn, ask, now=1000.0))   # nothing runs
+            rn._last_status = {'agents': [{'name': 'router', 'state': 'running'}]}
+            self.assertFalse(umm_manager.window_closing(rn, ask, now=1000.0))  # asks
+            time.sleep(0.1)
+            self.assertEqual(asked, [1])
+            self.assertTrue(umm_manager.window_closing(rn, ask, now=1010.0))   # closed again
+            self.assertEqual(umm_manager.close_answer('cancel'), {'closing': False})
+            self.assertFalse(umm_manager.window_closing(rn, ask, now=1020.0))  # asks again
+            self.assertEqual(umm_manager.close_answer('close'), {'closing': True})
+            time.sleep(0.6)
+            self.assertEqual(closed, [1])
+            self.assertTrue(umm_manager.window_closing(rn, ask, now=1030.0))   # it may now
+            with self.assertRaises(ValueError):
+                umm_manager.close_answer('maybe')
+        finally:
+            umm_manager.CLOSE.clear()
+            umm_manager.CLOSE.update(saved)
+
     def test_window_is_offered_once_and_can_be_declined(self):
         from unittest import mock
         rn = self.runumm_here()

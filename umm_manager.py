@@ -90,6 +90,9 @@ LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1'
 # commands, runumm identity), at most this big
 FILE_SUFFIXES = ('.conf', '.allow')
 FILE_NOT = ('identities.conf',)
+# NAME.conf.example is the start of NAME.local.conf, an agent's own settings
+# (notify.conf.example -> notify.local.conf): listed even before it is made
+FILE_EXAMPLE = '.conf.example'
 FILE_MAX = 1 << 20
 # --browser given: the user wants the browser, so the window is not offered
 BROWSER_CHOSEN = {'yes': False}
@@ -116,8 +119,10 @@ class Runumm:
         self._lock = threading.Lock()
         self._job: Optional[dict] = None
         self._job_counter = 0
+        self._job_proc: Optional[subprocess.Popen] = None
         self._status: Optional[dict] = None
         self._status_at = 0.0
+        self._last_status: Optional[dict] = None     # never cleared: for the window's close
         self._nodes: Dict[tuple, dict] = {}     # (node, host): last answer and when
         self._nodes_at = 0.0
         self._nodes_busy = False
@@ -201,7 +206,8 @@ class Runumm:
 
     def _file_map(self) -> Dict[str, Path]:
         """Name shown -> path: umm.conf, umm.local.conf, then the folder's
-        other .conf and .allow files.  Only these can be read or saved."""
+        other .conf and .allow files, and the NAME.local.conf of each
+        NAME.conf.example, made or not.  Only these can be read or saved."""
         out: Dict[str, Path] = {}
         for path in (self.main_conf(), self.local_conf()):
             try:
@@ -217,7 +223,43 @@ class Runumm:
             if (path.suffix in FILE_SUFFIXES and path.name not in FILE_NOT
                     and path.name not in out and path.is_file()):
                 out[path.name] = path
+        for name in self._examples():
+            out.setdefault(name, self.folder / name)
+        return dict(sorted(out.items(), key=lambda kv: (kv[1] not in
+                                                        (self.main_conf(), self.local_conf()),
+                                                        kv[0].lower())))
+
+    def _examples(self) -> Dict[str, Path]:
+        """NAME.local.conf -> NAME.conf.example, for each example in the folder
+        (umm.local.conf.example is examples to copy from, not a start)."""
+        out: Dict[str, Path] = {}
+        try:
+            found = list(self.folder.glob('*' + FILE_EXAMPLE))
+        except OSError:
+            found = []
+        for ex in found:
+            stem = ex.name[:-len(FILE_EXAMPLE)]
+            if stem and '.' not in stem and ex.is_file() and stem + '.conf' not in FILE_NOT:
+                out[stem + '.local.conf'] = ex
+        out.pop(self.local_conf().name, None)
         return out
+
+    def _start_text(self, name: str) -> str:
+        """What a file not made yet starts as: its example, or nothing."""
+        ex = self._examples().get(name)
+        try:
+            return ex.read_text(encoding='utf-8', errors='replace').replace('\r\n', '\n') if ex else ''
+        except OSError:
+            return ''
+
+    @staticmethod
+    def _private(path: Path) -> None:
+        """A NAME.local.conf made here may hold passwords: only its owner reads it."""
+        if os.name == 'posix' and path.name.endswith('.local.conf'):
+            try:
+                path.chmod(0o600)
+            except OSError:
+                pass
 
     def _file(self, name: str) -> Path:
         path = self._file_map().get(str(name))
@@ -242,9 +284,11 @@ class Runumm:
             if not t.startswith('#'):
                 continue
             t = t.lstrip('#').strip()
-            for sep in (' - ', ' -- ', ' \u2014 ', ': '):
-                if t.startswith(path.name + sep):
-                    t = t[len(path.name) + len(sep):].strip()
+            # its own name, or its example's (a file made from one keeps its first line)
+            for own in (path.name, path.name.replace('.local.conf', FILE_EXAMPLE)):
+                for sep in (' - ', ' -- ', ' \u2014 ', ': '):
+                    if t.startswith(own + sep):
+                        t = t[len(own) + len(sep):].strip()
             if t and t != path.name and any(c.isalnum() for c in t):
                 return t[:120]
         return ''
@@ -253,11 +297,13 @@ class Runumm:
         main, local = self.main_conf(), self.local_conf()
         out = []
         for name, path in self._file_map().items():
+            ex = self._examples().get(name)
             what = ('the agents, groups and settings' if path == main
                     else f"this machine's settings, laid over {main.name}" if path == local
-                    else self._what(path))
+                    else self._what(path) or (self._what(ex) if ex else ''))
             out.append({'name': name, 'what': what, 'exists': path.exists(),
-                        'checked': path in (main, local)})
+                        'checked': path in (main, local),
+                        'example': ex.name if ex else None})
         return {'files': out, 'folder': str(self.folder)}
 
     def read_file(self, name: str) -> dict:
@@ -268,8 +314,11 @@ class Runumm:
             data = None
         if data is not None and len(data) > FILE_MAX:
             raise ValueError(f"{name} is too big to edit here: use a text editor")
-        text = '' if data is None else data.decode('utf-8', errors='replace').replace('\r\n', '\n')
-        return {'name': name, 'text': text, 'stamp': self._stamp(data), 'exists': data is not None}
+        text = (self._start_text(name) if data is None
+                else data.decode('utf-8', errors='replace').replace('\r\n', '\n'))
+        return {'name': name, 'text': text, 'stamp': self._stamp(data), 'exists': data is not None,
+                'example': None if data is not None else
+                (self._examples()[name].name if name in self._examples() else None)}
 
     def file_stamp(self, name: str) -> dict:
         """The file as it is on disk now (changed in a text editor?)."""
@@ -298,7 +347,7 @@ class Runumm:
         new = text.encode('utf-8')
         if len(new) > FILE_MAX:
             raise ValueError(f"{name}: too big")
-        if new == old:
+        if new == old:      # (a file not made yet is made, even unchanged)
             return {'saved': True, 'stamp': stamp, 'unchanged': True, 'errors': [], 'warnings': []}
         checked = path in (self.main_conf(), self.local_conf())
         before = set(self.json('validate').get('errors', [])) if checked else set()
@@ -310,6 +359,8 @@ class Runumm:
         if old is not None:
             bak.write_bytes(old)
         path.write_bytes(new)
+        if old is None:
+            self._private(path)
         with self._lock:
             self._status = None
         result = {'saved': True, 'stamp': self._stamp(new), 'errors': [], 'warnings': [],
@@ -339,7 +390,8 @@ class Runumm:
         """A Files page file in the user's own text editor."""
         path = self._file(name)
         if not path.exists():
-            path.write_text('', encoding='utf-8')
+            path.write_text(self._start_text(name), encoding='utf-8')
+            self._private(path)
         if sys.platform == 'win32':
             os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
         elif sys.platform == 'darwin':
@@ -365,7 +417,14 @@ class Runumm:
         data = self.json('status')
         with self._lock:
             self._status, self._status_at = data, time.time()
+            self._last_status = data
         return data
+
+    def running_here(self) -> int:
+        """How many agents run on this machine, as last seen (no runumm call:
+        the window asks this while it closes, and must not wait)."""
+        st = self._last_status or {}
+        return sum(1 for a in st.get('agents', []) if a.get('state') in ('running', 'restarting'))
 
     # ── other nodes ──────────────────────────────────────────────────────────
 
@@ -463,6 +522,10 @@ class Runumm:
         if a.get('foreground') and action != 'stop':
             return (f"{target} runs in a terminal: start it from the command line "
                     f"(./runumm start {target})")
+        if a.get('group') and action != 'stop' and a.get('agents') and all(
+                (known.get(n) or {}).get('foreground') for n in a['agents']):
+            return (f"the agents in {target} each run in a terminal: open each "
+                    f"with Open in Terminal")
         return None
 
     def check_node(self, action: str, target: Optional[str], node: str) -> Optional[str]:
@@ -527,10 +590,13 @@ class Runumm:
             proc = subprocess.Popen(argv, cwd=str(self.folder),
                                     stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                     stderr=subprocess.STDOUT, env=self.env(), **NO_WINDOW)
+            self._job_proc = proc
             for raw in proc.stdout:
                 line = raw.decode('utf-8', errors='replace').rstrip()
                 if line.strip():
                     job['lines'].append(line)
+                    if len(job['lines']) > 2 * LOG_LINES_MAX:     # a job that goes on and on
+                        del job['lines'][:-LOG_LINES_MAX]
             job['code'] = proc.wait()
             proc.stdout.close()
         except Exception as exc:
@@ -538,10 +604,25 @@ class Runumm:
             job['code'] = -1
         finally:
             job['running'] = False
+            self._job_proc = None
             with self._lock:
                 self._status = None           # what changed shows at once
                 if job.get('node'):
                     self._nodes_at = 0.0      # and on the other node
+
+    def stop_job(self) -> dict:
+        """Stop the running job (one that goes on: runumm itself, not the
+        agents it has started, which run apart from it)."""
+        job, proc = self._job, self._job_proc
+        if not job or not job['running'] or proc is None:
+            raise ValueError('nothing is running')
+        job['lines'].append('[Manager] stopped')
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return {'stopped': True}
 
     def job(self) -> Optional[dict]:
         with self._lock:
@@ -754,6 +835,38 @@ def agent_options(text: str, system: str = sys.platform) -> List[str]:
 
 
 WINDOW = {'open': False}       # set once the Manager is in its own window
+# closing the window while UMM runs: the page asks first (Cancel, leave it
+# running, or stop it); closed again while it asks, the window closes
+CLOSE = {'ok': False, 'asked': 0.0, 'now': None}
+CLOSE_ASK_FOR = 60.0
+
+
+def window_closing(runumm: 'Runumm', ask, now: Optional[float] = None) -> bool:
+    """The window is closing: True lets it close, False keeps it open while
+    the page asks (ask() does that)."""
+    now = time.time() if now is None else now
+    if CLOSE['ok'] or runumm.running_here() == 0:
+        return True
+    if now - CLOSE['asked'] < CLOSE_ASK_FOR:      # asked already: closed again
+        return True
+    CLOSE['asked'] = now
+    threading.Thread(target=ask, daemon=True).start()
+    return False
+
+
+def close_answer(action: str) -> dict:
+    """The page's answer: cancel (stay open), or close (UMM left as it is,
+    or already stopped by the page)."""
+    if action == 'cancel':
+        CLOSE['asked'] = 0.0
+        return {'closing': False}
+    if action != 'close':
+        raise ValueError(f"unknown answer '{action}'")
+    if CLOSE['now'] is None:
+        raise ValueError('the Manager is not in a window')
+    CLOSE['ok'] = True
+    threading.Timer(0.3, CLOSE['now']).start()     # the page gets its answer first
+    return {'closing': True}
 # the console's pages, each in a window of its own once the Manager has one
 WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents'}
 WEB_WINDOWS: Dict[str, object] = {}
@@ -939,6 +1052,25 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
         return False
     window = webview.create_window('UMM Manager', url, width=1180, height=800,
                                    min_size=(760, 520), text_select=True)
+
+    def close_now():
+        for w in list(WEB_WINDOWS.values()):     # the console's windows go too
+            try:
+                w.destroy()
+            except Exception:
+                pass
+        window.destroy()
+
+    def ask():
+        try:
+            window.evaluate_js("window.ummAskClose && ummAskClose()")
+        except Exception:
+            pass
+    CLOSE['now'] = close_now
+    try:
+        window.events.closing += lambda: window_closing(runumm, ask)
+    except Exception:
+        pass
 
     def page(cmd: str):
         def go():
@@ -1347,6 +1479,8 @@ POST_NOW = {
     '/api/console-password': _console_password,
     '/api/mode': lambda rn, body: rn.set_mode(str(body.get('mode'))),
     '/api/edit-local': lambda rn, body: rn.edit_local(),
+    '/api/job-stop': lambda rn, body: rn.stop_job(),
+    '/api/close': lambda rn, body: close_answer(str(body.get('action') or '')),
     '/api/edit-file': lambda rn, body: rn.edit_file(str(body.get('name') or '')),
     '/api/file': lambda rn, body: rn.save_file(str(body.get('name') or ''), body.get('text'),
                                                str(body.get('stamp') or '')),
