@@ -8,7 +8,7 @@ supervisor, parser, database, feed, inter-router bridge), a web console, two wor
 demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
 C implementation of the router and client library.
 
-This is release 1.3.0 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
+This is release 1.3.4 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
 what each release changes.
 
 The manuals are a separate download, **Manuals.zip**, alongside this project:
@@ -17,7 +17,9 @@ The manuals are a separate download, **Manuals.zip**, alongside this project:
 - **Volume 1 - Introduction & Concepts** (`UMM_Vol1_Introduction.md`) - start here to learn what UMM is.
 - **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.md`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
 - **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
-- **UMM in the Classroom - Six Graded Projects** (`UMM_Teaching_Projects.md`) - a project ladder for teaching programming and system design with UMM.
+- **Worked Examples** (`UMM_Worked_Examples.md`) - step by step, from starting one agent to several machines.
+- **Security Guide** (`UMM_Security_Guide.md`) - identities, permissions, sealed fields and the Open and Restricted modes: how to use them, and how they work.
+- **UMM in the Classroom - Eight Graded Projects** (`UMM_Teaching_Projects.md`) - a project ladder for teaching programming and system design with UMM.
 
 ---
 
@@ -54,6 +56,12 @@ empty `umm_data.db`, which would replace your database. Stop UMM, rename the old
 folder, unzip the new one beside it, and copy across `umm.local.conf`, your own
 files and, if you want its records, `umm_data.db`. The Startup Guide section 1.6 has the
 steps.
+
+**The easy way: the UMM Manager.** Double-click `UMM Manager.app` (macOS) or
+`UMM Manager.cmd` (Windows) in the folder, or run `./umm-manager` (Linux). It
+sets UMM up, starts and stops it, and shows the agents, logs and settings, in a
+window or in your browser. Chapter 2 of the Startup Guide describes it. The
+steps below do the same from a terminal.
 
 ### 2. Open a terminal in the project directory
 
@@ -234,7 +242,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
 | `runumm status` | Show running processes, the router address/port, and GUI port. Each agent is running, stopped, restarting, finished or failed, with why it stopped (exit code, signal, gave up after 5 restarts). |
-| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). Startup Guide, section 2.6. |
+| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). Startup Guide, chapter 2. |
 | `runumm --json status` | The same as JSON, for scripts; also `show`, `validate`, `mode` and `version`. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |
