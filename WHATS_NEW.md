@@ -233,6 +233,17 @@ Startup Guide, section 1.6, has the details.
   for the plugin's answer in turn, and keep their order as Volume 2, 1.3
   promises. A plugin that does not answer within 5 seconds is logged, and
   the message goes only to the subscribers that did not need it.
+- **Windows: agents that print arrows and other symbols.** An agent's
+  output goes to the log through a pipe, which Windows Python writes in
+  the local code page, so a line with a character such as an arrow failed:
+  the tank demo's pump handler broke at every pump change. runumm now
+  starts every program in UTF-8, as the log is read, and the Manager
+  reads runumm in UTF-8 too.
+- **Windows: `runumm logs`.** It needed the `tail` program, which Windows
+  lacks; it now follows the log itself there. The Manager's Logs page no
+  longer keeps the Windows line ends.
+- **Windows: the console's Send button.** It showed the Mac shortcut;
+  away from a Mac it now reads Ctrl+Enter, the key that sends.
 - **Typed quotes in a message.** A Mac turns "text" into curly quotes as
   you type, and the Agents page, the console and the send tool refused the
   message ("cannot read the field"). Curly quotes now count as plain ones

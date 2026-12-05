@@ -134,6 +134,7 @@ class Runumm:
         env = dict(os.environ)
         env['NO_COLOR'] = '1'                 # plain text in the job's output
         env['PYTHONUNBUFFERED'] = '1'         # its lines as they come
+        env['PYTHONIOENCODING'] = 'utf-8'     # and in UTF-8, as they are read (Windows)
         # the mode the user chose here, for what the Manager starts, unless
         # the environment the Manager came from says
         mode = load_prefs().get('mode')
@@ -149,7 +150,7 @@ class Runumm:
             if self._job and self._job['running']:
                 raise RuntimeError(f"busy: {self._job['title']} is still running")
         r = subprocess.run(self.command(*args), cwd=str(self.folder), input=stdin_text or '',
-                           capture_output=True, text=True, timeout=120, env=self.env(),
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, env=self.env(),
                            **NO_WINDOW)
         with self._lock:
             self._status = None
@@ -349,7 +350,7 @@ class Runumm:
 
     def json(self, what: str, timeout: float = 30) -> dict:
         r = subprocess.run(self.command('--json', what), cwd=str(self.folder),
-                           capture_output=True, text=True, timeout=timeout, env=self.env(),
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout, env=self.env(),
                            **NO_WINDOW)
         try:
             return json.loads(r.stdout)
@@ -558,7 +559,7 @@ class Runumm:
             raise ValueError(f"no agent or group named '{target}'")
         r = subprocess.run(self.command('--json', 'needs', *([target] if target else [])),
                            cwd=str(self.folder), stdin=subprocess.DEVNULL,
-                           capture_output=True, text=True, timeout=120, env=self.env(),
+                           capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=120, env=self.env(),
                            **NO_WINDOW)
         try:
             return json.loads(r.stdout)
@@ -570,7 +571,7 @@ class Runumm:
     def setup_check(self) -> dict:
         """runumm setup check: what is installed and built (changes nothing)."""
         r = subprocess.run(self.command('setup', 'check'), cwd=str(self.folder),
-                           stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding='utf-8', errors='replace',
                            timeout=180, env=self.env(), **NO_WINDOW)
         lines = [l.rstrip() for l in (r.stdout + r.stderr).splitlines()]
         return {'code': r.returncode, 'lines': lines}
@@ -693,7 +694,7 @@ class Runumm:
             raise ValueError(f"no agent named '{target}'")
         try:
             r = subprocess.run(self.command('help', target), cwd=str(self.folder),
-                               env=self.env(), capture_output=True, text=True,
+                               env=self.env(), capture_output=True, text=True, encoding='utf-8', errors='replace',
                                timeout=30, stdin=subprocess.DEVNULL, **NO_WINDOW)
         except (OSError, subprocess.TimeoutExpired) as exc:
             return {'text': f'could not ask: {exc}'}
@@ -719,7 +720,7 @@ class Runumm:
                 size = f.tell()
                 f.seek(max(0, size - 4_000_000))      # the last 4 MB is plenty
                 for raw in f:
-                    line = raw.decode('utf-8', errors='replace').rstrip('\n')
+                    line = raw.decode('utf-8', errors='replace').rstrip('\r\n')
                     if tag is None or tag in line:
                         out.append(line)
         except OSError as exc:

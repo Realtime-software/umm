@@ -1563,6 +1563,8 @@ document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{
 })();
 
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key==='Enter')document.getElementById('btnS').click()});
+// the shortcut as this computer writes it: Cmd on a Mac, Ctrl elsewhere
+if(!/Mac|iPhone|iPad/.test(navigator.platform||navigator.userAgent))document.getElementById('btnS').textContent='Send  Ctrl+↵';
 window.addEventListener('load',connect);
 </script>
 </body>

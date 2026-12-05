@@ -4205,10 +4205,39 @@ def cmd_logs(cfg: Config, target: Optional[str] = None) -> None:
         err("Run 'logs reset' to create a fresh log file")
         return
     info(f"Tailing {log}  (Ctrl+C to stop)")
-    try:
-        os.execvp('tail', ['tail', '-f', log])
-    except Exception as exc:
-        err(f"Could not tail log: {exc}")
+    import shutil
+    if shutil.which('tail'):
+        try:
+            os.execvp('tail', ['tail', '-f', log])
+        except Exception as exc:
+            err(f"Could not tail log: {exc}")
+            return
+    try:                                      # Windows has no tail: follow it here
+        follow_log(Path(log))
+    except KeyboardInterrupt:
+        pass
+
+
+def follow_log(path: Path, lines: int = 10, poll: float = 0.5,
+               out=None, stop=None) -> None:
+    """Print the last *lines* lines of *path*, then each new line as it is
+    written, as `tail -f` does.  *stop* (a callable) ends it, for tests."""
+    out = out or sys.stdout
+    with open(path, 'r', encoding='utf-8', errors='replace', newline='') as f:
+        tail = f.readlines()[-lines:]
+        out.write(''.join(l.rstrip('\r\n') + '\n' for l in tail))
+        out.flush()
+        part = ''
+        while not (stop and stop()):
+            chunk = f.readline()
+            if not chunk:
+                time.sleep(poll)
+                continue
+            part += chunk
+            if part.endswith('\n'):
+                out.write(part.rstrip('\r\n') + '\n')
+                out.flush()
+                part = ''
 
 
 # ── main ──────────────────────────────────────────────────────────────────────
@@ -4798,6 +4827,11 @@ def _bridge_target(cfg: Config, agent: AgentDef) -> Optional[str]:
 
 
 def main() -> None:
+    # Agents write into the log through a pipe, and a Windows Python writes a
+    # pipe in the local code page, where print('->' as an arrow) fails: every
+    # program runumm starts (the supervisor and its agents too) writes UTF-8,
+    # as the log is read.  Other systems are UTF-8 already.
+    os.environ.setdefault('PYTHONIOENCODING', 'utf-8')
     # Line by line even into a pipe (the UMM Manager's job output, a log), so
     # runumm's lines stay in order with those of the programs it runs (pip, apt)
     try:
