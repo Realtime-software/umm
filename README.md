@@ -8,19 +8,19 @@ supervisor, parser, database, feed, inter-router bridge), a web console, two wor
 demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
 C implementation of the router and client library.
 
-This is release 1.3.6 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
+This is release 1.3.7 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
 what each release changes.
 
-The manuals are a separate download, **Manuals.zip**, alongside this project:
+The manuals are a separate download, **Manuals.zip**, alongside this project, as PDFs:
 
-- **UMM Manager Guide** (`UMM_Manager_Guide.md`) - installing, running and configuring UMM with the UMM Manager: a first session, the demos, multiple machines, bridges, troubleshooting.
-- **runumm Reference** (`UMM_runumm_Reference.md`) - the `runumm` command the Manager runs: every command and option, a machine with no screen, a service, scripts, the tests.
-- **Volume 1 - Introduction & Concepts** (`UMM_Vol1_Introduction.md`) - start here to learn what UMM is.
-- **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.md`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
-- **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.md`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
-- **Worked Examples** (`UMM_Worked_Examples.md`) - step by step, from starting one agent to several machines.
-- **Security Guide** (`UMM_Security_Guide.md`) - identities, permissions, sealed fields and the Open and Restricted modes: how to use them, and how they work.
-- **UMM in the Classroom - Eight Graded Projects** (`UMM_Teaching_Projects.md`) - a project ladder for teaching programming and system design with UMM.
+- **UMM Manager Guide** (`UMM_Manager_Guide.pdf`) - installing, running and configuring UMM with the UMM Manager: a first session, the demos, multiple machines, bridges, troubleshooting.
+- **runumm Reference** (`UMM_runumm_Reference.pdf`) - the `runumm` command the Manager runs: every command and option, a machine with no screen, a service, scripts, the tests.
+- **Volume 1 - Introduction & Concepts** (`UMM_Vol1_Introduction.pdf`) - start here to learn what UMM is.
+- **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.pdf`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
+- **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.pdf`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
+- **Worked Examples** (`UMM_Worked_Examples.pdf`) - step by step, from starting one agent to several machines.
+- **Security Guide** (`UMM_Security_Guide.pdf`) - identities, permissions, sealed fields and the Open and Restricted modes: how to use them, and how they work.
+- **UMM in the Classroom - Eight Graded Projects** (`UMM_Teaching_Projects.pdf`) - a project ladder for teaching programming and system design with UMM.
 
 ---
 

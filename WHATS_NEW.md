@@ -10,6 +10,25 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## 1.3.7 - 6 December 2026
+
+- **The manuals are PDFs.** Manuals.zip now holds a PDF of each manual,
+  which opens in Preview, a web browser or any PDF reader, with pictures,
+  tables, page numbers and a list of chapters at the side. A link to
+  another manual opens that manual's PDF, so keep them in one folder.
+- **Pictures of the Manager.** The UMM Manager Guide shows the Setup,
+  Home, Agents, Files, Settings and Security pages, the console, and a
+  second machine on the Agents page.
+- **What You Need is short.** The Manager Guide's section 1.1 asks only
+  for a computer, Python 3.7 or later and a web browser: Set up
+  everything installs the rest. What it installs, and the compilers it
+  cannot (for the C router, the Rust and the COBOL examples), are in a
+  new Appendix B.
+- **umm.conf's opening comment** describes the file and gives the
+  `./runumm` commands, in place of an old note about the sorting demo
+  and `python3 umm_ctl.py`.
+
+
 ## 1.3.6 - 6 December 2026
 
 - **Set up everything no longer stops at sudo's password.** In the
