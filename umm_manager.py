@@ -53,6 +53,9 @@ NODE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
 # --defaults (install what is missing, build what is not built); setup all
 # asks nothing anyway
 SETUP_JOBS = {'setup': ['setup', '--defaults'], 'setup-all': ['setup', 'all']}
+# what runumm prints when an install needed sudo's password and there was no
+# terminal to type it in: the job then offers to finish in a terminal
+SUDO_ASKS = 'sudo needs a password'
 # the Manager's own jobs, run as umm_manager.py --FLAG
 MANAGER_JOBS = {'install-window': '--install-window', 'install-desktop': '--install-desktop'}
 # under pythonw (UMM Manager.cmd) every console program would flash a window
@@ -576,7 +579,8 @@ class Runumm:
                 argv = self.command(action, *([target] if target else []))
                 title = f"{action} {target}" if target else action
             job = {'id': self._job_counter, 'title': title, 'running': True,
-                   'code': None, 'lines': [], 'started': time.time(), 'node': node}
+                   'code': None, 'lines': [], 'started': time.time(), 'node': node,
+                   'action': action, 'target': target, 'sudo': False}
             self._job = job
         threading.Thread(target=self._run_job, args=(job, argv), daemon=True).start()
         return self.job_view(job)
@@ -595,6 +599,8 @@ class Runumm:
                 line = raw.decode('utf-8', errors='replace').rstrip()
                 if line.strip():
                     job['lines'].append(line)
+                    if SUDO_ASKS in line:      # an install sudo could not ask for
+                        job['sudo'] = True
                     if len(job['lines']) > 2 * LOG_LINES_MAX:     # a job that goes on and on
                         del job['lines'][:-LOG_LINES_MAX]
             job['code'] = proc.wait()
@@ -686,7 +692,8 @@ class Runumm:
 
     def terminal(self, target: str, system: Optional[str] = None,
                  launch=subprocess.Popen, install: bool = False,
-                 window: bool = False, options: str = '') -> dict:
+                 window: bool = False, options: str = '',
+                 setup: Optional[str] = None) -> dict:
         """Open a terminal window running ``runumm start TARGET``, for the
         agents that need one (the parser, the send tool).
 
@@ -706,6 +713,15 @@ class Runumm:
             script = self.terminal_script('window', system, argv=[str(launcher), '--install-window'])
             typed = './umm-manager --install-window'
             target = 'window'
+        elif setup:
+            # Set up (everything) again, where sudo can ask for the password
+            # that the job had nobody to type
+            if setup not in SETUP_JOBS:
+                raise ValueError(f"unknown setup '{setup}'")
+            args = list(SETUP_JOBS[setup])
+            script = self.terminal_script('setup', system, args=args)
+            typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + ' '.join(args)
+            target = 'setup'
         elif install:
             # installing what TARGET needs, where sudo can ask for the password
             if target and a is None:
@@ -1373,7 +1389,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.terminal(str(target) if target else '',
                                                      install=install,
                                                      window=bool(body.get('window')),
-                                                     options=str(body.get('options') or '')))
+                                                     options=str(body.get('options') or ''),
+                                                     setup=body.get('setup') or None))
             except ValueError as exc:
                 self._json(400, {'error': str(exc)})
             return

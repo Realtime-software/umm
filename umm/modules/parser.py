@@ -33,6 +33,10 @@ Run standalone::
     # See everything except simulation traffic
     python -m umm.modules.parser --exclude-channel 128
 
+    # Channel 8 (SERVICE), the housekeeping queries runumm, the Manager and
+    # the console send every few seconds, is hidden: --show-service shows it
+    python -m umm.modules.parser --show-service
+
     # Record traffic to a JSON-lines file for later replay
     python -m umm.modules.parser --record session.json
 
@@ -1251,6 +1255,11 @@ def _main() -> None:
                         '(repeat for multiple). '
                         'e.g. --exclude-channel 128 to suppress simulation traffic. '
                         'Ignored when --channel is specified.')
+    p.add_argument('--show-service', action='store_true', default=False,
+                   help='Also show channel 8 (SERVICE): the housekeeping queries '
+                        'that runumm, the Manager and the console send every few '
+                        'seconds (ListAgents, AgentStatus, NodeStatus) and their '
+                        'answers. Hidden unless this or --channel 8 is given.')
     p.add_argument('--show-channel', action='store_true', default=False,
                    help='Always show the channel number on every message '
                         '(auto-enabled when --channel is specified)')
@@ -1323,7 +1332,9 @@ def _main() -> None:
         filter_mtypes    = args.mtypes,
         filter_subtype   = args.subtype,
         filter_channels  = args.channels,
-        exclude_channels = args.exclude_channels,
+        # housekeeping on SERVICE is hidden unless asked for
+        exclude_channels = args.exclude_channels + (
+            [] if args.show_service or 8 in args.exclude_channels else [8]),
         record_file      = args.record,
         show_hex         = args.show_hex,
         show_flags       = args.show_flags,

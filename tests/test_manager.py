@@ -207,6 +207,24 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(d['missing'], [])
         self.assertEqual(self.req('GET', '/api/needs?target=nobody')[0], 400)
 
+    def test_setup_finishes_in_a_terminal(self):
+        # Set up everything as a job has nobody to type sudo's password: the
+        # job says so, and the same setup can run again in a terminal
+        rn = self.runumm_here()
+        launched = []
+        r = rn.terminal('', system='darwin', setup='setup-all',
+                        launch=lambda argv, **kw: launched.append(argv))
+        self.assertEqual(r['command'], './runumm setup all')
+        self.assertIn(' setup all\n', Path(launched[0][3]).read_text())
+        with self.assertRaises(ValueError):
+            rn.terminal('', system='darwin', setup='rm', launch=lambda argv, **kw: None)
+        job = {'lines': [], 'running': True, 'code': None, 'sudo': False}
+        rn._run_job(job, [sys.executable, '-c', "print('[ERR]  sudo needs a password, and there is nobody')"])
+        self.assertTrue(job['sudo'])
+        job = {'lines': [], 'running': True, 'code': None, 'sudo': False}
+        rn._run_job(job, [sys.executable, '-c', "print('fine')"])
+        self.assertFalse(job['sudo'])
+
     def test_install_job_and_terminal(self):
         rn = self.runumm_here()
         self.assertIsNone(rn.check('install', 'needy'))

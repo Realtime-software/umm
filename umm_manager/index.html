@@ -147,7 +147,8 @@ a.link{color:var(--info);cursor:pointer}
   <dialog id="dlg"></dialog>
 </div>
 <div id="job"><div class="row"><span class="t" id="jtitle"></span><span id="jstate" class="hint"></span>
-  <div class="grow"></div><button class="btn sm d" id="jstop" title="Stops runumm; agents it started keep running">Stop</button>
+  <div class="grow"></div><button class="btn sm p" id="jterm" title="sudo asks for your password there">Finish in a terminal</button>
+  <button class="btn sm d" id="jstop" title="Stops runumm; agents it started keep running">Stop</button>
   <button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
 <div class="toast" id="toast"></div>
 
@@ -311,6 +312,7 @@ function showJob() {
   $('jstate').textContent = job.running ? 'running...' : (job.code === 0 ? 'done' : `ended with code ${job.code}`);
   $('jstate').style.color = !job.running && job.code ? 'var(--danger)' : '';
   $('jstop').style.display = job.running ? '' : 'none';
+  $('jterm').style.display = !job.running && job.sudo ? '' : 'none';
   // follows the end, unless you have scrolled up to read
   const o = $('jout'), atEnd = o.scrollHeight - o.scrollTop - o.clientHeight < 40;
   o.textContent = job.lines.join('\n'); if (atEnd) o.scrollTop = o.scrollHeight;
@@ -318,6 +320,15 @@ function showJob() {
 }
 $('jhide').onclick = () => $('job').classList.remove('show');
 $('jstop').onclick = () => api('/api/job-stop', {}).catch(e => toast(e.message));
+// an install that needed sudo's password, which a job has nobody to type:
+// the same again in a terminal window, where sudo can ask
+$('jterm').onclick = async () => {
+  if (!job) return;
+  const body = job.action === 'install' ? {target: job.target, install: true} : {setup: job.action};
+  let r; try { r = await api('/api/terminal', body); } catch (e) { toast(e.message); return; }
+  if (!r.opened) { toast(`${r.why}. Type this in a terminal, in the UMM folder: ${r.command}`, 12000); return; }
+  toast('Finishing in a terminal window: type your password there, then Check again on the Setup page.', 12000);
+};
 
 // ── pages ──────────────────────────────────────────────────────────────────
 function header() {
@@ -986,7 +997,9 @@ function loadIssues(force) {
   const show = v => { const e = $('issues'); if (!e) return;
     e.innerHTML = v.errors.length || v.warnings.length
       ? v.errors.map(x => `<div class="e">&#10007; ${esc(x)}</div>`).join('') + v.warnings.map(x => `<div class="w">&#9888; ${esc(x)}</div>`).join('')
-      : '<span class="hint">umm.conf and umm.local.conf are valid.</span>'; };
+      : '<span class="hint">umm.conf and umm.local.conf are valid.</span>';
+    // agents not built here: worth knowing, not a fault, so not a warning
+    e.innerHTML += (v.notes || []).map(x => `<div class="hint">${esc(x)}</div>`).join(''); };
   if (issuesCache && !force) { show(issuesCache); return; }
   api('/api/validate').then(v => { issuesCache = v; show(v); }).catch(() => {});
 }

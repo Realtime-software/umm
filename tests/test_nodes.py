@@ -196,6 +196,25 @@ class NodesTest(unittest.TestCase):
             self.assertEqual(e['report']['node'], e['node'])
             self.assertIn('sleeper', [a['name'] for a in e['report']['agents']])
 
+    def test_polling_stays_off_the_app_bus(self):
+        # NodeStatus, NodeHello, NodeReport and ListAgents go on SERVICE (8):
+        # a parser on the app bus (channel 1) sees none of them
+        seen = []
+        c = nodes._client('localhost', self.port, 'app-bus-watch')
+        try:
+            c.register(0, 0, lambda m: seen.append((m.mtype, m.subtype, m.channel)),
+                       dont_send_self=False, channel=1)
+            time.sleep(0.3)
+            found = self.discover()
+            self.ask('beta', 'status')
+            time.sleep(0.5)
+        finally:
+            c.disconnect()
+        self.assertEqual(len(found), 2)
+        noise = [x for x in seen if x[0] == 12 and x[1] in (110, -110, -113)
+                 or x[0] == 1 and x[1] in (110, 111)]
+        self.assertEqual(noise, [])
+
     def test_status_answers_for_its_node_only(self):
         got = self.ask('beta', 'status')
         self.assertEqual(got['report']['node'], 'beta')

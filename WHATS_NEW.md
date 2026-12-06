@@ -10,6 +10,30 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not yet released
+
+- **Set up everything no longer stops at sudo's password.** In the
+  Manager, Set up and Set up everything run with no terminal, so a
+  program that needs `sudo` to install (Ruby, on a Raspberry Pi, say)
+  failed with "sudo needs a password, and there is nobody to type it".
+  The job's panel now offers **Finish in a terminal**, which runs the
+  same setup in a terminal window, where sudo asks for the password.
+- **Agents that cannot be built here are a note, not a warning.** The
+  Rust pump and the COBOL services were a standing warning on the Home
+  page wherever Rust or GnuCOBOL is not installed, however often you
+  ran Set up. They are now a grey note that says what the machine
+  lacks (or that Set up builds them), and `runumm validate` and
+  `runumm setup` show it the same way.
+- **Housekeeping is off the app bus.** The questions runumm, the Manager
+  and the console ask every few seconds (NodeStatus, NodeHello,
+  NodeReport, ListAgents, AgentStatus) and their answers now go on
+  channel 8 (SERVICE) instead of channel 1, and the parser hides
+  channel 8 unless you give it `--show-service` or `--channel 8`. A
+  parser no longer shows a constant stream of them. NodeChanged, an
+  agent starting or stopping on a node, stays on channel 1. Update
+  every machine: an older supervisor still answers, but does not hear
+  a newer one's NodeHello.
+
 ## 1.3.5 - 5 December 2026
 
 ### New

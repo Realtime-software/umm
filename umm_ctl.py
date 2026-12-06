@@ -976,11 +976,16 @@ class Config:
                 exe = Path(__file__).parent / exe
             if not exe.exists():
                 if agent.is_manual:
-                    # An optional agent that has not been built yet (the COBOL
-                    # services, the Rust pump): only a problem if started.
+                    # An optional agent that has not been built (the COBOL
+                    # services, the Rust pump): not a fault in the
+                    # configuration, only something to know before starting
+                    # it, so a note.  Where the tools to build it are not on
+                    # this machine, Set up cannot build it, and says so.
+                    missing = _build_tools_missing(agent.module)
                     issues.append(
-                        f"WARN   [{agent.name}] binary={agent.module!r} — "
-                        f"not built yet; build it before starting this agent")
+                        f"NOTE   [{agent.name}] not built"
+                        + (f": it needs {missing}, which this machine does not have"
+                           if missing else ": Set up builds it (runumm setup)"))
                 else:
                     issues.append(
                         f"ERROR  [{agent.name}] binary={agent.module!r} — "
@@ -2850,7 +2855,21 @@ def validate_data(cfg: Config) -> dict:
     issues = cfg.validate()
     errors = [i[7:].strip() for i in issues if i.startswith('ERROR')]
     warnings = [i[7:].strip() for i in issues if i.startswith('WARN')]
-    return {'valid': not errors, 'errors': errors, 'warnings': warnings}
+    notes = [i[7:].strip() for i in issues if i.startswith('NOTE')]
+    return {'valid': not errors, 'errors': errors, 'warnings': warnings, 'notes': notes}
+
+
+def _build_tools_missing(binary: str) -> Optional[str]:
+    """The tools a compiled agent's binary is built with, when this machine
+    lacks them (as setup's Compiled parts says), else None."""
+    b = binary.replace('\\', '/')
+    if b.startswith('umm-rust/'):
+        return None if _which('cargo') else "Rust (cargo, from https://rustup.rs)"
+    if b.startswith('umm-cobol/'):
+        return None if (_which('cobc') and _which('cc', 'gcc', 'clang')) else "GnuCOBOL (cobc)"
+    if b.startswith('umm-c/'):
+        return None if (_which('make') and _which('cc', 'gcc', 'clang')) else "make and a C compiler"
+    return None
 
 
 def version_data(cfg: Config) -> dict:
@@ -3047,13 +3066,14 @@ def cmd_agents(cfg: Config) -> None:
             err(f"Cannot connect to router at {cfg.router}:{cfg.port}")
             return
 
+        # asked on the SERVICE channel (8), so the app bus stays quiet
         client.register(mtype=int(MType.UMM), subtype=int(UMMSubType.LIST_AGENTS_RESPONSE),
-                        callback=_on_list_agents, dont_send_self=False)
+                        callback=_on_list_agents, dont_send_self=False, channel=8)
         client.register(mtype=12, subtype=105,
-                        callback=_on_sup_status, dont_send_self=False)
+                        callback=_on_sup_status, dont_send_self=False, channel=8)
 
-        client.send(mtype=int(MType.UMM), subtype=int(UMMSubType.LIST_AGENTS))
-        client.send(mtype=12, subtype=104)   # supervisor ST_AGENT_STATUS
+        client.send(mtype=int(MType.UMM), subtype=int(UMMSubType.LIST_AGENTS), channel=8)
+        client.send(mtype=12, subtype=104, channel=8)   # supervisor ST_AGENT_STATUS
 
         got_router.wait(timeout=3.0)
         got_sup.wait(timeout=3.0)
@@ -3128,6 +3148,7 @@ def cmd_validate(cfg: Config) -> None:
     issues = cfg.validate()
     errors   = [i for i in issues if i.startswith('ERROR')]
     warnings = [i for i in issues if i.startswith('WARN')]
+    notes    = [i for i in issues if i.startswith('NOTE')]
 
     # Show all agents
     print(f"  {'Agent':<22} {'Module':<35} {'Groups':<15} {'After':<15} {'Type'}")
@@ -3139,7 +3160,9 @@ def cmd_validate(cfg: Config) -> None:
         print(f"  {agent.display_name:<22} {agent.module:<35} {groups:<15} {manual:<15} {mt}")
     print()
 
-    if not issues:
+    for n in notes:
+        info(n[7:].strip())
+    if not errors and not warnings:
         ok("Configuration is valid")
     else:
         for w in warnings:
@@ -3949,7 +3972,10 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             err(e[7:].strip())
         problems += len(errors)
     else:
-        ok(f"No errors ({len(issues)} warning(s); runumm validate shows them)")
+        nwarn = sum(1 for i in issues if i.startswith('WARN'))
+        ok(f"No errors ({nwarn} warning(s); runumm validate shows them)" if nwarn else "No errors")
+        for n in (i for i in issues if i.startswith('NOTE')):
+            info(n[7:].strip())
 
     print()
     if problems:

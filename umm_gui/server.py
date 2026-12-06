@@ -46,6 +46,7 @@ from umm.agent import UMMAgent
 from umm.core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING
 from umm.core.meta import meta_registry
 from umm.core.messages import MType, Channel, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
+SVC = int(Channel.SERVICE)     # the console's own queries and their answers
 from umm.core.registry import registry
 from umm.types.builtin import BUILTIN_TYPES       # Bool, Int, Char, UTime etc.
 from umm.types.manufacturing import MANUFACTURING_TYPES
@@ -499,10 +500,11 @@ class ClientSession:
         await loop.run_in_executor(None, lambda: (
             _reg_sync(int(MType.UMM), int(_ST.CAPABILITY_RESPONSE),
                       self._on_capability_response, channel=4),
+            # asked on the SERVICE channel, so the app bus stays quiet
             _reg_sync(int(MType.UMM), int(_ST.LIST_AGENTS_RESPONSE),
-                      self._on_list_agents_response),
+                      self._on_list_agents_response, channel=SVC),
             _reg_sync(int(MType.UMM), int(_ST.LIST_TYPES_RESPONSE),
-                      self._on_list_types_response),
+                      self._on_list_types_response, channel=SVC),
         ))
 
     def _on_denied(self, text: str) -> None:
@@ -933,12 +935,12 @@ class GUIServer:
 
             try:
                 _sup_reg_id[0] = agent.register(
-                    MT_SUPERVISOR, ST_AGENT_STATUS_RESPONSE, _on_sup_status)
-                agent.send(mtype=MT_SUPERVISOR, subtype=ST_AGENT_STATUS, tlvs=[])
+                    MT_SUPERVISOR, ST_AGENT_STATUS_RESPONSE, _on_sup_status, channel=SVC)
+                agent.send(mtype=MT_SUPERVISOR, subtype=ST_AGENT_STATUS, tlvs=[], channel=SVC)
             except Exception:
                 got_sup.set()   # don't block if supervisor isn't running
 
-            agent.send(mtype=MType.UMM, subtype=_ST.LIST_AGENTS)
+            agent.send(mtype=MType.UMM, subtype=_ST.LIST_AGENTS, channel=SVC)
 
             def wait_and_reply():
                 triggered = got_agents.wait(timeout=3.0)
@@ -972,7 +974,7 @@ class GUIServer:
             result = [None]
             session._list_types_pending = (got, result)
 
-            agent.send(mtype=MType.UMM, subtype=_ST.LIST_TYPES)
+            agent.send(mtype=MType.UMM, subtype=_ST.LIST_TYPES, channel=SVC)
 
             def wait_and_reply():
                 triggered = got.wait(timeout=3.0)
