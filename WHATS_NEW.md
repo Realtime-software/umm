@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not yet released
+## 1.3.6 - 6 December 2026
 
 - **Set up everything no longer stops at sudo's password.** In the
   Manager, Set up and Set up everything run with no terminal, so a
