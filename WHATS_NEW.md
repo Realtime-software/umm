@@ -60,6 +60,13 @@ UMM Manager Guide, section 1.4, has the details.
   Mac's router; a parser and the send tool on the Pi; the tank demo
   with its pump on the Pi and its level and controller on the Mac).
   The bridge examples follow, renumbered 3.4 to 3.7.
+- **The Manager's side panel can be widened.** Drag its left edge; the
+  width is kept for next time, and a double-click on the edge puts it
+  back to the usual width.
+- **The Manager's Agents page cards can be put in your own order.**
+  Drag a card by its handle (the dots left of its name); the order is
+  kept, and a link above the cards puts them back. The usual order now
+  has the In a terminal card (the parser, send) second, after core.
 
 ## 1.3.5 - 5 December 2026
 

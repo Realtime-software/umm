@@ -49,11 +49,21 @@ nav a.web.off{color:var(--text3);cursor:default}
 main{flex:1;overflow:auto;padding:18px 22px;min-width:0}
 aside{width:330px;flex:none;border-left:1px solid var(--border);background:var(--surface);overflow:auto;padding:16px 18px;display:none}
 aside.show{display:block}
+/* the side panel's left edge: drag to widen or narrow it, double-click for the usual width */
+#sidegrip{width:6px;flex:none;cursor:col-resize;margin-right:-6px;position:relative;z-index:2;display:none}
+#sidegrip.show{display:block}
+#sidegrip:hover,#sidegrip.drag{background:var(--accent)}
 h1{font-size:20px;margin:0 0 14px}
 h2{font-size:15px;margin:0}
 h3{font-size:13px;margin:16px 0 6px;color:var(--text2);text-transform:uppercase;letter-spacing:.04em}
 .card{background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:12px 14px;margin-bottom:12px}
 .card-h{display:flex;align-items:center;gap:10px}
+/* moving a card: drag it by its handle; a line shows where it will go */
+.card .grip{cursor:grab;color:var(--text3);user-select:none;-webkit-user-select:none;font-size:13px;line-height:1}
+.card .grip:hover{color:var(--accent)}
+.card.dragging{opacity:.45}
+.card.drop-before{box-shadow:0 -3px 0 var(--accent)}
+.card.drop-after{box-shadow:0 3px 0 var(--accent)}
 .card-h .n{color:var(--text3);font-size:12px}
 .chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:10px}
 .card.folded .chips{display:none}
@@ -143,6 +153,7 @@ a.link{color:var(--info);cursor:pointer}
     <a class="web" data-web="/agents" title="The Agents page: a panel for each agent">Agents page</a>
   </nav>
   <main id="main"></main>
+  <div id="sidegrip" title="Drag to widen or narrow this panel; double-click for its usual width"></div>
   <aside id="side"></aside>
   <dialog id="dlg"></dialog>
 </div>
@@ -159,7 +170,7 @@ a.link{color:var(--info);cursor:pointer}
 // stopped at that line.  Without it, what is kept lasts as long as the page.
 function storage(kind) {
   try { const s = window[kind]; s.setItem('ummCheck', '1'); s.removeItem('ummCheck'); return s; }
-  catch (e) { const m = {}; return {getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }}; }
+  catch (e) { const m = {}; return {getItem: k => (k in m ? m[k] : null), setItem: (k, v) => { m[k] = String(v); }, removeItem: k => { delete m[k]; }}; }
 }
 const LOCAL = storage('localStorage'), SESSION = storage('sessionStorage');
 // The token comes in the address's #fragment (never sent to a server); keep
@@ -319,6 +330,70 @@ function showJob() {
   render();
 }
 $('jhide').onclick = () => $('job').classList.remove('show');
+// dragging a card by its handle to another place among its machine's cards
+// (mouse events, not the browser's drag and drop, which a window may not have)
+var cardDrag = null;           // var: render() may run before this line
+let cardScroll = 0;
+function cardMarks() { document.querySelectorAll('.card.drop-before,.card.drop-after,.card.dragging')
+  .forEach(x => x.classList.remove('drop-before', 'drop-after', 'dragging')); }
+document.addEventListener('mousedown', e => {
+  const g = e.button === 0 && e.target.closest && e.target.closest('[data-cardgrip]');
+  if (!g) return;
+  e.preventDefault();
+  const card = g.closest('.card');
+  cardDrag = {name: g.dataset.cardgrip, parent: card.parentElement, target: null, after: false};
+  card.classList.add('dragging'); document.body.style.cursor = 'grabbing';
+});
+document.addEventListener('mousemove', e => {
+  if (!cardDrag) return;
+  const main = $('main'), r = main.getBoundingClientRect();
+  // near the top or bottom: scroll, to reach a card out of sight
+  cardScroll = e.clientY < r.top + 40 ? -12 : e.clientY > r.bottom - 40 ? 12 : 0;
+  const el = document.elementFromPoint(e.clientX, e.clientY), c = el && el.closest('.card[data-card]');
+  document.querySelectorAll('.card.drop-before,.card.drop-after').forEach(x => x.classList.remove('drop-before', 'drop-after'));
+  cardDrag.target = null;
+  if (!c || c.parentElement !== cardDrag.parent || c.dataset.card === cardDrag.name) return;
+  const cr = c.getBoundingClientRect();
+  cardDrag.target = c.dataset.card; cardDrag.after = e.clientY >= cr.top + cr.height / 2;
+  c.classList.add(cardDrag.after ? 'drop-after' : 'drop-before');
+});
+setInterval(() => { if (cardDrag && cardScroll) $('main').scrollTop += cardScroll; }, 30);
+document.addEventListener('mouseup', () => {
+  if (!cardDrag) return;
+  const d = cardDrag;
+  if (d.target) {
+    const names = [...d.parent.querySelectorAll(':scope > .card[data-card]')].map(x => x.dataset.card)
+      .filter(n => n !== d.name);
+    names.splice(names.indexOf(d.target) + (d.after ? 1 : 0), 0, d.name);
+    LOCAL.setItem('ummCardOrder', JSON.stringify([...names, ...cardOrder().filter(n => !names.includes(n))]));
+  }
+  cardDrag = null; cardScroll = 0; cardMarks(); document.body.style.cursor = '';
+  lastMain = null; render();
+});
+// the side panel's width: dragged at its left edge, kept between visits
+(function () {
+  const side = $('side'), grip = $('sidegrip'), KEY = 'ummSideW';
+  const fit = w => Math.round(Math.max(260, Math.min(w, window.innerWidth * 0.7)));
+  const saved = parseInt(LOCAL.getItem(KEY) || '', 10);
+  if (saved) side.style.width = fit(saved) + 'px';
+  // the grip shows with the panel
+  new MutationObserver(() => grip.classList.toggle('show', side.classList.contains('show')))
+    .observe(side, {attributes: true, attributeFilter: ['class']});
+  grip.classList.toggle('show', side.classList.contains('show'));
+  grip.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const x0 = e.clientX, w0 = side.getBoundingClientRect().width;
+    grip.classList.add('drag'); document.body.style.userSelect = 'none';
+    const move = ev => { side.style.width = fit(w0 + x0 - ev.clientX) + 'px'; };
+    const up = () => {
+      grip.classList.remove('drag'); document.body.style.userSelect = '';
+      document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+      LOCAL.setItem(KEY, String(Math.round(side.getBoundingClientRect().width)));
+    };
+    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+  });
+  grip.addEventListener('dblclick', () => { side.style.width = ''; LOCAL.removeItem(KEY); });
+})();
 $('jstop').onclick = () => api('/api/job-stop', {}).catch(e => toast(e.message));
 // an install that needed sudo's password, which a job has nobody to type:
 // the same again in a terminal window, where sudo can ask
@@ -620,9 +695,21 @@ function cardsFor(agents, groupList) {
   const msgs = groupList.filter(g => !g.agents.length && g.startup_messages)
     .map(g => ({name: g.name, agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0}))
     .sort((a, b) => a.name.localeCompare(b.name));
-  return [...(core ? [core] : []), ...rest, ...msgs, ...(other.length ? [{name: 'other', agents: other, plain: true}] : []),
-    ...(term.length ? [{name: 'terminal', agents: term, plain: true}] : [])];
+  // core, then the tools used most (the parser, send), then the rest; or the
+  // order the cards have been dragged into
+  return orderCards([...(core ? [core] : []), ...(term.length ? [{name: 'terminal', agents: term, plain: true}] : []),
+    ...rest, ...msgs, ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])]);
 }
+// The cards' order, as dragged, kept between visits: cards named there come
+// in that order, any others (a new group) after them, in the usual order.
+function cardOrder() { try { return JSON.parse(LOCAL.getItem('ummCardOrder') || '[]'); } catch (e) { return []; } }
+function orderCards(list) {
+  const saved = cardOrder();
+  if (!saved.length) return list;
+  const pos = n => { const i = saved.indexOf(n); return i < 0 ? saved.length : i; };
+  return list.map((g, i) => [g, i]).sort((a, b) => pos(a[0].name) - pos(b[0].name) || a[1] - b[1]).map(x => x[0]);
+}
+const GRIP = name => `<span class="grip" data-cardgrip="${esc(name)}" title="Drag to move this card">&#10303;</span>`;
 function agentsPage() {
   const others = otherNodes(), up = upHere();
   const mine = S.agents.length ? cardsFor(S.agents, S.groups).map(g => card(g, up || g.name === 'core', null, S.groups)).join('')
@@ -630,7 +717,8 @@ function agentsPage() {
   const warns = others.length ? nodeWarnings() : [];
   return `<h1>Agents</h1>
     <p class="hint">Grey: not running &middot; green: running &middot; amber: restarting &middot; red: failed.
-      Click an agent for details; double-click to start or stop it.${up ? '' : ' Start UMM (Home) to start agents.'}</p>
+      Click an agent for details; double-click to start or stop it.${up ? '' : ' Start UMM (Home) to start agents.'}
+      Drag a card by &#10303; to move it${cardOrder().length ? ` (<a class="link" data-cardreset>put them back in the usual order</a>)` : ''}.</p>
     ${warns.length ? `<div class="card warns">${warns.map(w => `<div>&#9888; ${esc(w)}</div>`).join('')}</div>` : ''}
     ${others.length ? `<div class="row">Nodes: <a class="link" data-jump="node-here">this machine</a>${others.map(e =>
       ` &middot; <a class="link" data-jump="node-${esc(e.node)}">${esc(e.node)}</a>`).join('')}</div>
@@ -659,8 +747,8 @@ function card(g, enabled, node, groupList) {
   const anyUp = g.agents.some(a => a.state === 'running' || a.state === 'restarting');
   const canGroup = !g.plain && groupList.some(x => x.name === g.name);
   const dn = node ? ` data-node="${esc(node)}"` : '';
-  return `<div class="card ${isFolded ? 'folded' : ''}"><div class="card-h">
-    <span class="fold" data-fold="${esc(key)}">${isFolded ? '&#9656;' : '&#9662;'}</span>
+  return `<div class="card ${isFolded ? 'folded' : ''}" data-card="${esc(g.name)}"><div class="card-h">
+    ${GRIP(g.name)}<span class="fold" data-fold="${esc(key)}">${isFolded ? '&#9656;' : '&#9662;'}</span>
     <div class="dot ${st}"></div><h2>${esc(title(g.name))}</h2><span class="n">${g.agents.length}</span>
     <div class="grow"></div>
     ${canGroup && g.name !== 'core' ? (anyUp
@@ -672,8 +760,8 @@ function card(g, enabled, node, groupList) {
 function msgCard(g, enabled, node) {
   const dn = node ? ` data-node="${esc(node)}"` : '', off = !enabled || busy() ? 'disabled' : '';
   const n = (k, w) => `${k} message${k === 1 ? '' : 's'}${w}`;
-  return `<div class="card"><div class="card-h">
-    <div class="dot stopped"></div><h2>${esc(title(g.name))}</h2><span class="n">messages only</span>
+  return `<div class="card" data-card="${esc(g.name)}"><div class="card-h">
+    ${GRIP(g.name)}<div class="dot stopped"></div><h2>${esc(title(g.name))}</h2><span class="n">messages only</span>
     <div class="grow"></div>
     <button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${off}
       title="Sends its [startup.${esc(g.name)}] lines">Start group</button>
@@ -969,7 +1057,7 @@ function loadLog() {
 // that text has changed: a button under the pointer stays the same button.
 let lastMain = null, lastSide = null;
 function render() {
-  if (!S) return;
+  if (!S || cardDrag) return;            // not while a card is being dragged
   header();
   const keepScroll = $('main').scrollTop;
   if (page === 'logs' && $('lout')) { /* keep the log as it is */ }
@@ -1085,6 +1173,7 @@ document.addEventListener('click', e => {
       .catch(err => toast(err.message));
     return;
   }
+  if (e.target.closest('[data-cardreset]')) { LOCAL.removeItem('ummCardOrder'); lastMain = null; render(); return; }
   const j = e.target.closest('[data-jump]');
   if (j) { const t = $(j.dataset.jump); if (t) t.scrollIntoView({behavior: 'smooth'}); return; }
   const g = e.target.closest('[data-go]');
