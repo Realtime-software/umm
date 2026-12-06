@@ -33,6 +33,33 @@ UMM Manager Guide, section 1.4, has the details.
   agent starting or stopping on a node, stays on channel 1. Update
   every machine: an older supervisor still answers, but does not hear
   a newer one's NodeHello.
+- **The parser's own questions are off the app bus too.** A parser asks
+  the router for the agents' names when it starts and whenever an agent
+  attaches. It never shows its own question, so channel 1 showed a
+  UMM,ListAgentsResponse from nowhere each time anything attached (every
+  15 seconds or so while the Manager polls). It asks on channel 8 now,
+  and so does umm_cmd.
+- **The console shows everything from the start, and its channel buttons
+  turn channels off and on.** It subscribes to 0,0 on all channels when
+  it opens. Each channel button is lit while that channel is shown;
+  click it to hide the channel, and again to show it. Channel 8, the
+  housekeeping, starts off. The choice is kept for the next visit.
+- **A Mac keeps one node name.** A node is named after its host name,
+  and macOS changes the host name with the network ("Mac" on one,
+  "Mac-mini" on another), so a Mac could come back as a new node and
+  the Manager showed its old name as another machine, not heard from.
+  On macOS the node name is now the Local Host Name (System Settings,
+  General, Sharing), which stays put; `node =` in [settings] still
+  sets one of your own. The Manager also forgets a node that has gone
+  quiet when its machine answers under another name, or is this one.
+- **Remove from list.** A machine the Manager has not heard from has a
+  Remove from list button on the Agents page, for one you have got rid
+  of. It comes back if it answers again.
+- **Worked Examples: two machines on one router.** Chapter 3 now starts
+  with three examples that use one router for both machines (a Pi on a
+  Mac's router; a parser and the send tool on the Pi; the tank demo
+  with its pump on the Pi and its level and controller on the Mac).
+  The bridge examples follow, renumbered 3.4 to 3.7.
 
 ## 1.3.5 - 5 December 2026
 

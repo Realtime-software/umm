@@ -123,6 +123,28 @@ class _RouterTest:
         self.assertTrue(_wait(lambda: got), "no capability reply to a query on SERVICE")
         self.assertTrue(all(c == int(Channel.META) for c in got), got)
 
+    def test_a_parser_asks_for_names_off_the_app_bus(self):
+        # the parser asks ListAgents at start and whenever an agent attaches;
+        # it does not show its own question, so on the app bus only the
+        # answer was seen, every time anything attached
+        seen = []
+        self.a.register(1, int(S.LIST_AGENTS_RESPONSE), lambda m: seen.append(m.channel), channel=0)
+        time.sleep(0.3)
+        p = subprocess.Popen([sys.executable, '-m', 'umm.modules.parser', '--router', '127.0.0.1',
+                              '--port', str(self.port)], cwd=ROOT, stdin=subprocess.DEVNULL,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            self.assertTrue(_wait(lambda: seen, 8.0), "the parser did not ask")
+            b = UMMAgent(host='127.0.0.1', port=self.port, process_name='Comer')
+            b.connect()
+            time.sleep(1.0)
+            b.disconnect()
+        finally:
+            p.kill()
+            p.wait()
+        self.assertGreaterEqual(len(seen), 2, "no question after an attach")
+        self.assertEqual(set(seen), {SVC})
+
     def test_control_is_not_read_off_the_app_bus(self):
         seen = []
         b = UMMAgent(host='127.0.0.1', port=self.port, process_name='Other')

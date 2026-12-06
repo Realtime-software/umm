@@ -51,6 +51,12 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 .btn.d{color:var(--danger);border-color:var(--danger)}
 .btn.d:hover{background:var(--danger-bg)}
 .btn.sm{padding:3px 8px;font-size:11px}
+/* channel buttons: lit = the log shows that channel; off = hidden, or nothing subscribed */
+.btn.chb.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
+.btn.chb.on::before,.btn.qs.on::before{content:'\25CF  '}
+.btn.chb.off::before,.btn.qs.off::before{content:'\25CB  '}
+.btn.qs.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
+.qsl{font-size:10px;color:var(--text3);text-transform:uppercase;letter-spacing:.05em;margin-top:8px;width:100%}
 .br{display:flex;gap:6px;margin-top:8px}
 .sec{padding:12px 14px;border-bottom:0.5px solid var(--border);flex-shrink:0}
 .stl{font-size:11px;font-weight:500;color:var(--text2);margin-bottom:8px}
@@ -148,27 +154,29 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
         <div class="field"><label>subtype</label><input type="number" id="ss" value="0"></div>
         <div class="field" style="max-width:80px"><label>channel</label><input type="number" id="sch" value="1" min="0" max="255" title="0=All 1=App 2=Confirm 3=Debug 4=Meta 5=Heartbeat 6=Supervisor 7=Bridge 8=Service 128=Sim"></div>
       </div>
-      <div style="display:flex;gap:4px;margin-top:6px;flex-wrap:wrap">
-        <button class="btn sm" title="Quick-subscribe to Supervisor lifecycle events (mtype=12)"
-                onclick="quickSubSupervisor()">12 Supervisor</button>
-        <button class="btn sm" title="Subscribe to channel 1 (App — normal application bus)"
+      <div style="display:flex;gap:4px;margin-top:2px;flex-wrap:wrap">
+        <div class="qsl">Channels shown &mdash; click to turn one on or off</div>
+        <button class="btn sm chb" data-ch="1" title="Channel 1 (App — normal application bus). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(1)">ch1 App</button>
-        <button class="btn sm" title="Subscribe to channel 2 (Confirm — delivery confirmations and errors)"
+        <button class="btn sm chb" data-ch="2" title="Channel 2 (Confirm — delivery confirmations and errors). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(2)">ch2 Confirm</button>
-        <button class="btn sm" title="Subscribe to channel 3 (Debug — runtime agent debug output)"
+        <button class="btn sm chb" data-ch="3" title="Channel 3 (Debug — runtime agent debug output). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(3)">ch3 Debug</button>
-        <button class="btn sm" title="Subscribe to channel 4 (Meta — capability and version responses)"
+        <button class="btn sm chb" data-ch="4" title="Channel 4 (Meta — capability and version responses). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(4)">ch4 Meta</button>
-        <button class="btn sm" title="Subscribe to channel 5 (Heartbeat — liveness pings: the supervisor's, and the bridge checking each router)"
+        <button class="btn sm chb" data-ch="5" title="Channel 5 (Heartbeat — liveness pings: the supervisor's, and the bridge checking each router). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(5)">ch5 Heartbeat</button>
-        <button class="btn sm" title="Subscribe to channel 6 (Supervisor — supervisor control messages)"
+        <button class="btn sm chb" data-ch="6" title="Channel 6 (Supervisor — supervisor control messages). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(6)">ch6 Supervisor</button>
-        <button class="btn sm" title="Subscribe to channel 8 (Service — requests and replies kept off the app bus: same meanings as channel 1)"
+        <button class="btn sm chb" data-ch="8" title="Channel 8 (Service — requests and replies kept off the app bus: same meanings as channel 1). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(8)">ch8 Service</button>
-        <button class="btn sm" title="Subscribe to channel 7 (Bridge — messages forwarded from a remote router)"
+        <button class="btn sm chb" data-ch="7" title="Channel 7 (Bridge — messages forwarded from a remote router). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(7)">ch7 Bridge</button>
-        <button class="btn sm" title="Subscribe to channel 128 (Sim — simulation scaffolding: timer requests, encoder ticks)"
+        <button class="btn sm chb" data-ch="128" title="Channel 128 (Sim — simulation scaffolding: timer requests, encoder ticks). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(128)">ch128 Sim</button>
+        <div class="qsl">Message types</div>
+        <button class="btn sm qs" id="qsSup" title="mtype 12, Supervisor: AgentStarted, AgentStopped and AgentFailed, on channel 1. Click to subscribe, or to drop the subscription."
+                onclick="quickSubSupervisor()">mtype 12 Supervisor</button>
       </div>
       <div class="stl" style="margin-top:8px">Match criteria <span style="font-weight:400;color:var(--text3)">(empty = all)</span></div>
       <div id="stlvs"></div>
@@ -779,6 +787,7 @@ function handle(m){
     setS(m.connected);msgCount=m.msg_count||0;
     document.getElementById('mc').textContent=msgCount;
     regs={};(m.registrations||[]).forEach(r=>regs[r.reg_id]=r);renderSubs();
+    startSub();
   }
   else if(m.type==='message'){msgCount=m.count;document.getElementById('mc').textContent=msgCount;handleDebugMessage(m.data);enrHandle(m.data);appendLog(m.data)}
   else if(m.type==='registered'){regs[m.reg_id]=m.registration;renderSubs()}
@@ -810,6 +819,7 @@ function _seenMsgAdd(key) {
 }
 
 function appendLog(d){
+  if(CH_OFF.has(d.channel||1)) return;     // a channel turned off (its button)
   // Deduplicate: same physical message can arrive on multiple subscriptions
   const msgKey = d.origin + '/' + d.msg_id + '/' + (d.channel||1) + '/' + d.ts_ms;
   if (!_seenMsgAdd(msgKey)) return;
@@ -903,11 +913,12 @@ function selLog(div,d){
 
 function renderSubs(){
   const l=document.getElementById('subs'),rv=Object.values(regs);
+  renderChBtns();
   if(!rv.length){l.innerHTML='<div class="el">no subscriptions</div>';return}
   const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
   l.innerHTML=rv.map(r=>{
-    const ch=r.channel||1;
-    const chBadge=ch>1?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">ch${ch}${CH_NAME[ch]?' '+CH_NAME[ch]:''}</span>`:'';
+    const ch=r.channel===0?0:(r.channel||1);
+    const chBadge=ch===0?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">all channels</span>`:ch>1?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">ch${ch}${CH_NAME[ch]?' '+CH_NAME[ch]:''}</span>`:'';
     return `<div class="si"><span class="sb">${r.reg_id}</span><span class="sb" style="background:var(--accent-bg);color:var(--accent)">${r.mtype},${r.subtype}</span>${chBadge}<span class="sd">${r.desc||''}</span><button class="sr" onclick="snd({action:'unregister',reg_id:${r.reg_id}})">✕</button></div>`;
   }).join('');
 }
@@ -1161,18 +1172,53 @@ document.getElementById('btnR').onclick=()=>{
        desc:`${mt},${st}${chSuffix}  [${desc}]${echo?' (incl. own)':''}`});
 };
 
+// Channels the log hides, as the parser's --exclude-channel: channel 8
+// (SERVICE) at first, the housekeeping questions and answers that come every
+// few seconds.  Kept between visits.
+const CH_OFF=new Set((()=>{try{return JSON.parse(localStorage.getItem('ummChOff')||'[8]')}catch(e){return [8]}})());
+function chCovered(ch){return Object.values(regs).some(r=>r.channel===0||r.channel===ch)}
+function chOn(ch){return !CH_OFF.has(ch)&&chCovered(ch)}
+function renderChBtns(){
+  document.querySelectorAll('.chb').forEach(b=>{const on=chOn(parseInt(b.dataset.ch));
+    b.classList.toggle('on',on);b.classList.toggle('off',!on)});
+  const q=document.getElementById('qsSup');
+  if(q){const on=supSubs().length>0;q.classList.toggle('on',on);q.classList.toggle('off',!on)}
+}
 function quickSubChannel(ch){
   if(!connected)return;
-  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service'};
-  const existing=Object.values(regs).filter(r=>r.channel===ch&&r.mtype===1&&r.subtype===0);
-  existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
-  snd({action:'register',mtype:0,subtype:0,channel:ch,match_tlvs:[],dont_send_self:false,
-       desc:`${names[ch]||'ch'+ch} channel`});
-  document.getElementById('sch').value=ch;
+  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+  if(chOn(ch)){
+    // off: hide it, and drop a subscription of its own to the whole channel
+    CH_OFF.add(ch);
+    Object.values(regs).filter(r=>r.channel===ch&&r.mtype===0&&r.subtype===0)
+      .forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));
+  } else {
+    // on: show it, subscribing to it unless a subscription already brings it
+    CH_OFF.delete(ch);
+    if(!chCovered(ch))
+      snd({action:'register',mtype:0,subtype:0,channel:ch,match_tlvs:[],dont_send_self:false,
+           desc:`${names[ch]||'ch'+ch} channel`});
+    document.getElementById('sch').value=ch;
+  }
+  localStorage.setItem('ummChOff',JSON.stringify([...CH_OFF]));
+  renderChBtns();
 }
+// At start: everything, on every channel; the buttons say which are shown
+let startSubDone=false;
+function startSub(){
+  if(startSubDone||!connected)return;
+  startSubDone=true;
+  if(!Object.values(regs).some(r=>r.mtype===0&&r.subtype===0&&r.channel===0))
+    snd({action:'register',mtype:0,subtype:0,channel:0,match_tlvs:[],dont_send_self:false,
+         desc:'All channels'});
+}
+function supSubs(){return Object.values(regs).filter(r=>r.mtype===12&&[-101,-102,-103].includes(r.subtype))}
 function quickSubSupervisor(){
-  // Subscribe to all supervisor lifecycle events: AgentStarted(-101), AgentStopped(-102), AgentFailed(-103)
+  // Subscribe to all supervisor lifecycle events: AgentStarted(-101), AgentStopped(-102), AgentFailed(-103);
+  // lit when subscribed, and a second click drops them
   if(!connected)return;
+  const have=supSubs();
+  if(have.length){have.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));return}
   [-101,-102,-103].forEach(st=>{
     const existing=Object.values(regs).filter(r=>r.mtype===12&&r.subtype===st);
     existing.forEach(r=>snd({action:'unregister',reg_id:r.reg_id}));

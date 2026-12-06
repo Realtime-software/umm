@@ -77,9 +77,27 @@ RUN_TIMEOUT  = 300
 
 
 def default_node_name() -> str:
-    """The host name, lower case, up to the first dot."""
-    name = socket.gethostname().split('.')[0].strip().lower()
+    """The host name, lower case, up to the first dot.  On macOS, the Local
+    Host Name (System Settings, Sharing): the host name there changes with
+    the network ("Mac" on one, "Mac-mini" on another), and a node whose name
+    changes looks like a new machine, with the old one gone quiet."""
+    name = ''
+    if sys.platform == 'darwin':
+        try:
+            name = subprocess.run(['scutil', '--get', 'LocalHostName'], capture_output=True,
+                                  text=True, timeout=5).stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            name = ''
+    name = (name or socket.gethostname()).split('.')[0].strip().lower()
     return name or 'node'
+
+
+def this_machine_names() -> set:
+    """What this machine may be called in a node's host field, lower case and
+    up to the first dot: its host name now, and on macOS its Local Host Name
+    (the host name changes with the network)."""
+    names = {socket.gethostname().split('.')[0].strip().lower(), default_node_name()}
+    return {n for n in names if n}
 
 
 def same_node(a: str, b: str) -> bool:

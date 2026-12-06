@@ -248,9 +248,10 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                            "Run and Kill on channel 7 from any bridge that forwards them "
                            "(ForwardRequests to the bridge)")
         # sender names for the log
-        a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents)
+        a.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE), self._on_agents,
+                   channel=int(Channel.SERVICE))
         a.register(int(MType.UMM), int(UMMSubType.AGENT_ATTACHED), self._on_attached)
-        a.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS))
+        a.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS), channel=int(Channel.SERVICE))
 
         register_capability_handler(a, capability(self.mtype, self.args.name))
         self.register_version_handler(a, self.mtype)

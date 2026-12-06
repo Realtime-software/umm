@@ -642,7 +642,9 @@ function nodeSection(e) {
   const mode = rep.mode ? rep.mode.charAt(0).toUpperCase() + rep.mode.slice(1) : '';
   return `<div class="node ${on ? '' : 'off'}"><div class="node-h" id="node-${esc(e.node)}"><h2>${esc(e.node)}</h2>
     <span class="hint">${esc(e.host || '')}${e.release ? ' &middot; UMM ' + esc(e.release) : ''}${mode ? ' &middot; ' + esc(mode) : ''}</span>
-    ${on ? '' : `<span class="why">not heard from since ${clock(e.seen)}</span>`}
+    ${on ? '' : `<span class="why">not heard from since ${clock(e.seen)}</span>
+      <button class="btn sm d" data-forget="${esc(e.node)}" data-host="${esc(e.host || '')}"
+        title="Take it off the list: for a machine you have got rid of. If it answers again, it comes back.">Remove from list</button>`}
     ${on && (e.release || '') !== (S.release || '') ? `<span class="badge open">UMM ${esc(e.release || '?')}, here ${esc(S.release)}</span>` : ''}
     <span class="grow"></span>
     <button class="btn sm p" data-run="start" data-node="${esc(e.node)}" ${!on || busy() ? 'disabled' : ''}
@@ -1075,6 +1077,14 @@ document.addEventListener('click', e => {
   if (nav) { go(nav.dataset.page); return; }
   const fi = e.target.closest('[data-file]');
   if (fi) { openFile(fi.dataset.file); return; }
+  const fg = e.target.closest('[data-forget]');
+  if (fg) {
+    if (!confirm(`Take ${fg.dataset.forget} off the list? If it answers again, it comes back.`)) return;
+    api('/api/node-forget', {node: fg.dataset.forget, host: fg.dataset.host})
+      .then(() => { toast(`${fg.dataset.forget} taken off the list`); loadNodes(); })
+      .catch(err => toast(err.message));
+    return;
+  }
   const j = e.target.closest('[data-jump]');
   if (j) { const t = $(j.dataset.jump); if (t) t.scrollIntoView({behavior: 'smooth'}); return; }
   const g = e.target.closest('[data-go]');

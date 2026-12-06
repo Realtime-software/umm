@@ -18,6 +18,7 @@ from contextlib import redirect_stdout
 import json
 import os
 import shutil
+import socket
 import sys
 import tempfile
 import threading
@@ -920,6 +921,30 @@ class NodesInManagerTest(unittest.TestCase):
         d = self.nodes()
         self.assertFalse(d['nodes'][0]['answering'])
         self.assertEqual(d['nodes'][0]['seen'], seen)
+
+    def test_a_renamed_node_is_forgotten(self):
+        # a machine whose node name changed (macOS changes its host name with
+        # the network) answers under the new name: the old one is not kept
+        # as a node gone quiet; nor is this machine under an old name
+        here = socket.gethostname()
+        old_self = {'node': 'mac-old', 'host': here, 'release': '1.3.4', 'report': {'agents': []}}
+        self.rn.found = [PI, old_self]
+        self.assertEqual([e['node'] for e in self.nodes()['nodes']], ['mac-old', 'pi'])
+        self.rn.found = [{**PI, 'node': 'pi4'}]          # pi renamed; this machine's old name quiet
+        self.assertEqual([e['node'] for e in self.nodes()['nodes']], ['pi4'])
+
+    def test_remove_a_quiet_node_from_the_list(self):
+        self.nodes()
+        with self.assertRaises(ValueError):          # pi answers: it would be back
+            self.rn.forget_node('pi', 'raspberrypi')
+        self.rn.found = []                           # pi gone for good
+        self.assertFalse(self.nodes()['nodes'][0]['answering'])
+        self.assertEqual(self.rn.forget_node('pi', 'raspberrypi'), {'forgotten': 'pi'})
+        self.assertEqual(self.nodes()['nodes'], [])
+        with self.assertRaises(ValueError):
+            self.rn.forget_node('pi', 'raspberrypi')
+        self.rn.found = [PI]                         # it answers again: back
+        self.assertEqual([e['node'] for e in self.nodes()['nodes']], ['pi'])
 
     def test_actions_on_another_node(self):
         self.nodes()

@@ -831,8 +831,11 @@ class ParserModule:
             subtype        = int(UMMSubType.LIST_AGENTS_RESPONSE),
             callback       = self._on_list_agents_names,
             dont_send_self = True,
+            channel        = 8,   # SERVICE: asked there, so answered there
         )
-        self._client.send(mtype=1, subtype=int(UMMSubType.LIST_AGENTS))
+        # on SERVICE (8), not the app bus: the parser asks again whenever an
+        # agent attaches, and its own question is not shown, only the answer
+        self._client.send(mtype=1, subtype=int(UMMSubType.LIST_AGENTS), channel=8)
 
         # Broadcast: no payload = all agents respond.
         # We track this send so the startup capability responses are not shown
@@ -1041,7 +1044,7 @@ class ParserModule:
         # A new agent attached — refresh the authoritative name list so the
         # src column can show its name on the very next message.
         try:
-            self._client.send(mtype=1, subtype=int(UMMSubType.LIST_AGENTS))
+            self._client.send(mtype=1, subtype=int(UMMSubType.LIST_AGENTS), channel=8)
         except Exception:
             pass
         try:

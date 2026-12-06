@@ -449,8 +449,10 @@ class Runumm:
                 self._nodes_busy = True
                 threading.Thread(target=self._ask_nodes, daemon=True).start()
             out = []
+            from umm.nodes import this_machine_names
+            mine = this_machine_names()
             for (node, host), e in sorted(self._nodes.items()):
-                if node == here and host == socket.gethostname():
+                if node == here and (host or '').split('.')[0].lower() in mine:
                     continue                  # this machine: its own status says more
                 out.append(dict(e))
             return {'here': st.get('node'), 'nodes': out, 'checked': self._nodes_at or None,
@@ -462,15 +464,27 @@ class Runumm:
             if not isinstance(found, list):
                 raise RuntimeError('runumm nodes gave no list')
             now = time.time()
+            from umm.nodes import this_machine_names
+            mine = this_machine_names()
+            short = lambda h: (h or '').split('.')[0].strip().lower()
             with self._lock:
                 seen = set()
                 for e in found:
                     key = ((e.get('node') or '').lower(), e.get('host') or '')
                     seen.add(key)
                     self._nodes[key] = {**e, 'seen': now, 'answering': True}
-                for key, e in self._nodes.items():
-                    if key not in seen:
-                        e['answering'] = False
+                hosts_now = {short(h) for _, h in seen}
+                for key in list(self._nodes):
+                    if key in seen:
+                        continue
+                    # gone quiet: forget it if it was a machine that answers
+                    # now under another name (a node renamed), or this
+                    # machine (whose own status says more); else keep it,
+                    # with when it was last heard from
+                    if short(key[1]) in hosts_now or short(key[1]) in mine:
+                        del self._nodes[key]
+                    else:
+                        self._nodes[key]['answering'] = False
                 self._nodes_error = None
         except Exception as exc:
             with self._lock:
@@ -480,6 +494,20 @@ class Runumm:
         finally:
             with self._lock:
                 self._nodes_at, self._nodes_busy = time.time(), False
+
+    def forget_node(self, node: str, host: str) -> dict:
+        """Take a machine that no longer answers off the list (one that has
+        gone for good).  One that still answers cannot be: it would be back
+        at the next look.  If it answers again later, it comes back."""
+        key = (node.lower(), host)
+        with self._lock:
+            e = self._nodes.get(key)
+            if e is None:
+                raise ValueError(f"no node '{node}' on {host or 'an unknown host'} in the list")
+            if e.get('answering'):
+                raise ValueError(f"{node} still answers: stop its supervisor first")
+            del self._nodes[key]
+        return {'forgotten': node}
 
     def node_targets(self, node: str) -> Optional[Dict[str, dict]]:
         """Agents and groups on another node, from its last answer, or None
@@ -1497,6 +1525,8 @@ POST_NOW = {
     '/api/mode': lambda rn, body: rn.set_mode(str(body.get('mode'))),
     '/api/edit-local': lambda rn, body: rn.edit_local(),
     '/api/job-stop': lambda rn, body: rn.stop_job(),
+    '/api/node-forget': lambda rn, body: rn.forget_node(str(body.get('node') or ''),
+                                                        str(body.get('host') or '')),
     '/api/close': lambda rn, body: close_answer(str(body.get('action') or '')),
     '/api/edit-file': lambda rn, body: rn.edit_file(str(body.get('name') or '')),
     '/api/file': lambda rn, body: rn.save_file(str(body.get('name') or ''), body.get('text'),
