@@ -389,10 +389,11 @@ bool umm_agent_unregister(UMMAgent *ag, int reg_id) {
 
     if (!ag->connected) return true;
 
+    /* on the subscription's own channel, as its Register went */
     UMMHeader h;
     umm_header_init(&h, ag->router_id,
                     MTYPE_UMM, ST_UNREGISTER,
-                    0, reg_id, ag->msg_id++, CHAN_APP);
+                    0, reg_id, ag->msg_id++, slot->channel);
     h.attach_id = ag->attach_id;
 
     size_t bytes = umm_msg_encode(ag->send_buf, sizeof ag->send_buf, &h, NULL, 0);

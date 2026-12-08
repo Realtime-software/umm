@@ -620,11 +620,12 @@ function tlvStr(tlvs){
   if(!tlvs||!tlvs.length)return'—';
   return tlvs.map(t=>{
     const n=TYPES.find(x=>x.id===t.type_id);
-    const nm=n?n.n:`T${t.type_id}`;
-    if(t.type_id===11){
+    const nm=n?n.n:(t.type_name&&!/^Type\d/.test(t.type_name)?t.type_name:`T${t.type_id}`);
+    if(t.type_id===11||t.type_id===19){
+      // a message inside a message, or a subscription spec (in a Register)
       const inner=t.value||'';
       const payload=t.children&&t.children.length?'  '+tlvStr(t.children):'';
-      return `Msg{${inner}${payload}}`;
+      return `${t.type_id===11?'Msg':'SubSpec'}{${inner}${payload}}`;
     }
     const _mFromTypes=t.meta?(META_BY_TYPE[t.type_id]||[]).find(x=>x.meta===t.meta):null;
     const ml=t.meta?('['+(t.meta_name||(_mFromTypes&&_mFromTypes.name)||t.meta)+']'):'';
@@ -644,7 +645,7 @@ function tlvTree(tlvs){
     const metaBadge=metaName?`<span style="font-size:10px;padding:0 4px;border-radius:3px;background:var(--surface2);color:var(--accent);margin-left:3px" title="meta=${t.meta}">${metaName}</span>`:(t.meta?`<span style="font-size:10px;color:var(--text3);margin-left:3px">meta=${t.meta}</span>`:'');
     const mwVal=t.match||0;
     const opDisp=t.op?t.op:(mwVal?'{'+mwVal+'}':'')
-    let h=`<div class="tn"><span class="nty">${n?n.n:`Type${t.type_id}`}</span>${metaBadge}<span class="nop">${opDisp}</span><span class="nv">${t.value||''}</span><span style="color:var(--text3);font-size:10px;margin-left:4px">id=${t.type_id}</span></div>`;
+    let h=`<div class="tn"><span class="nty">${n?n.n:(t.type_name||`Type${t.type_id}`)}</span>${metaBadge}<span class="nop">${opDisp}</span><span class="nv">${t.value||''}</span><span style="color:var(--text3);font-size:10px;margin-left:4px">id=${t.type_id}</span></div>`;
     if(t.children&&t.children.length)h+=`<div class="nc">${tlvTree(t.children)}</div>`;
     return h;
   }).join('');

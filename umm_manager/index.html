@@ -861,12 +861,15 @@ function sidePanel() {
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
   if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
   const had = document.activeElement && document.activeElement.id === 'topts';
-  const typed = $('topts') ? $('topts').value : null;
+  // what was typed in the box is kept only for the agent it was typed for:
+  // check the old box's agent, before it is replaced by this one's
+  const old = $('topts');
+  const typed = old && old.dataset.agent === a.name ? old.value : null;
   lastSide = html; side.innerHTML = html;
   $('sclose').onclick = () => { sel = null; render(); };
   const opts = $('topts');
   if (opts) {
-    opts.value = typed !== null && opts.dataset.agent === a.name ? typed : termOptions(a.name);
+    opts.value = typed !== null ? typed : termOptions(a.name);
     if (had) opts.focus();
     opts.onkeydown = e => { if (e.key === 'Enter' && upHere() && a.state !== 'running') openTerminal(a.name); };
     $('thelp').onclick = async () => {

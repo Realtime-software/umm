@@ -43,7 +43,7 @@ except ImportError:
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from umm.agent import UMMAgent
-from umm.core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING
+from umm.core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_SUBSPEC
 from umm.core.meta import meta_registry
 from umm.core.messages import MType, Channel, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 SVC = int(Channel.SERVICE)     # the console's own queries and their answers
@@ -196,6 +196,23 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
                     children = [format_tlv(c) for c in decode_all(val)]
                     return {"type_id":tlv.type_id,"type_name":"Msg","match":tlv.match,"meta":meta_val,"meta_name":meta_name,
                             "op":op_text,"value":"","children":children}
+            except Exception:
+                pass
+        if tlv.type_id == TLV_SUBSPEC and len(tlv.value) >= 8:
+            # A subscription spec (in a Register): mtype(4) subtype(4), then
+            # the fields a message must match
+            try:
+                import struct as _s
+                s_mtype, s_sub = _s.unpack_from('!ii', tlv.value)
+                children = []
+                if len(tlv.value) > 8:
+                    try:
+                        children = [format_tlv(c) for c in decode_all(tlv.value[8:])]
+                    except Exception:
+                        pass
+                return {"type_id":tlv.type_id,"type_name":"SubSpec","match":tlv.match,"meta":meta_val,"meta_name":meta_name,
+                        "op":op_text,"value":_names.full_name(s_mtype, s_sub),
+                        "children":children}
             except Exception:
                 pass
         if tlv.type_id == 1 and len(tlv.value) > RAW_SHOWN:

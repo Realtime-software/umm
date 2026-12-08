@@ -2932,7 +2932,7 @@ class UMMRouter:
                         msg_id    = self._next_msg_id(),
                         mtype     = MType.UMM,
                         subtype   = UMMSubType.UNREGISTER,
-                        channel   = 1,
+                        channel   = entry.channel,
                         tdata     = TLV(type_id=TLV_TERM),
                     )
                     asyncio.ensure_future(self._process_msg(unregister_msg, attach_id))

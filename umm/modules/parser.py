@@ -50,11 +50,13 @@ import datetime
 import json
 import logging
 import os
+import re
 import struct
 import shutil
 import sys
 import threading
 import time
+from collections import deque
 from pathlib import Path
 from typing import Callable, Dict, List, Optional, TextIO, Tuple
 
@@ -294,14 +296,18 @@ class MessageFormatter:
     def format(self, msg: UMMMsg, show_hex: bool = False,
                raw_mode: bool = False, show_flags: bool = False,
                show_channel: bool = False, show_json: bool = False,
-               show_reg: bool = False) -> str:
-        """Format a UMMMsg as a display string."""
-        ts      = datetime.datetime.now().strftime('%a %b %d %H:%M:%S')
+               show_reg: bool = False,
+               when: Optional[datetime.datetime] = None,
+               aname: Optional[str] = None) -> str:
+        """Format a UMMMsg as a display string.  when and aname: the time
+        it arrived and the sender's name then, for a redraw."""
+        ts      = (when or datetime.datetime.now()).strftime('%a %b %d %H:%M:%S')
         # sender: show name if known, otherwise router_id.attach_id —
         # truncated to a fixed width so columns stay aligned.
         aid     = msg.origin.id
         rid     = msg.origin.router
-        aname   = self.agent_names.get(aid, '')
+        if aname is None:
+            aname = self.agent_names.get(aid, '')
         sender  = self._fit_src(rid, aid, aname, self.SRC_WIDTH)
 
         if raw_mode:
@@ -774,6 +780,15 @@ class ParserModule:
         if record_file:
             self._record = MessageLog(record_file)
 
+        # Redraw on resize: when lines are cut to the window's width, keep the
+        # last messages shown and print them again at the new width whenever
+        # the window changes size (SIGWINCH, so macOS/Linux terminals only).
+        self._recent: deque = deque(maxlen=500)
+        self._header_lines: List[str] = []     # banner, heading: reprinted
+        self._print_lock = threading.RLock()
+        self._redraw_timer: Optional[threading.Timer] = None
+        self._redraw_on_resize = self._formatter.truncate
+
     def run(self) -> None:
         """Connect and start monitoring."""
         if not self._client.connect():
@@ -879,6 +894,8 @@ class ParserModule:
             banner = self._formatter.header_color() + banner + _Ansi.RESET
         print(banner)
         print("-" * 70)
+        self._header_lines[:0] = [banner, "-" * 70]
+        self._watch_resize()
         for w in self._config_warnings:
             print(f"  [parser.conf] {w}")
         sys.stdout.flush()
@@ -889,6 +906,64 @@ class ParserModule:
             if self._record:
                 self._record.close()
             print(f"\n{self._msg_count} messages received.")
+
+    def _format(self, msg: UMMMsg, when=None, aname=None) -> str:
+        return self._formatter.format(msg, self.show_hex, self.raw_mode,
+                                      self.show_flags,
+                                      show_channel=self.show_channel,
+                                      show_json=self.show_json,
+                                      show_reg=self.show_reg,
+                                      when=when, aname=aname)
+
+    def add_header_line(self, line: str) -> None:
+        """A line printed above the messages that a redraw prints again."""
+        self._header_lines.append(line)
+
+    def _watch_resize(self) -> None:
+        """Redraw at the new width when the terminal window changes size."""
+        if not self._redraw_on_resize:
+            return
+        import signal
+        if not hasattr(signal, 'SIGWINCH'):
+            self._redraw_on_resize = False      # Windows: no resize signal
+            return
+        try:
+            signal.signal(signal.SIGWINCH, self._on_resize)
+        except ValueError:                      # not the main thread
+            self._redraw_on_resize = False
+
+    def _on_resize(self, signum=None, frame=None) -> None:
+        # A drag sends many signals: redraw once it has been still for 0.2 s.
+        # The redraw runs on a timer thread, never inside the signal handler.
+        if self._redraw_timer is not None:
+            self._redraw_timer.cancel()
+        self._redraw_timer = threading.Timer(0.2, self.redraw)
+        self._redraw_timer.daemon = True
+        self._redraw_timer.start()
+
+    def redraw(self) -> None:
+        """Clear the screen and print the heading and the latest messages
+        again, cut to the window's current width."""
+        with self._print_lock:
+            cols, rows = shutil.get_terminal_size((100, 24))
+            room = max(rows - len(self._header_lines) - 1, 1)
+            lines: List[str] = []
+            for msg, when, aname in reversed(self._recent):
+                got = self._format(msg, when, aname).split('\n')
+                if len(lines) + len(got) > room:
+                    break
+                lines[:0] = got
+            out = ['\x1b[H\x1b[2J']
+            for h in self._header_lines:
+                plain = re.sub(r'\x1b\[[0-9;]*m', '', h)
+                if len(plain) > cols:
+                    h = plain[:cols - 1] + '…'
+                    if self.use_color:
+                        h = self._formatter.header_color() + h + _Ansi.RESET
+                out.append(h + '\n')
+            out.extend(l + '\n' for l in lines)
+            sys.stdout.write(''.join(out))
+            sys.stdout.flush()
 
     def stop(self) -> None:
         """Stop a running parser: disconnect the client so the blocking run()
@@ -922,12 +997,13 @@ class ParserModule:
         if self.exclude_channels and msg.channel in self.exclude_channels:
             return
         self._msg_count += 1
-        text = self._formatter.format(msg, self.show_hex, self.raw_mode,
-                                      self.show_flags,
-                                      show_channel=self.show_channel,
-                                      show_json=self.show_json,
-                                      show_reg=self.show_reg)
-        print(text, flush=True)     # one line per message, even into a pipe
+        when  = datetime.datetime.now()
+        aname = self._agent_names.get(msg.origin.id, '')
+        text  = self._format(msg, when, aname)
+        with self._print_lock:
+            if self._redraw_on_resize:
+                self._recent.append((msg, when, aname))
+            print(text, flush=True)     # one line per message, even into a pipe
 
         if self._record:
             self._record.write(msg)
@@ -1143,6 +1219,8 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
             parser.raw_mode = not parser.raw_mode
         else:
             parser.raw_mode = parts[0] == 'numbers'
+        if parser._redraw_on_resize:
+            parser.redraw()         # the lines on screen, in the new form
         print(f"  ── now showing {'numbers (5500,101  Int[1100])' if parser.raw_mode else 'names (Radio,AudioChunk  Int[seq])'}"
               f" — r switches back ──", flush=True)
         return
@@ -1378,6 +1456,8 @@ def _main() -> None:
             h = parser._formatter.header_color() + h + _Ansi.RESET
         print(h)
         print(parser._formatter.separator())
+        parser.add_header_line(h)
+        parser.add_header_line(parser._formatter.separator())
 
     # Start subscription query thread (reads keyboard while parser runs)
     import threading as _threading

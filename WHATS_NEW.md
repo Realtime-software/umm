@@ -10,6 +10,25 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not yet released
+
+- **The parser redraws when you resize its window.** Long lines are cut
+  to the window's width (unless you give `--dont-truncate`). Now, when
+  you make the window wider or narrower, the parser clears it and prints
+  the latest messages again at the new width, with their original times.
+  Switching between names and numbers (`r`) redraws them too. On macOS
+  and Linux.
+- **Unregister goes on the subscription's channel.** An agent cancelling
+  a subscription on the SERVICE channel (8), such as the Manager's
+  status checks, no longer shows an Unregister on the app bus. The
+  router's own Unregisters, sent when an agent detaches, do the same.
+  (Python and C libraries, and the Python router.)
+- **The console shows subscriptions by name.** A Register's subscription
+  field shows as `SubSpec{UMM,AgentAttached}` instead of `T19`.
+- **Options for this start belong to one agent.** In the Manager, what
+  you type in Options for this start for one agent no longer appears in
+  the box when you click another.
+
 ## 1.3.7 - 6 December 2026
 
 - **The manuals are PDFs.** Manuals.zip now holds a PDF of each manual,

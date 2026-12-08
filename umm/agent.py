@@ -1460,8 +1460,12 @@ class UMMAgent:
         return reg_id
 
     async def _async_unregister(self, reg_id: int) -> None:
+        # on the subscription's own channel, as its Register went, so a
+        # subscription on SERVICE (8) is not undone in view on the app bus
+        reg = self._registrations.get(reg_id)
         msg = self._make_msg(MType.UMM, UMMSubType.UNREGISTER,
-                             reg_id=reg_id)
+                             reg_id=reg_id,
+                             channel=reg.channel if reg else 1)
         await self._write(msg)
         self._registrations.pop(reg_id, None)
 
