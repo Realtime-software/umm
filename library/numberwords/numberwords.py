@@ -11,15 +11,17 @@ mtype = 8000  (NumberWords; move it with type = in its umm.conf section)
 
 Receives:
     101  ToNumber    Char             - the words, e.g. "minus three point five"
-    102  ToWords     Float or Int     - the number
+    104  ToWords     Float or Int     - the number
     110  SetStyle    Char[style] british|american, Bool[and], Int[places]
                                       - how numbers are written; usually a
                                         start-up message (agent.conf)
 Sends (on the channel the request came on):
-   -101  NumberIs    Float, Int when it is whole, Char[text] (the words asked)
-   -102  WordsAre    Char[text] (the words), Float (the number asked)
-   -103  NotANumber  Char[text] (what was asked), Char[why]
-   -110  StyleIs     Char[style], Bool[and], Int[places]  (after SetStyle)
+    102  NumberIs    Float, Int when it is whole, Char[text] (the words asked)
+    103  NotANumber  Char[text] (what was asked), Char[why]
+    105  WordsAre    Char[text] (the words), Float (the number asked)
+    111  StyleIs     Char[style], Bool[and], Int[places]  (after SetStyle)
+
+Each answer's subtype follows its request's, as UMM's own replies do.
 
     runumm start numberwords
     Send: NumberWords,ToNumber Char "one thousand and seventeen"
@@ -277,12 +279,12 @@ def _whole_words(n: int, use_and: bool) -> str:
 
 MT_NUMBERWORDS = 8000
 REC_TO_NUMBER  = 101
-REC_TO_WORDS   = 102
+SND_NUMBER_IS  = 102
+SND_NOT_NUMBER = 103      # the answer to ToNumber or ToWords that fails
+REC_TO_WORDS   = 104
+SND_WORDS_ARE  = 105
 REC_SET_STYLE  = 110
-SND_NUMBER_IS  = -101
-SND_WORDS_ARE  = -102
-SND_NOT_NUMBER = -103
-SND_STYLE_IS   = -110
+SND_STYLE_IS   = 111
 
 # field names (metas): Char[text] and the rest are built in; the library's
 # own are numbered from its mtype block (8000), named in names.conf
@@ -304,16 +306,19 @@ def _capability(mtype: int):
                     'seventeen" is 1017), and numbers into words.',
         subtypes=[
             SubtypeSpec(subtype=REC_TO_NUMBER, name='ToNumber', direction='in',
+                        response_subtype=SND_NUMBER_IS,
                         description='Read a number written in words. The answer is '
                                     'NumberIs, or NotANumber.',
                         input_tlvs=[TLVSpec(type_id=T_CHAR, name='Char', required=True,
                                             description='The words, such as "fifteen '
                                                         'point nine".')]),
             SubtypeSpec(subtype=REC_TO_WORDS, name='ToWords', direction='in',
+                        response_subtype=SND_WORDS_ARE,
                         description='Write a number in words. The answer is WordsAre.',
                         input_tlvs=[TLVSpec(type_id=T_FLOAT, name='Float', required=False,
                                             description='The number (or an Int).')]),
             SubtypeSpec(subtype=REC_SET_STYLE, name='SetStyle', direction='in',
+                        response_subtype=SND_STYLE_IS,
                         description='How numbers are written: Char[style] british '
                                     '(with "and") or american (without), Bool[and] '
                                     'to set the "and" alone, Int[places] for the most '

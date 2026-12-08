@@ -63,14 +63,18 @@ taken.
 | Message | Subtype | From | Fields |
 |---|---|---|---|
 | ToNumber | 101 | anyone | `Char`: the words |
-| ToWords | 102 | anyone | `Float` or `Int`: the number |
+| NumberIs | 102 | NumberWords | `Float`, and `Int` when the number is whole; `Char[text]`, the words it was asked |
+| NotANumber | 103 | NumberWords | `Char[text]`, what it was asked; `Char[why]`, why it could not be read or written |
+| ToWords | 104 | anyone | `Float` or `Int`: the number |
+| WordsAre | 105 | NumberWords | `Char[text]`, the words; `Float`, the number it was asked |
 | SetStyle | 110 | anyone; usually its start-up message | `Char[style]` british or american; `Bool[and]`; `Int[places]` |
-| NumberIs | -101 | NumberWords | `Float`, and `Int` when the number is whole; `Char[text]`, the words it was asked |
-| WordsAre | -102 | NumberWords | `Char[text]`, the words; `Float`, the number it was asked |
-| NotANumber | -103 | NumberWords | `Char[text]`, what it was asked; `Char[why]`, which word it could not read |
-| StyleIs | -110 | NumberWords | `Char[style]`, `Bool[and]`, `Int[places]`, after SetStyle |
+| StyleIs | 111 | NumberWords | `Char[style]`, `Bool[and]`, `Int[places]`, after SetStyle |
 
-Answers go on the channel the question came on.
+Each answer's subtype follows its question's: ToNumber (101) is
+answered by NumberIs (102) or NotANumber (103), ToWords (104) by
+WordsAre (105), or NotANumber for a number too big to write, and
+SetStyle (110) by StyleIs (111). Answers go on the channel the question
+came on.
 
 ### What it reads
 
