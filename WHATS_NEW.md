@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not yet released
+## 1.3.8 - 8 December 2026
 
 - **The parser redraws when you resize its window.** Long lines are cut
   to the window's width (unless you give `--dont-truncate`). Now, when
@@ -28,6 +28,13 @@ UMM Manager Guide, section 1.4, has the details.
 - **Options for this start belong to one agent.** In the Manager, what
   you type in Options for this start for one agent no longer appears in
   the box when you click another.
+- **Volume 1 is easier to start with.** Getting UMM is three steps
+  (unzip, open the Manager, Set up everything), with the packages and
+  checks moved to a new Appendix G. It has pictures of the Manager, the
+  parser, the console and the tank demo, a new section 3.6 that sends a
+  timer message and watches it come back, and a Where Next section
+  pointing to the Worked Examples. These manuals were also put on the
+  site on 7 and 8 December.
 
 ## 1.3.7 - 6 December 2026
 
