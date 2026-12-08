@@ -5,14 +5,19 @@ Capability descriptor system for UMM agents.
 
 Subtype sign convention
 -----------------------
-Positive subtype   → any published message (commands, events, status updates)
-                     This is the normal case — the vast majority of messages
-Negative subtype   → direct response to a specific request
-                     ONLY when the agent explicitly sends one back
-                     Whether this happens is declared in the capability descriptor
+Positive subtype   → requests, and the replies to them.  This is the normal
+                     case.  A reply takes the next free number after its
+                     request (Status 103 is answered by StatusReply 104), and
+                     the capability declares the pair (response_subtype on
+                     the request, responds_to on the reply).
+Negative subtype   → only for an event an agent publishes of its own accord,
+                     not in answer to anything (the timer's Fired, the
+                     supervisor's AgentStarted).  Many events are positive
+                     too; a negative one is never a reply.
 
 Examples:
     mtype=2, subtype=101  schedule a timer              → sent to timer agent
+    mtype=2, subtype=103  Confirmed, the reply to 101   ← timer agent answers
     mtype=2, subtype=-101 timer fired event             ← timer agent publishes
 
 Capability protocol
@@ -187,13 +192,14 @@ class SubtypeSpec:
     Describes one subtype of an agent's mtype.
 
     Convention:
-      Positive subtype  → any published message (commands, events, status)
-      Negative subtype  → direct response to a specific request
-                          ONLY when the agent explicitly sends one back
+      Positive subtype  → requests and their replies (and most events)
+      Negative subtype  → only an event published of the agent's own
+                          accord; never a reply
       Zero              → capability query (universal)
 
     Whether a request has a paired response is declared in the capability:
-      response_subtype = -N  means "subscribe to subtype -N before sending"
+      response_subtype = N    means "subscribe to subtype N before sending"
+                              (N is positive: the reply's own subtype)
       response_subtype = None means fire-and-forget, no response expected
 
     This is the contract between requester and agent.

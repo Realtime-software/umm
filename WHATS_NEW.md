@@ -10,6 +10,18 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## 1.3.9 - not released yet
+
+- **The supervisor's node replies are positive, like every other
+  reply.** NodeReport, the answer to NodeStatus, is now 12,114 (was
+  -110), and NodeResult, the answer to NodeStart, NodeStop and
+  NodeRestart, is 12,115 (was -111). Negative subtypes are kept for
+  events an agent sends of its own accord, such as the timer's Fired;
+  a reply is never negative. runumm and the Manager still hear a
+  machine on 1.3.8, which answers on the old numbers, but a Manager on
+  1.3.8 will not hear a machine on 1.3.9: update every machine.
+
+
 ## 1.3.8 - 8 December 2026
 
 - **The parser redraws when you resize its window.** Long lines are cut

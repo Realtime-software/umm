@@ -211,7 +211,7 @@ class NodesTest(unittest.TestCase):
         finally:
             c.disconnect()
         self.assertEqual(len(found), 2)
-        noise = [x for x in seen if x[0] == 12 and x[1] in (110, -110, -113)
+        noise = [x for x in seen if x[0] == 12 and x[1] in (110, nodes.ST_NODE_REPORT, -113)
                  or x[0] == 1 and x[1] in (110, 111)]
         self.assertEqual(noise, [])
 
@@ -359,6 +359,62 @@ class NodesTest(unittest.TestCase):
             self.assertNotIn('used on more than one node', r.stdout)
         finally:
             self.ask('beta', 'stop', 'listener')
+
+
+class OldNodeTest(unittest.TestCase):
+    """A machine still on 1.3.8 answers on the old subtypes (-110, -111):
+    runumm and the Manager still hear it."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.port = free_port()
+        cls.router = subprocess.Popen([sys.executable, '-m', 'umm.router', '--port',
+                                       str(cls.port), '--id', '9.9'], cwd=str(ROOT),
+                                      env=env(), stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.DEVNULL)
+        cls.old = None
+        wait_until(lambda: cls._connect(), 15)
+
+    @classmethod
+    def _connect(cls):
+        try:
+            cls.old = nodes._client('localhost', cls.port, 'OldNode')
+            return True
+        except Exception:
+            return False
+
+    @classmethod
+    def tearDownClass(cls):
+        try:
+            cls.old.disconnect()
+        except Exception:
+            pass
+        cls.router.terminate()
+        cls.router.wait(10)
+
+    def test_old_replies_heard(self):
+        c = self.old
+
+        def on_status(msg):
+            strs, ints, _ = nodes.fields(msg)
+            c.send(nodes.MT_NODES, nodes.ST_OLD_NODE_REPORT,
+                   [nodes.s('old'), nodes.i(ints[-1]), nodes.j({'node': 'old', 'agents': []})],
+                   channel=nodes.SVC)
+
+        def on_start(msg):
+            strs, ints, _ = nodes.fields(msg)
+            c.send(nodes.MT_NODES, nodes.ST_OLD_NODE_RESULT,
+                   [nodes.s('old'), nodes.i(ints[-1]), nodes.i(0), nodes.s('started')],
+                   channel=nodes.SVC)
+
+        c.register(nodes.MT_NODES, nodes.ST_NODE_STATUS, on_status, channel=nodes.SVC)
+        c.register(nodes.MT_NODES, nodes.ST_NODE_START, on_start, channel=nodes.SVC)
+        threading.Thread(target=c.run, daemon=True).start()
+        time.sleep(0.3)
+        got = nodes.ask('localhost', self.port, 'old', 'status', timeout=5)
+        self.assertEqual(got['report']['node'], 'old')
+        got = nodes.ask('localhost', self.port, 'old', 'start', 'x', timeout=5)
+        self.assertEqual(got['code'], 0)
 
 
 class MtypeTest(unittest.TestCase):

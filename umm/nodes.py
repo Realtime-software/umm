@@ -7,11 +7,11 @@ name).  Its supervisor answers for it by name on mtype 12 (the Nodes design,
 UMM/design/UMM_Nodes_Design.md):
 
     (12, 110)  NodeStatus   [Char node] Int request      (no node: every node)
-    (12,-110)  NodeReport   Char node  Int request  JSON (its agents' states)
     (12, 111)  NodeStart    Char node  Char name  Int request
     (12, 112)  NodeStop     as NodeStart
     (12, 113)  NodeRestart  as NodeStart
-    (12,-111)  NodeResult   Char node  Int request  Int code  Char text
+    (12, 114)  NodeReport   Char node  Int request  JSON (its agents' states)
+    (12, 115)  NodeResult   Char node  Int request  Int code  Char text
     (12,-112)  NodeChanged  Char node  Char name  Char state  Char why
                             Char display_name
     (12,-113)  NodeHello    Char node  Char release  Char host
@@ -54,8 +54,12 @@ ST_NODE_STATUS  = 110
 ST_NODE_START   = 111
 ST_NODE_STOP    = 112
 ST_NODE_RESTART = 113
-ST_NODE_REPORT  = -110
-ST_NODE_RESULT  = -111
+ST_NODE_REPORT  = 114      # replies are positive, as UMM's others are
+ST_NODE_RESULT  = 115
+# Before 1.3.9 the replies were -110 and -111.  runumm and the Manager still
+# listen for those, so a machine that has not been updated is still seen.
+ST_OLD_NODE_REPORT = -110
+ST_OLD_NODE_RESULT = -111
 ST_NODE_CHANGED = -112
 ST_NODE_HELLO   = -113
 
@@ -539,13 +543,15 @@ def ask(host: str, port: int, node: str, action: str, name: str = '',
     c = _client(host, port, f'runumm-node-{action}')
     try:
         if action == 'status':
-            c.register(MT_NODES, ST_NODE_REPORT, on_report, dont_send_self=False, channel=SVC)
+            for sub in (ST_NODE_REPORT, ST_OLD_NODE_REPORT):
+                c.register(MT_NODES, sub, on_report, dont_send_self=False, channel=SVC)
             time.sleep(0.2)
             c.send(MT_NODES, ST_NODE_STATUS, [s(node), i(req)], channel=SVC)
             if done.wait(timeout) and isinstance(got.get('report'), dict):
                 fill_mtypes(got['report'], router_agents(c))
         else:
-            c.register(MT_NODES, ST_NODE_RESULT, on_result, dont_send_self=False, channel=SVC)
+            for sub in (ST_NODE_RESULT, ST_OLD_NODE_RESULT):
+                c.register(MT_NODES, sub, on_result, dont_send_self=False, channel=SVC)
             time.sleep(0.2)
             c.send(MT_NODES, SUBTYPE_OF[action], [s(node), s(name), i(req)], channel=SVC)
         done.wait(timeout)
@@ -622,7 +628,8 @@ def discover(host: str, port: int, wait: float = 2.5) -> List[dict]:
     c = _client(host, port, 'runumm-nodes')
     try:
         c.register(MT_NODES, ST_NODE_HELLO, on_hello, dont_send_self=False, channel=SVC)
-        c.register(MT_NODES, ST_NODE_REPORT, on_report, dont_send_self=False, channel=SVC)
+        for sub in (ST_NODE_REPORT, ST_OLD_NODE_REPORT):
+            c.register(MT_NODES, sub, on_report, dont_send_self=False, channel=SVC)
         time.sleep(0.2)
         c.send(MT_NODES, ST_NODE_STATUS, [i(req)], channel=SVC)
         time.sleep(wait)
