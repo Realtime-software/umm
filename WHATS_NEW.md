@@ -25,6 +25,14 @@ UMM Manager Guide, section 1.4, has the details.
   "Subscribe"), which the console's /capability/11 page and
   `python3 -m umm.capability --builtin` showed. There is now one
   description, the one the bridge itself answers with.
+- **The FSM, type directory and supervisor are described as they are.**
+  The FSM's description listed only a StateChange it never sends; it
+  now has Force, Restart, Status and StateInfo, and the FSM answers
+  with the same one. The type directory's had the wrong numbers
+  (TypeAdded was -101; it is 110) and now lists all ten of its
+  messages. The supervisor's now includes the node messages (110-115,
+  -112, -113). These are what the console's capability pages and
+  `python3 -m umm.capability --builtin` show.
 - **The sorting demo's acknowledgements are positive.** The conveyor's
   C1Acknowledged and C2Acknowledged are now 1002,109 and 1002,110 (were
   -101 and -102), and the feeder's FeederAcknowledged 1007,103 (was

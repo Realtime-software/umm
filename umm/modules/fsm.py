@@ -54,7 +54,7 @@ from ..core.messages import MType, UMMSubType, SType, UMMMsg, UMM_VERSION_STR, D
 from ..core.registry import registry
 from ..core.meta import INT_META_INDEX, INT_META_COUNT, CHAR_META_IDENTIFIER
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
-from ..capability import CapabilityMixin, make_capability, SubtypeSpec
+from ..capability import CapabilityMixin, FSM_CAPABILITY
 
 logger = logging.getLogger(__name__)
 
@@ -70,48 +70,8 @@ PASS_THROUGH_FLAG = 0x01   # M-word flag on SND_MSG meaning "forward original da
 
 
 # ── capability descriptor ─────────────────────────────────────────────────────
-
-FSM_CAPABILITY = make_capability(
-    what        = "FSM",
-    mtype       = int(MT_FSM),
-    description = (
-        "Finite state machine controller. Subscribes to the RCV_MSG triggers "
-        "of the current state only, sends each transition's SND_MSGs, and moves "
-        "to the next state. Control subtypes let other agents force a state, "
-        "restart from config, or query the current state."
-    ),
-    version  = "1.0.1",
-    author   = "Philip Braham",
-    subtypes = [
-        SubtypeSpec(
-            subtype     = ST_FSM_FORCE,           # 101
-            name        = "ForceState",
-            direction   = "in",
-            description = "Force the FSM into a state by index: Int(state_index).",
-        ),
-        SubtypeSpec(
-            subtype     = ST_FSM_RESTART,         # 102
-            name        = "Restart",
-            direction   = "in",
-            description = "Reload the config file, optionally at Int(start_state_index).",
-        ),
-        SubtypeSpec(
-            subtype          = ST_FSM_STATUS,     # 103
-            name             = "GetState",
-            direction        = "in",
-            response_subtype = ST_FSM_STATE_INFO,
-            description      = "Request the current state. No payload required.",
-        ),
-        SubtypeSpec(
-            subtype     = ST_FSM_STATE_INFO,      # 104
-            name        = "StateInfo",
-            direction   = "out",
-            responds_to = ST_FSM_STATUS,
-            description = ("Current state report: Int(state_index)  Char(state_name)  "
-                          "Int(state_count)."),
-        ),
-    ],
-)
+# FSM_CAPABILITY is in umm/capability.py (imported above), so the console and
+# umm.capability --builtin show the same description the FSM answers with.
 
 
 # ── multi-dimensional state names ────────────────────────────────────────────

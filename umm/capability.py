@@ -782,52 +782,77 @@ TIMER_CAPABILITY = make_capability(
     author = "Philip Braham",
 )
 
+# The FSM (umm/modules/fsm.py) answers with this one too.
 FSM_CAPABILITY = make_capability(
     what        = "FSM",
     mtype       = 5,
-    description = "Finite State Machine agent driven by a plain-text config file.",
-    subtypes    = [
-        SubtypeSpec(
-            subtype     = -101,
-            name        = "StateChange",
-            direction   = "out",
-            description = "Published when the FSM transitions to a new state.",
-            output_tlvs = [
-                TLVSpec(type_id=8, name="Char", required=True,  description="New state name."),
-                TLVSpec(type_id=8, name="Char", required=False, description="Previous state name."),
-            ],
-        ),
+    description = (
+        "Finite state machine controller. Subscribes to the RCV_MSG triggers "
+        "of the current state only, sends each transition's SND_MSGs, and moves "
+        "to the next state. Control subtypes let other agents force a state, "
+        "restart from config, or query the current state."
+    ),
+    version  = "1.0.1",
+    author   = "Philip Braham",
+    subtypes = [
+        SubtypeSpec(subtype=101, name="Force", direction="in",
+                    description="Force the FSM into a state by index: Int(state_index)."),
+        SubtypeSpec(subtype=102, name="Restart", direction="in",
+                    description="Reload the config file, optionally at Int(start_state_index)."),
+        SubtypeSpec(subtype=103, name="Status", direction="in",
+                    response_subtype=104,
+                    description="Request the current state. No payload required."),
+        SubtypeSpec(subtype=104, name="StateInfo", direction="out",
+                    responds_to=103,
+                    description=("Current state report: Int(state_index)  Char(state_name)  "
+                                 "Int(state_count).")),
     ],
-    author = "Philip Braham",
 )
 
+# Nothing else describes the type directory (umm/modules/typedir.py): it does
+# not answer the capability query, so this is what the console shows for it.
 TYPEDIR_CAPABILITY = make_capability(
     what        = "TypeDirectory",
     mtype       = 10,
     description = "Maintains a registry of all TLV types known to the UMM network.",
     subtypes    = [
         SubtypeSpec(subtype=101, name="GetNextId", direction="in",
-                    description="Returns next available free type ID.",
+                    response_subtype=102,
+                    description="Ask for the next free type id."),
+        SubtypeSpec(subtype=102, name="NextId", direction="out", responds_to=101,
+                    description="Int: the next free type id.",
                     output_tlvs=[TLVSpec(type_id=2, name="Int",
                                          description="Next free type ID.")]),
-        SubtypeSpec(subtype=102, name="Register", direction="in",
-                    description="Register a new type definition.",
-                    input_tlvs=[
-                        TLVSpec(type_id=2, name="Int",  description="Type ID."),
-                        TLVSpec(type_id=8, name="Char", description="Type name."),
-                        TLVSpec(type_id=8, name="Char", description="Description."),
-                        TLVSpec(type_id=8, name="Char", description="Base type name."),
-                    ]),
-        SubtypeSpec(subtype=103, name="QueryByName", direction="in",
-                    description="Find a type by name.",
+        SubtypeSpec(subtype=103, name="Register", direction="in",
+                    response_subtype=104,
+                    description="Register a new type definition (name, base, operators)."),
+        SubtypeSpec(subtype=104, name="Registered", direction="out", responds_to=103,
+                    description="Int: the id the type was given.",
+                    output_tlvs=[TLVSpec(type_id=2, name="Int",
+                                         description="Assigned type ID.")]),
+        SubtypeSpec(subtype=105, name="QueryName", direction="in",
+                    response_subtype=107,
+                    description="Find a type by name: Char(type name).",
                     input_tlvs=[TLVSpec(type_id=8, name="Char",
-                                        description="Type name.")],
+                                        description="Type name.")]),
+        SubtypeSpec(subtype=106, name="QueryBase", direction="in",
+                    response_subtype=107,
+                    description="Find the types built on a base type: Char(base name).",
+                    input_tlvs=[TLVSpec(type_id=8, name="Char",
+                                        description="Base type name.")]),
+        SubtypeSpec(subtype=107, name="QueryResult", direction="out", responds_to=105,
+                    description="Char: JSON, the answer to QueryName or QueryBase.",
                     output_tlvs=[TLVSpec(type_id=8, name="Char",
-                                          description="JSON type descriptor.")]),
-        SubtypeSpec(subtype=-101, name="TypeAdded", direction="out",
-                    description="Published when a new type is registered.",
+                                          description="JSON result.")]),
+        SubtypeSpec(subtype=108, name="GetAll", direction="in",
+                    response_subtype=109,
+                    description="Ask for every known type."),
+        SubtypeSpec(subtype=109, name="AllTypes", direction="out", responds_to=108,
+                    description="Char: JSON array of every known type.",
                     output_tlvs=[TLVSpec(type_id=8, name="Char",
-                                          description="JSON descriptor of new type.")]),
+                                          description="JSON array of types.")]),
+        SubtypeSpec(subtype=110, name="TypeAdded", direction="out",
+                    description="Published when a new type is registered."),
     ],
     author = "Philip Braham",
 )
@@ -935,6 +960,64 @@ SUPERVISOR_CAPABILITY = make_capability(
                     output_tlvs=[
                         TLVSpec(type_id=8, name="Char", description="Agent name."),
                         TLVSpec(type_id=2, name="Int",  description="Attempt count."),
+                    ]),
+        # Machines (nodes): umm/nodes.py.  On the SERVICE channel (8).
+        SubtypeSpec(subtype=110, name="NodeStatus", direction="in",
+                    response_subtype=114,
+                    description="Ask a machine (or every machine) what it runs: "
+                                "Char(node, optional) Int(request id).",
+                    input_tlvs=[
+                        TLVSpec(type_id=8, name="Char", required=False,
+                                description="Node name; none: every node."),
+                        TLVSpec(type_id=2, name="Int", description="Request id."),
+                    ]),
+        SubtypeSpec(subtype=111, name="NodeStart", direction="in",
+                    response_subtype=115,
+                    description="Start an agent or group on a machine, as that "
+                                "machine's configuration names it.",
+                    input_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Node name."),
+                        TLVSpec(type_id=8, name="Char", description="Agent or group."),
+                        TLVSpec(type_id=2, name="Int",  description="Request id."),
+                    ]),
+        SubtypeSpec(subtype=112, name="NodeStop", direction="in",
+                    response_subtype=115,
+                    description="Stop an agent or group on a machine (as NodeStart)."),
+        SubtypeSpec(subtype=113, name="NodeRestart", direction="in",
+                    response_subtype=115,
+                    description="Restart an agent or group on a machine (as NodeStart)."),
+        SubtypeSpec(subtype=114, name="NodeReport", direction="out", responds_to=110,
+                    description="A machine's answer to NodeStatus.",
+                    output_tlvs=[
+                        TLVSpec(type_id=8,  name="Char", description="Node name."),
+                        TLVSpec(type_id=2,  name="Int",  description="Request id."),
+                        TLVSpec(type_id=18, name="JSON", description="Its agents and their states."),
+                    ]),
+        SubtypeSpec(subtype=115, name="NodeResult", direction="out", responds_to=111,
+                    description="A machine's answer to NodeStart, NodeStop or "
+                                "NodeRestart: runumm's exit code (0 done; -1 refused, "
+                                "-2 busy, -3 timed out) and the end of its output.",
+                    output_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Node name."),
+                        TLVSpec(type_id=2, name="Int",  description="Request id."),
+                        TLVSpec(type_id=2, name="Int",  description="Result code."),
+                        TLVSpec(type_id=8, name="Char", description="The end of runumm's output."),
+                    ]),
+        SubtypeSpec(subtype=-112, name="NodeChanged", direction="out",
+                    description="An agent on a machine changed state.",
+                    output_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Node name."),
+                        TLVSpec(type_id=8, name="Char", description="Agent."),
+                        TLVSpec(type_id=8, name="Char", description="State: running, stopped, ..."),
+                        TLVSpec(type_id=8, name="Char", description="Why."),
+                        TLVSpec(type_id=8, name="Char", description="Display name."),
+                    ]),
+        SubtypeSpec(subtype=-113, name="NodeHello", direction="out",
+                    description="A machine announcing itself as its supervisor starts.",
+                    output_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Node name."),
+                        TLVSpec(type_id=8, name="Char", description="UMM release."),
+                        TLVSpec(type_id=8, name="Char", description="Host."),
                     ]),
     ],
     author = "Philip Braham",
