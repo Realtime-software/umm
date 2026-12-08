@@ -1,0 +1,45 @@
+Business Source License 1.1
+
+Parameters
+
+Licensor:             Philip Braham
+
+Licensed Work:        Number words (numberwords), an agent for the UMM Agent
+                      Library, shared under the same licence as Universal
+                      Message Manager (UMM).
+                      The Licensed Work is (c) 2026 Philip Braham.
+
+Additional Use Grant: You may make production use of the Licensed Work,
+                      provided that such use does not generate commercial
+                      revenue, directly or indirectly. This includes personal,
+                      hobby and home-automation use, academic research and
+                      teaching, and use in open source projects.
+
+                      Production use that generates commercial revenue -
+                      including deployment in commercial facilities, products
+                      or services, incorporation into proprietary products,
+                      and consulting or integration work for clients -
+                      requires a commercial licence from the Licensor.
+
+Change Date:          2030-07-01
+
+Change License:       Apache License, Version 2.0
+
+For information about commercial licensing of the Licensed Work, contact
+realtime@gmail.com.
+
+Notice
+
+The Business Source License (this document, or the "License") is not an Open
+Source license. However, the Licensed Work will eventually be made available
+under an Open Source License, as stated in this License.
+
+License text
+
+The terms of the Business Source License 1.1 apply to the Licensed Work with
+the Parameters above. The full text of the Business Source License 1.1 is
+published at:
+
+    https://mariadb.com/bsl11/
+
+"Business Source License" is a trademark of MariaDB Corporation Ab.
