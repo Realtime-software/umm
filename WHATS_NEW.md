@@ -20,6 +20,15 @@ UMM Manager Guide, section 1.4, has the details.
   a reply is never negative. runumm and the Manager still hear a
   machine on 1.3.8, which answers on the old numbers, but a Manager on
   1.3.8 will not hear a machine on 1.3.9: update every machine.
+- **One description of the bridge.** UMM kept a second, out-of-date
+  description of the bridge, from before ForwardRequest (11,101 was
+  "Subscribe"), which the console's /capability/11 page and
+  `python3 -m umm.capability --builtin` showed. There is now one
+  description, the one the bridge itself answers with.
+- **The sorting demo's acknowledgements are positive.** The conveyor's
+  C1Acknowledged and C2Acknowledged are now 1002,109 and 1002,110 (were
+  -101 and -102), and the feeder's FeederAcknowledged 1007,103 (was
+  -101).
 
 
 ## 1.3.8 - 8 December 2026

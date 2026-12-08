@@ -11,8 +11,10 @@ Mtype allocation (user range 1000+):
     1005   DiverterAgent   — bin routing arms
     1006   BinAgent        — bin fullness monitoring
 
-All subtypes are positive (published messages).
-Negative subtypes only used where agent explicitly sends a response.
+All subtypes are positive, replies included: a reply takes a number of its
+own after the agent's other messages (C1Acknowledged 109 answers CmdC1 101).
+(The simulation's private timer ticks, -105/-106 in sorting_demo.py, are
+timer events, not replies.)
 
 In this system:
   - ConveyorAgent acknowledges start/stop commands (response_subtype set)
@@ -67,13 +69,13 @@ ST_CONV_PULSE_C1     = 105  # Belt encoder pulse C1: Int(cumulative_count) — f
 ST_CONV_PULSE_C2     = 106  # Belt encoder pulse C2: Int(cumulative_count) — fired by timer
 ST_CONV_STALL_C1     = 107  # C1 stall detected: commanded ON but no pulses received
 ST_CONV_STALL_C2     = 108  # C2 stall detected: commanded ON but no pulses received
-ST_CONV_ACK_C1       = -101 # Response to C1 command (if agent acks)
-ST_CONV_ACK_C2       = -102 # Response to C2 command (if agent acks)
+ST_CONV_ACK_C1       = 109  # Reply to C1 command: Bool executed
+ST_CONV_ACK_C2       = 110  # Reply to C2 command: Bool executed
 
 # FeederAgent subtypes (mtype 1007 — the infeed feeder belt)
 ST_FEED_CMD          = 101  # Command feeder belt: Bool true=run, false=stop
 ST_FEED_STATE        = 102  # Feeder state changed (published): Bool running/stopped
-ST_FEED_ACK          = -101 # Response to feeder command (if agent acks)
+ST_FEED_ACK          = 103  # Reply to feeder command (if agent acks)
 
 # Belt encoder constants
 PULSE_INTERVAL_MS    = 120  # ms between encoder pulses at normal belt speed

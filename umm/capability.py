@@ -832,25 +832,40 @@ TYPEDIR_CAPABILITY = make_capability(
     author = "Philip Braham",
 )
 
+# The bridge (umm/modules/bridge.py) answers with this one too.
 BRIDGE_CAPABILITY = make_capability(
-    what        = "Bridge",
+    what        = 'Bridge',
     mtype       = 11,
-    description = "Links two UMM routers. Agents on either side subscribe to messages from the other transparently.",
+    description = 'Joins two routers by forwarding the messages ForwardRequests from any '
+                  'agent ask for. Copies arrive on channel 7: the fields as sent, then '
+                  'RouterId[source-router].',
     subtypes    = [
-        SubtypeSpec(subtype=101, name="Subscribe", direction="in",
-                    description="Request a bridge subscription on the remote router.",
-                    input_tlvs=[TLVSpec(type_id=11, name="Msg",
-                                        description="mtype(4) subtype(4) + match TLVs.")]),
-        SubtypeSpec(subtype=102, name="Unsubscribe", direction="in",
-                    description="Remove a bridge subscription.",
-                    input_tlvs=[TLVSpec(type_id=2, name="Int",
-                                        description="reg_id to remove.")]),
-        SubtypeSpec(subtype=-101, name="Status", direction="out",
-                    description="Bridge status response.",
-                    output_tlvs=[TLVSpec(type_id=8, name="Char",
-                                          description="JSON: router addresses, subscription counts.")]),
+        SubtypeSpec(subtype=101, name='ForwardRequest', direction='in',
+                    description='Fetch: the far router\'s app-bus messages Int(mtype) '
+                                'Int(subtype) (0 = any) come to this router, on channel 7, '
+                                'for Int(seconds) (optional; 0 = until cancelled). With '
+                                'Bool[outgoing] true, send instead: this router\'s go to '
+                                'the far one. Repeating renews it.',
+                    response_subtype=102),
+        SubtypeSpec(subtype=102, name='ForwardAck', direction='out',
+                    description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
+                                '0 if not connected).', responds_to=101),
+        SubtypeSpec(subtype=108, name='ForwardCancel', direction='in',
+                    description='Stop forwarding Int(mtype) Int(subtype) to this router '
+                                '(Bool[outgoing] true: from it).'),
+        SubtypeSpec(subtype=103, name='Status', direction='in',
+                    description='Ask for the bridge\'s status.',
+                    response_subtype=104),
+        SubtypeSpec(subtype=104, name='StatusReply', direction='out',
+                    description='JSON: both sides, the forwards, routers seen.',
+                    responds_to=103),
+        SubtypeSpec(subtype=106, name='RouterSeen', direction='out',
+                    description='Int(site) Int(node) Char(side) — a router whose messages '
+                                'have started to cross the bridge.'),
+        SubtypeSpec(subtype=107, name='RouterGone', direction='out',
+                    description='Int(site) Int(node) — none of its messages for 60s.'),
     ],
-    author = "Philip Braham",
+    author = 'Philip Braham',
 )
 
 SUPERVISOR_CAPABILITY = make_capability(

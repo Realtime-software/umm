@@ -74,7 +74,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, reply_channel
-from ..capability import CapabilityMixin, make_capability, SubtypeSpec
+from ..capability import CapabilityMixin, BRIDGE_CAPABILITY
 from ..core.tlv import (TLV, decode_all, TLV_INT, TLV_STRING, source_router_tlv,
                         split_source_router)
 from ..core.messages import (MType, UMMSubType, UMMMsg, UMM_VERSION_STR, Channel,
@@ -101,40 +101,8 @@ RECONNECT_DELAY = 5.0
 BRIDGE_CH = int(Channel.BRIDGE)
 APP_CH    = int(Channel.APP)
 
-BRIDGE_CAPABILITY = make_capability(
-    what        = 'Bridge',
-    mtype       = MType.BRIDGE,
-    description = 'Joins two routers by forwarding the messages ForwardRequests from any '
-                  'agent ask for. Copies arrive on channel 7: the fields as sent, then '
-                  'RouterId[source-router].',
-    subtypes    = [
-        SubtypeSpec(subtype=ST_FORWARD_REQ, name='ForwardRequest', direction='in',
-                    description='Fetch: the far router\'s app-bus messages Int(mtype) '
-                                'Int(subtype) (0 = any) come to this router, on channel 7, '
-                                'for Int(seconds) (optional; 0 = until cancelled). With '
-                                'Bool[outgoing] true, send instead: this router\'s go to '
-                                'the far one. Repeating renews it.',
-                    response_subtype=ST_FORWARD_ACK),
-        SubtypeSpec(subtype=ST_FORWARD_ACK, name='ForwardAck', direction='out',
-                    description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
-                                '0 if not connected).', responds_to=ST_FORWARD_REQ),
-        SubtypeSpec(subtype=ST_FORWARD_CANCEL, name='ForwardCancel', direction='in',
-                    description='Stop forwarding Int(mtype) Int(subtype) to this router '
-                                '(Bool[outgoing] true: from it).'),
-        SubtypeSpec(subtype=ST_STATUS, name='Status', direction='in',
-                    description='Ask for the bridge\'s status.',
-                    response_subtype=ST_STATUS_REPLY),
-        SubtypeSpec(subtype=ST_STATUS_REPLY, name='StatusReply', direction='out',
-                    description='JSON: both sides, the forwards, routers seen.',
-                    responds_to=ST_STATUS),
-        SubtypeSpec(subtype=ST_ROUTER_SEEN, name='RouterSeen', direction='out',
-                    description='Int(site) Int(node) Char(side) — a router whose messages '
-                                'have started to cross the bridge.'),
-        SubtypeSpec(subtype=ST_ROUTER_GONE, name='RouterGone', direction='out',
-                    description=f'Int(site) Int(node) — none of its messages for {SEEN_TTL:g}s.'),
-    ],
-    author = 'Philip Braham',
-)
+# BRIDGE_CAPABILITY is in umm/capability.py, so the parser and the console
+# name the bridge's messages from the same description it answers with.
 
 _RANK = {'open': 0, 'authenticated': 1, 'privileged': 2}
 
