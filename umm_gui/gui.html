@@ -206,7 +206,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
       <button class="tg on" id="togN" title="Toggle between names and raw numbers">names</button>
       <button class="btn sm" id="btnCL" style="margin-left:auto">clear</button>
     </div>
-    <div id="log"><div class="lmt"><div class="lmi">◈</div><div>connect to a router to see traffic</div></div></div>
+    <div id="log"><div class="lmt"><div class="lmi">◈</div><div class="lmw">connecting to the router…</div></div></div>
     <div class="det">
       <div class="dh">message detail <span id="dts" style="font-weight:400"></span></div>
       <div class="db" id="db" style="color:var(--text3)">click a message to inspect it</div>
@@ -667,6 +667,10 @@ function setS(ok){
   document.getElementById('cl').textContent=ok?'connected':'disconnected';
   document.getElementById('btnC').textContent=ok?'Disconnect':'Connect';
   document.getElementById('btnC').className=ok?'btn d sm':'btn p sm';
+  // the empty log says what is happening, until the first message
+  const w=document.querySelector('#log .lmt .lmw');
+  if(w)w.textContent=ok?'connected: messages show here as they pass'
+                       :'not connected to the router: press Connect, or start UMM';
 }
 
 // ── enrollment: devices asking to join (umm_link --enroll) ──────────────────

@@ -10,6 +10,14 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released yet
+
+- **The console's empty log says whether it is connected.** Until the
+  first message it showed "connect to a router to see traffic" even
+  after connecting by itself; it now says "connecting to the router",
+  "connected: messages show here as they pass", or "not connected to the
+  router".
+
 ## 1.3.9 - 9 December 2026
 
 - **Agents from the Agent Library in one step.** In the UMM Manager,
