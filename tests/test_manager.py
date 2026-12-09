@@ -113,6 +113,11 @@ class ManagerTest(unittest.TestCase):
         code, body = self.req('GET', '/', token=False)
         self.assertEqual(code, 200)
         self.assertIn(b'UMM Manager', body)
+        # the agents' panels are on its Agents page now, not a link away
+        self.assertIn(b'id="pframe"', body)
+        self.assertNotIn(b'data-web="/agents"', body)
+        st = self.req('GET', '/api/status')[1]
+        self.assertEqual(st['gui_host'], 'localhost')
 
     def test_api_needs_the_token(self):
         self.assertEqual(self.req('GET', '/api/status', token=False)[0], 403)
@@ -907,6 +912,13 @@ foreground = true
         self.assertFalse(d['window'])                  # no window here: the page opens it
         self.assertRegex(d['url'], r'^http://localhost:\d+/agents$')
         self.assertEqual(self.req('POST', '/api/open-web', {'path': '/etc'})[0], 400)
+        # one agent's panel, for Own window; nothing else after the address
+        code, d = self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=timer&mtype=2'})
+        self.assertEqual(code, 200, d)
+        self.assertRegex(d['url'], r'^http://localhost:\d+/agents\?embed=1&agent=timer&mtype=2$')
+        for bad in ('/agents?embed=1&agent=timer', '/agents?embed=1&agent=t&mtype=2&x=1',
+                    '/agents?embed=1&agent=<b>&mtype=2', '//evil.example/agents?embed=1&agent=t&mtype=2'):
+            self.assertEqual(self.req('POST', '/api/open-web', {'path': bad})[0], 400, bad)
         self.assertEqual(umm_manager.webview_storage(), self.d / 'webview')   # beside the prefs
 
     def test_reopen_in_the_window(self):

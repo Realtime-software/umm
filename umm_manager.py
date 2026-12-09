@@ -1025,6 +1025,9 @@ def close_answer(action: str) -> dict:
     return {'closing': True}
 # the console's pages, each in a window of its own once the Manager has one
 WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents'}
+# one agent's panel (the Agents page's Own window): the console's Agents page
+# embedded for that agent only
+AGENT_PANEL = re.compile(r'/agents\?embed=1&agent=([\w.%-]{1,80})&mtype=(\d{1,6})')
 WEB_WINDOWS: Dict[str, object] = {}
 WEB_LOCK = threading.Lock()
 
@@ -1040,13 +1043,18 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     """The console (path '') or the Agents page ('/agents'): in a window of
     its own when the Manager has one, one window each; else the address,
     for the page to open in the browser."""
-    if path not in WEB_PAGES:
+    panel = AGENT_PANEL.fullmatch(path)
+    if path not in WEB_PAGES and not panel:
         raise ValueError(f"{path!r}: not one of the console's pages")
+    title = f"UMM - {unquote(panel.group(1))}" if panel else WEB_PAGES[path]
     st = runumm.status()
     port = st.get('gui_port')
     if not port:
         raise ValueError('UMM has no console port')
-    url = f"http://localhost:{port}{path}"
+    host = (st.get('gui_host') or 'localhost').strip()
+    if host in ('', 'all', '*', '0.0.0.0', '127.0.0.1', '::1'):
+        host = 'localhost'
+    url = f"http://{'[' + host + ']' if ':' in host else host}:{port}{path}"
     if not WINDOW['open']:
         return {'window': False, 'url': url}
     import webview
@@ -1057,7 +1065,8 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
                 # already open: brought forward as it is, not loaded again;
                 # unless it has gone on to another page (Chess, say): then
                 # back to this one
-                here = urlsplit(w.get_current_url() or '').path.rstrip('/')
+                cur = urlsplit(w.get_current_url() or '')
+                here = cur.path.rstrip('/') + ('?' + cur.query if panel else '')
                 if here != path.rstrip('/'):
                     w.load_url(url)
                 w.restore()
@@ -1065,7 +1074,7 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
                 return {'window': True, 'url': url}
             except Exception:
                 WEB_WINDOWS.pop(path, None)
-        w = webview.create_window(WEB_PAGES[path], url, width=1280, height=820,
+        w = webview.create_window(title, url, width=1000 if panel else 1280, height=820,
                                   min_size=(640, 420), text_select=True, zoomable=True)
         WEB_WINDOWS[path] = w
         try:
@@ -1265,8 +1274,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
                          MenuSeparator(),
                          MenuAction('Add from library...', page('library')),
                          MenuSeparator(),
-                         MenuAction('Open the console', console()),
-                         MenuAction('Open the Agents page', console('/agents'))]),
+                         MenuAction('Open the console', console())]),
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
                         MenuAction('Setup', page('page:setup')),
@@ -1275,8 +1283,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
                         MenuAction('Files', page('page:files')),
                         MenuAction('Logs', page('page:logs')),
                         MenuSeparator(),
-                        MenuAction('Console', console()),
-                        MenuAction('Agents page', console('/agents'))]),
+                        MenuAction('Console', console())]),
             Menu('Page', [MenuAction('Back', in_front('history.back()')),
                           MenuAction('Forward', in_front('history.forward()')),
                           MenuAction('Reload', in_front('location.reload()'))]),

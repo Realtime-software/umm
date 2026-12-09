@@ -46,7 +46,22 @@ nav .sep{border-top:1px solid var(--border);margin:10px 4px 8px}
 nav .navh{font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;padding:0 12px 4px}
 nav a.web::after{content:" \2197";color:var(--text3)}
 nav a.web.off{color:var(--text3);cursor:default}
-main{flex:1;overflow:auto;padding:18px 22px;min-width:0}
+main{flex:1;overflow:auto;padding:18px 22px;min-width:0;min-height:0}
+/* the Agents page: the cards above, the selected agent's panel (the
+   console's Agents page, embedded) below */
+#centre{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0}
+#panel{display:none;flex:none;height:46vh;min-height:120px;flex-direction:column;border-top:1px solid var(--border);background:var(--bg)}
+#panel.show{display:flex}
+#panel.folded{height:auto!important;min-height:0}
+#panel.folded #pbody{display:none}
+#pgrip{height:6px;flex:none;cursor:row-resize;margin-bottom:-6px;position:relative;z-index:2;display:none}
+#pgrip.show{display:block}
+#pgrip:hover,#pgrip.drag{background:var(--accent)}
+#panel .ph{display:flex;align-items:center;gap:8px;padding:6px 14px;background:var(--surface);border-bottom:1px solid var(--border)}
+#panel .ph h2{font-size:14px}
+#pbody{flex:1;min-height:0;position:relative}
+#pframe{border:0;width:100%;height:100%;display:block;background:var(--bg)}
+#pnote{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--text3);text-align:center;padding:20px;background:var(--bg)}
 aside{width:330px;flex:none;border-left:1px solid var(--border);background:var(--surface);overflow:auto;padding:16px 18px;display:none}
 aside.show{display:block}
 /* the side panel's left edge: drag to widen or narrow it, double-click for the usual width */
@@ -157,9 +172,18 @@ a.link{color:var(--info);cursor:pointer}
     <div class="sep"></div>
     <div class="navh">Web pages</div>
     <a class="web" data-web="" title="The console: messages and every agent">Console</a>
-    <a class="web" data-web="/agents" title="The Agents page: a panel for each agent">Agents page</a>
   </nav>
-  <main id="main"></main>
+  <div id="centre">
+    <main id="main"></main>
+    <div id="pgrip" title="Drag to make the panel taller or shorter; double-click for its usual height"></div>
+    <section id="panel" aria-label="The selected agent's panel">
+      <div class="ph"><span class="fold" id="pfold" title="Fold or unfold the panel">&#9662;</span><h2 id="ptitle"></h2>
+        <span class="hint" id="phint"></span><div class="grow"></div>
+        <button class="btn sm" id="preload" title="Load the panel again">Reload</button>
+        <button class="btn sm" id="pown" title="This panel in a window of its own, for more room">Own window</button></div>
+      <div id="pbody"><iframe id="pframe" title="The agent's panel"></iframe><div id="pnote"></div></div>
+    </section>
+  </div>
   <div id="sidegrip" title="Drag to widen or narrow this panel; double-click for its usual width"></div>
   <aside id="side"></aside>
   <dialog id="dlg"></dialog>
@@ -321,7 +345,8 @@ async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
   if (busy()) setTimeout(pollJob, 400);
   else if (afterJob) { const f = afterJob; afterJob = null; f(); }
-  else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes(); }
+  else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes();
+    framePost({umm: 'refresh'}); }
 }
 function showJob() {
   if (!job) return;
@@ -449,9 +474,8 @@ function home() {
     `<div class="why"><a class="link" data-sel="${esc(a.name)}">${esc(a.name)}</a>: ${esc(exitText(a.exit))}</div>`).join('')}${failedElsewhere.map(([e, a]) =>
     `<div class="why"><a class="link" data-sel="${esc(a.name)}" data-node="${esc(e.node)}">${esc(a.name)}</a> on ${esc(e.node)}${a.why ? ': ' + esc(a.why) : ''}</div>`).join('')}</div>` : ''}
   <div class="card"><h2>Web pages</h2>
-    <p class="hint">${up ? 'The console and the Agents page, where you watch messages and use each agent.' : 'Available once UMM is running.'}</p>
-    <div class="row"><button class="btn" data-web="" ${up ? '' : 'disabled'}>Open console</button>
-      <button class="btn" data-web="/agents" ${up ? '' : 'disabled'}>Open Agents page</button></div>
+    <p class="hint">${up ? 'The console, where you watch the messages. Each agent\'s own panel is on the <a class="link" data-go="agents">Agents</a> page: click the agent.' : 'Available once UMM is running.'}</p>
+    <div class="row"><button class="btn" data-web="" ${up ? '' : 'disabled'}>Open console</button></div>
     <p class="hint">${c.network ? `Open to the network at ${esc(c.address)}${c.password ? ' (password set)' : ' (no password)'}` : 'This machine only.'}</p></div>
   <div class="card"><h2>Mode</h2>
     <p>${S.mode.mode === 'open' ? '<b>Open</b>: every agent may send everything, and the console is open to your network.'
@@ -645,6 +669,97 @@ async function uncopy(name) {
   try { const r = await api('/api/uncopy', {name}); if (r.code === 0) { sel = null; toast(`Removed ${name}`); SH = null; refresh(); } else toast(r.lines.join(' ')); }
   catch (e) { toast(e.message); }
 }
+
+// ── the selected agent's panel ──────────────────────────────────────────────
+// The console's Agents page, embedded (/agents?embed=1&agent=NAME): one copy
+// of every panel, in the console.  The frame is outside #main, so the page's
+// redraws leave it be; a new selection is sent to it, not loaded again.
+let frameAt = null, frameWant = null, frameUp = false, frameReady = false, frameSet = 0;
+window.addEventListener('message', e => {
+  if (S && e.origin === consoleBase() && e.data && e.data.umm === 'ready') frameReady = true;
+});
+function frameLoad(url) { const f = $('pframe'); frameAt = url; frameReady = false; frameSet = Date.now(); f.src = url; }
+// the console's address as this machine reaches it
+function consoleBase() {
+  const h = (S.gui_host || 'localhost').trim();
+  const host = ['', 'localhost', '127.0.0.1', '::1', 'all', '*', '0.0.0.0'].includes(h) ? 'localhost' : h;
+  return `http://${host.includes(':') ? '[' + host + ']' : host}:${S.gui_port}`;
+}
+// the agent whose panel is shown: one that runs in the background with an mtype
+function panelAgent() {
+  if (page !== 'agents' || !sel) return null;
+  const a = selNode ? ((nodeOf(selNode) || {}).report || {agents: []}).agents.find(x => x.name === sel)
+                    : S.agents.find(x => x.name === sel);
+  if (!a || a.router || a.foreground || a.mtype == null || a.mtype <= 0) return null;
+  if (/umm_gui/.test(a.module || '')) return null;
+  return a;
+}
+function framePost(msg) {
+  const f = $('pframe');
+  // '*': a named target (the console's origin) was dropped by WebKit for a
+  // frame on localhost; the message is only an agent's name and mtype
+  try { if (frameAt && f.contentWindow) f.contentWindow.postMessage(msg, '*'); } catch (e) {}
+}
+function agentPanel() {
+  const panel = $('panel'), a = panelAgent();
+  $('pgrip').classList.toggle('show', !!a && !panel.classList.contains('folded'));
+  if (!a) { panel.classList.remove('show'); return; }
+  panel.classList.add('show');
+  const up = upHere(), base = consoleBase();
+  $('ptitle').textContent = a.name;
+  $('phint').textContent = selNode ? `on ${selNode}` : '';
+  $('pown').disabled = !up; $('preload').disabled = !up;
+  const note = $('pnote'), f = $('pframe');
+  if (!up) {
+    note.style.display = ''; note.innerHTML = 'Start UMM (Home) to use its panel: it is part of the console.';
+    frameUp = false; return;
+  }
+  note.style.display = 'none';
+  const want = `${a.name}|${a.mtype}`;
+  const url = `${base}/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`;
+  if (!frameUp || !frameAt || !frameAt.startsWith(base + '/')) {
+    // UMM has just started (its console a moment later), or not loaded yet
+    frameUp = true; frameWant = want;
+    clearTimeout(agentPanel.t);
+    agentPanel.t = setTimeout(() => frameLoad(url), frameAt ? 1500 : 0);
+  } else if (!frameReady && frameSet && Date.now() - frameSet > 4000) {
+    // not loaded (the console was not up yet): again, for the agent wanted now
+    frameWant = want; frameLoad(url);
+  } else if (want !== frameWant) {
+    frameWant = want; framePost({umm: 'select', agent: a.name, mtype: a.mtype});
+  }
+}
+$('preload').onclick = () => { const a = panelAgent(); if (!a) return; $('pframe').src = 'about:blank';
+  setTimeout(() => { frameWant = `${a.name}|${a.mtype}`;
+    frameLoad(`${consoleBase()}/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`); }, 50); };
+$('pown').onclick = () => { const a = panelAgent(); if (a) openWeb(`/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`); };
+$('pfold').onclick = () => {
+  const p = $('panel'), f = !p.classList.contains('folded');
+  p.classList.toggle('folded', f); $('pfold').innerHTML = f ? '&#9656;' : '&#9662;';
+  LOCAL.setItem('ummPanelFolded', f ? '1' : ''); agentPanel();
+};
+// the panel's height: dragged at its top edge, kept between visits
+(function () {
+  const p = $('panel'), grip = $('pgrip'), KEY = 'ummPanelH';
+  if (LOCAL.getItem('ummPanelFolded')) { p.classList.add('folded'); $('pfold').innerHTML = '&#9656;'; }
+  const fit = hgt => Math.round(Math.max(120, Math.min(hgt, $('centre').getBoundingClientRect().height - 80)));
+  const saved = parseInt(LOCAL.getItem(KEY) || '', 10);
+  if (saved) p.style.height = saved + 'px';
+  grip.addEventListener('mousedown', e => {
+    e.preventDefault();
+    const y0 = e.clientY, h0 = p.getBoundingClientRect().height;
+    grip.classList.add('drag'); document.body.style.userSelect = 'none';
+    $('pframe').style.pointerEvents = 'none';            // the frame would take the mouse
+    const move = ev => { p.style.height = fit(h0 + y0 - ev.clientY) + 'px'; };
+    const up = () => {
+      grip.classList.remove('drag'); document.body.style.userSelect = ''; $('pframe').style.pointerEvents = '';
+      document.removeEventListener('mousemove', move); document.removeEventListener('mouseup', up);
+      LOCAL.setItem(KEY, String(Math.round(p.getBoundingClientRect().height)));
+    };
+    document.addEventListener('mousemove', move); document.addEventListener('mouseup', up);
+  });
+  grip.addEventListener('dblclick', () => { p.style.height = ''; LOCAL.removeItem(KEY); });
+})();
 
 // ── Add from library (runumm library add) ─────────────────────────────────
 // The zip is chosen here (a file input works in the window and in a browser),
@@ -973,7 +1088,6 @@ function sidePanel() {
     ${!a.router && !a.supervisor && !a.library && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
         <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
     ${a.groups.length && !a.router && !a.supervisor ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
-    ${S.router.running ? `<p><a class="link" href="http://localhost:${S.gui_port}/agents" target="_blank">Open the Agents page</a></p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
   if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
   const had = document.activeElement && document.activeElement.id === 'topts';
@@ -1193,13 +1307,14 @@ function render() {
       if (page === 'files') fillFile();
       for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
       if (focus && $(focus)) $(focus).focus();
-    } else { sidePanel(); return; }
+    } else { sidePanel(); agentPanel(); return; }
     $('main').scrollTop = keepScroll;
     if (page === 'home') loadIssues();
     if (page === 'setup') loadSetup();
     if (page === 'logs') { $('lsel').onchange = e => { logAgent = e.target.value; loadLog(); }; $('lref').onclick = loadLog; loadLog(); }
   }
   sidePanel();
+  agentPanel();
 }
 let issuesCache = null;
 function loadIssues(force) {

@@ -192,6 +192,13 @@ let want = QUERY.get('agent') ? {name: QUERY.get('agent'), mtype: Number(QUERY.g
 let shownStopped = null;         // the stopped agent whose page is shown
 if (EMBED) {
   document.body.classList.add('embed');
+  // tell the UMM Manager the panel has loaded (it loads it again until then:
+  // the console may start a moment after UMM)
+  try {
+    const top = document.referrer ? new URL(document.referrer).origin : '';
+    if (window.parent !== window && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(top))
+      window.parent.postMessage({umm: 'ready'}, top);
+  } catch (e) {}
   document.getElementById('content').innerHTML = '<div class="empty">Connecting to the console…</div>';
 }
 
@@ -335,7 +342,7 @@ async function showStopped(c) {
   const el = $('content');
   el.innerHTML = '';
   el.appendChild(h(`<div class="stopped"><b>${esc(c.name)}</b> is not running.
-    ${connected ? 'Start it in the UMM Manager, and its tab is here.' : 'The console is not connected to the router.'}</div>`));
+    ${connected ? 'Start it, and its tab is here.' : 'The console is not connected to the router.'}</div>`));
   let cap = null;
   if (c.mtype) { try { const r = await fetch(`/kept-capability/${c.mtype}`); if (r.ok) cap = await r.json(); } catch {} }
   if (shownStopped !== c.name || selected) return;

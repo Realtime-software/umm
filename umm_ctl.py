@@ -2832,6 +2832,7 @@ def status_data(cfg: Config) -> dict:
             'folder': str(Path(__file__).resolve().parent),
             'log_file': log_file,
             'gui_port': cfg.gui_port,
+            'gui_host': cfg.gui_host,
             'config': [str(p) for p in cfg.config_files],
             'node': node_name(cfg),
             'main': router_here(cfg),       # False: a node, on another machine's router
