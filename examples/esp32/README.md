@@ -30,16 +30,30 @@ Both builds use UMM's C agent library (`umm-c`).
 
 ## Wiring (ESP32-S3-Zero and a 4-channel relay module)
 
+The usual 4-channel relay module has a jumper joining two pins, JD-VCC and
+VCC. Take it off: then the relays' coils run from 5V (JD-VCC) and the inputs
+from 3.3V (VCC), so no more than 3.3V ever reaches the board's pins. With the
+jumper on, the inputs sit near 5V whenever a pin is not pulling them low, and
+the ESP32's pins take 3.3V at most.
+
 | Relay module | ESP32-S3-Zero |
 |---|---|
-| VCC | 5V |
+| JD-VCC (jumper pin; jumper off) | 5V |
+| VCC (beside the inputs) | 3V3 |
 | GND | GND |
 | IN1, IN2, IN3, IN4 | GPIO 4, 5, 6, 7 |
 
-Female-to-female jumper wires push onto both boards' pins. The board takes its
-power, and the relay module's, from the USB cable. On an ESP32-S3 leave GPIO 0,
-3, 45 and 46 alone (the chip reads them at power-up); GPIO 21 is the
-ESP32-S3-Zero's RGB LED. Other boards have other pins: check yours.
+Female-to-female jumper wires push onto both boards' pins; seven of them.
+The board takes its power, and the relays', from the USB cable. These
+modules switch a relay on when its input is low (`UMM_ACTIVE_LOW`, on by
+default). On an ESP32-S3 leave GPIO 0, 3, 45 and 46 alone (the chip reads
+them at power-up); GPIO 21 is the ESP32-S3-Zero's RGB LED. Other boards have
+other pins: check yours.
+
+The board joins 2.4 GHz Wi-Fi only: if the router has separate 2.4 GHz and
+5 GHz networks, give the 2.4 GHz one. If it cannot join, the monitor says
+why (reason 201: no such network on 2.4 GHz; 202: refused, often the wrong
+password).
 
 ## Try it without the board
 
@@ -66,6 +80,11 @@ Espressif's free ESP-IDF toolkit (version 5). Install it once, as Espressif's
     idf.py set-target esp32s3        # once; the chip on an ESP32-S3-Zero
     idf.py menuconfig                # "UMM Switch": Wi-Fi, router, pins
     idf.py build flash monitor       # Ctrl-] leaves the monitor
+
+ESP-IDF cannot build in a folder whose path has brackets in it, such as
+`Documents (External)`: one of its steps fails with "syntax error near
+unexpected token `('". Copy `umm-c` and `examples/esp32` to a plain path,
+keeping them side by side as in the project, and build there.
 
 In **menuconfig**, under *UMM Switch*, give your Wi-Fi network and password,
 the address of the computer running the router (for example the Pi's), and the
