@@ -3509,7 +3509,7 @@ def _library_report(cfg: Config, zip_path: Path, work: Path):
     folder or None, EntrySections or None)."""
     from umm import library as L
     rep = {'zip': str(zip_path), 'ok': False, 'problems': [], 'warnings': [],
-           'entry': None, 'agents': [], 'groups': [], 'replaces': None,
+           'entry': None, 'agents': [], 'groups': [], 'startups': [], 'replaces': None,
            'mac_leftovers': 0, 'permissions': None}
     try:
         folder, rep['mac_leftovers'] = L.unpack(zip_path, work)
@@ -3525,6 +3525,7 @@ def _library_report(cfg: Config, zip_path: Path, work: Path):
                       'display_name': k.get('name', n), 'after': k.get('after', '-')}
                      for n, k in es.agents.items()]
     rep['groups'] = es.groups
+    rep['startups'] = [x.name for x in es.sections if x.kind == 'startup']
     root = _project_root(cfg)
     lib = L.library_dir(root)
     # already installed: this replaces it

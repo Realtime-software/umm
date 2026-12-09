@@ -596,6 +596,63 @@ foreground = true
         self.assertFalse(any(a['name'] == 'sleeper-2' for a in st['agents']))
         self.assertNotIn('sleeper-2', self.local().read_text() if self.local().exists() else '')
 
+    def upload(self, data: bytes, name='demo.zip'):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+        c.request('POST', '/api/library-upload', body=data,
+                  headers={'Host': f'127.0.0.1:{self.port}', 'X-UMM-Token': self.token,
+                           'Content-Type': 'application/zip', 'X-File-Name': name})
+        r = c.getresponse()
+        return r.status, json.loads(r.read())
+
+    def test_add_from_library(self):
+        from tests.test_library import make_zip, entry_files
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        z = make_zip(tmp, entry_files(), mac=True)
+        # the token is needed; a file that is not a zip is refused
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+        c.request('POST', '/api/library-upload', body=b'PK', headers={'Host': f'127.0.0.1:{self.port}'})
+        self.assertEqual(c.getresponse().status, 403)
+        self.assertEqual(self.upload(b'not a zip', 'x.txt')[0], 400)
+        code, u = self.upload(z.read_bytes())
+        self.assertEqual(code, 200, u)
+        up = u['upload']
+        self.assertTrue((self.d / '.pids' / 'incoming' / f'{up}.zip').is_file(),
+                        'kept beside the confs, not in the UMM folder')
+        # what it is, before anything is written
+        code, rep = self.req('GET', f'/api/library-check?upload={up}')
+        self.assertEqual(code, 200, rep)
+        self.assertTrue(rep['ok'], rep)
+        self.assertEqual(rep['entry']['name'], 'demo')
+        self.assertEqual(rep['startups'], ['demo'])
+        self.assertIn('demo/demo.py', [f['path'] for f in rep['files']])
+        self.assertFalse(any('__MACOSX' in f['path'] or 'DS_Store' in f['path'] for f in rep['files']))
+        self.assertFalse((self.d / 'library').exists())
+        r = self.req('GET', f'/api/library-file?upload={up}&name=demo/demo.py')[1]
+        self.assertEqual(r['text'], "print('demo')\n")
+        self.assertEqual(self.req('GET', f'/api/library-file?upload={up}&name=nope')[0], 400)
+        self.assertEqual(self.req('GET', '/api/library-check?upload=../../etc')[0], 400)
+        # added: its agent is in the status, marked as the library's
+        r = self.req('POST', '/api/library-add', {'upload': up})[1]
+        self.assertEqual(r['code'], 0, r)
+        self.assertFalse((self.d / '.pids' / 'incoming' / f'{up}.zip').exists(), 'let go once added')
+        st = self.req('GET', '/api/status')[1]
+        ag = [a for a in st['agents'] if a.get('library') == 'demo']
+        self.assertTrue(ag, st['agents'])
+        self.assertTrue((self.d / 'library' / 'demo' / 'entry.conf').is_file())
+        # removed: out of the confs, folder moved aside
+        r = self.req('POST', '/api/library-remove', {'name': 'demo'})[1]
+        self.assertEqual(r['code'], 0, r)
+        st = self.req('GET', '/api/status')[1]
+        self.assertFalse(any(a.get('library') for a in st['agents']))
+        self.assertFalse((self.d / 'library' / 'demo').exists())
+        self.assertTrue(any((self.d / 'library' / '.removed').iterdir()))
+        self.assertEqual(self.req('POST', '/api/library-remove', {'name': '--x'})[0], 400)
+        # one never added is let go on Cancel
+        up = self.upload(z.read_bytes())[1]['upload']
+        self.req('POST', '/api/library-cancel', {'upload': up})
+        self.assertFalse((self.d / '.pids' / 'incoming' / f'{up}.zip').exists())
+
     def test_console_password_goes_by_stdin(self):
         code, r = self.req('POST', '/api/console-password', {'password': 'short'})
         self.assertNotEqual(r['code'], 0)

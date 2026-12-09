@@ -42,7 +42,7 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Dict, List, Optional
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
@@ -97,6 +97,12 @@ FILE_NOT = ('identities.conf',)
 # (notify.conf.example -> notify.local.conf): listed even before it is made
 FILE_EXAMPLE = '.conf.example'
 FILE_MAX = 1 << 20
+# Add from library: the zip as uploaded (the library's own limit is 20 MB),
+# kept in .pids/incoming/ until it is added or an hour has passed; a file in
+# it shown when it is text and no bigger than this
+LIBRARY_ZIP_MAX = 20 << 20
+LIBRARY_KEEP = 3600
+LIBRARY_SHOW_MAX = 256 << 10
 # --browser given: the user wants the browser, so the window is not offered
 BROWSER_CHOSEN = {'yes': False}
 LOG_LINES_MAX = 2000
@@ -853,8 +859,114 @@ class Runumm:
         return {'file': path, 'lines': out[-lines:]}
 
 
+    # ── Add from library (runumm library) ─────────────────────────────────────
+
+    def _incoming(self) -> Path:
+        # beside the confs runumm uses (as its library/ is)
+        conf = (self.folder / self.config).resolve() if self.config else self.folder
+        return (conf.parent if self.config else conf) / '.pids' / 'incoming'
+
+    def _upload(self, upload: str) -> Path:
+        if not re.fullmatch(r'[\w-]{8,64}', upload or ''):
+            raise ValueError('choose the zip again')
+        path = self._incoming() / f'{upload}.zip'
+        if not path.is_file():
+            raise ValueError('choose the zip again (the one chosen is no longer here)')
+        return path
+
+    def library_upload(self, data: bytes, filename: str = '') -> dict:
+        """Keep an uploaded zip for library_check / library_add; returns its id."""
+        if not data:
+            raise ValueError('the file is empty')
+        if len(data) > LIBRARY_ZIP_MAX:
+            raise ValueError('too big for a library entry (20 MB at most)')
+        if not data.startswith(b'PK'):
+            raise ValueError(f"{filename or 'that file'} is not a zip")
+        inc = self._incoming()
+        inc.mkdir(parents=True, exist_ok=True)
+        now = time.time()
+        for old in inc.glob('*.zip'):          # ones never added
+            try:
+                if now - old.stat().st_mtime > LIBRARY_KEEP:
+                    old.unlink()
+            except OSError:
+                pass
+        upload = secrets.token_urlsafe(12)
+        path = inc / f'{upload}.zip'
+        fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'wb') as f:
+            f.write(data)
+        return {'upload': upload, 'filename': filename}
+
+    def _library_json(self, args: List[str]) -> dict:
+        r = subprocess.run(self.command('--json', 'library', *args), cwd=str(self.folder),
+                           capture_output=True, text=True, encoding='utf-8', errors='replace',
+                           timeout=120, env=self.env(), **NO_WINDOW)
+        try:
+            return json.loads(r.stdout)
+        except ValueError:
+            raise RuntimeError((r.stderr or r.stdout or 'runumm library failed').strip())
+
+    @staticmethod
+    def _zip_files(path: Path) -> List[dict]:
+        import zipfile
+        with zipfile.ZipFile(path) as z:
+            return [{'path': i.filename, 'size': i.file_size} for i in z.infolist()
+                    if not i.is_dir() and not library_leftover(i.filename)]
+
+    def library_check(self, upload: str) -> dict:
+        """runumm library add ZIP --check --json, and the files in it."""
+        path = self._upload(upload)
+        rep = self._library_json(['add', str(path), '--check'])
+        try:
+            rep['files'] = self._zip_files(path)
+        except Exception:
+            rep['files'] = []
+        return rep
+
+    def library_file(self, upload: str, name: str) -> dict:
+        """One file of an uploaded zip, to read before adding it: text only."""
+        import zipfile
+        path = self._upload(upload)
+        with zipfile.ZipFile(path) as z:
+            try:
+                info = z.getinfo(name)
+            except KeyError:
+                raise ValueError(f'no {name} in the zip')
+            if info.file_size > LIBRARY_SHOW_MAX:
+                return {'name': name, 'text': None, 'why': f'{info.file_size // 1024} KB: too big to show here'}
+            data = z.read(info)
+        if b'\0' in data:
+            return {'name': name, 'text': None, 'why': 'not text'}
+        return {'name': name, 'text': data.decode('utf-8', errors='replace')}
+
+    def library_add(self, upload: str, open_permissions: bool = False) -> dict:
+        path = self._upload(upload)
+        r = self.run_now(['library', 'add', str(path), '--yes']
+                         + (['--open-permissions'] if open_permissions else []))
+        if r['code'] == 0:
+            self.library_cancel(upload)
+        return r
+
+    def library_cancel(self, upload: str) -> dict:
+        try:
+            self._upload(upload).unlink()
+        except (ValueError, OSError):
+            pass
+        return {'ok': True}
+
+    def library_remove(self, name: str) -> dict:
+        return self.run_now(['library', 'remove', name])
+
+
 # what cmd.exe would act on in a .cmd file, whatever the quoting
 CMD_SPECIAL = set('&|<>^%!"')
+
+
+def library_leftover(name: str) -> bool:
+    """What Finder's Compress adds: runumm library add sets these aside."""
+    parts = name.split('/')
+    return parts[0] == '__MACOSX' or parts[-1] == '.DS_Store' or parts[-1].startswith('._')
 
 
 def agent_options(text: str, system: str = sys.platform) -> List[str]:
@@ -1151,6 +1263,8 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
                          MenuAction('Restart UMM', page('restart')),
                          MenuAction('Stop UMM', page('stop')),
                          MenuSeparator(),
+                         MenuAction('Add from library...', page('library')),
+                         MenuSeparator(),
                          MenuAction('Open the console', console()),
                          MenuAction('Open the Agents page', console('/agents'))]),
             Menu('Go', [MenuAction('Home', page('page:home')),
@@ -1371,6 +1485,11 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.file_stamp((q.get('name') or [''])[0]))
             elif url.path == '/api/agent-help':
                 self._json(200, self.runumm.agent_help((q.get('target') or [''])[0]))
+            elif url.path == '/api/library-check':
+                self._json(200, self.runumm.library_check((q.get('upload') or [''])[0]))
+            elif url.path == '/api/library-file':
+                self._json(200, self.runumm.library_file((q.get('upload') or [''])[0],
+                                                         (q.get('name') or [''])[0]))
             elif url.path == '/api/log':
                 n = min(int((q.get('lines') or ['300'])[0]), LOG_LINES_MAX)
                 self._json(200, self.runumm.log((q.get('agent') or [None])[0], n))
@@ -1385,6 +1504,20 @@ class Handler(BaseHTTPRequestHandler):
         if not self._guard():
             return
         url = urlsplit(self.path)
+        if url.path == '/api/library-upload':
+            # the zip itself, not JSON
+            try:
+                n = int(self.headers.get('Content-Length') or 0)
+                if n > LIBRARY_ZIP_MAX:
+                    self._json(413, {'error': 'too big for a library entry (20 MB at most)'})
+                    return
+                name = os.path.basename(unquote(self.headers.get('X-File-Name') or ''))
+                self._json(200, self.runumm.library_upload(self.rfile.read(n), name))
+            except ValueError as exc:
+                self._json(400, {'error': str(exc)})
+            except OSError as exc:
+                self._json(500, {'error': str(exc)})
+            return
         try:
             n = int(self.headers.get('Content-Length') or 0)
             if n > (FILE_MAX * 2 if url.path == '/api/file' else 65536):
@@ -1533,6 +1666,10 @@ POST_NOW = {
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
     '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),
+    '/api/library-add': lambda rn, body: rn.library_add(str(body.get('upload') or ''),
+                                                        bool(body.get('open_permissions'))),
+    '/api/library-cancel': lambda rn, body: rn.library_cancel(str(body.get('upload') or '')),
+    '/api/library-remove': lambda rn, body: rn.library_remove(_text(body, 'name')),
 }
 
 

@@ -94,6 +94,13 @@ input.in.changed{border-color:var(--accent);background:var(--accent-bg)}
 .out .e{color:var(--danger)}.out .w{color:var(--warn)}
 dialog{border:1px solid var(--border2);border-radius:10px;background:var(--surface);color:var(--text);padding:18px 20px;max-width:460px;width:92vw}
 dialog::backdrop{background:rgba(0,0,0,.35)}
+dialog.wide{max-width:640px}
+.drop{border:2px dashed var(--border2);border-radius:10px;padding:22px;text-align:center;margin:12px 0}
+.drop.over{border-color:var(--accent);background:var(--bg2,rgba(0,0,0,.03))}
+.lib-files{max-height:150px;overflow:auto;font:12px var(--mono);margin:4px 0 8px}
+.lib-files a{display:block}
+.lib-show{max-height:260px;overflow:auto;white-space:pre-wrap;font-size:11px}
+.lib-warn{color:var(--warn,#b26b00)}
 .btn:disabled{opacity:.45;cursor:default}
 .btn.sm{padding:3px 10px;font-size:12px}
 .row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
@@ -639,6 +646,108 @@ async function uncopy(name) {
   catch (e) { toast(e.message); }
 }
 
+// ── Add from library (runumm library add) ─────────────────────────────────
+// The zip is chosen here (a file input works in the window and in a browser),
+// sent to the Manager, checked by runumm library add --check, shown, and only
+// then added.
+let libUpload = null;
+function libDialog() {
+  if (busy()) { toast('Wait for the current action to finish'); return; }
+  const d = $('dlg'); d.classList.add('wide');
+  d.innerHTML = `<h2>Add from library</h2>
+    <p class="hint">Download an agent's zip from the Agent Library (umm.braham.net/library), then choose it here.
+      Nothing is added until you have seen what it is.</p>
+    <div class="drop" id="l_drop"><label class="btn p">Choose the zip...<input type="file" id="l_file" accept=".zip,application/zip" hidden></label>
+      <div class="hint" style="margin-top:8px">or drop it here</div></div>
+    <div class="out" id="l_out"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="l_no">Cancel</button></div>`;
+  const drop = $('l_drop');
+  $('l_file').onchange = e => { const f = e.target.files[0]; if (f) libSend(f); };
+  drop.ondragover = e => { e.preventDefault(); drop.classList.add('over'); };
+  drop.ondragleave = () => drop.classList.remove('over');
+  drop.ondrop = e => { e.preventDefault(); drop.classList.remove('over');
+    const f = e.dataTransfer.files[0]; if (f) libSend(f); };
+  $('l_no').onclick = () => libClose();
+  d.onclose = () => { d.classList.remove('wide'); libForget(); };
+  d.showModal();
+}
+function libForget() {
+  if (libUpload) { api('/api/library-cancel', {upload: libUpload}).catch(() => {}); libUpload = null; }
+}
+function libClose() { $('dlg').close(); }
+async function libSend(f) {
+  const out = $('l_out');
+  if (!/\.zip$/i.test(f.name)) { out.innerHTML = `<span class="e">${esc(f.name)} is not a zip</span>`; return; }
+  out.innerHTML = '<span class="hint">Checking...</span>';
+  try {
+    const r = await fetch('/api/library-upload', {method: 'POST', headers: {'X-UMM-Token': TOKEN,
+      'Content-Type': 'application/zip', 'X-File-Name': encodeURIComponent(f.name)}, body: await f.arrayBuffer()});
+    const u = await r.json().catch(() => ({error: 'no answer'}));
+    if (!r.ok) throw new Error(u.error || r.statusText);
+    libForget(); libUpload = u.upload;
+    libShow(await api('/api/library-check?upload=' + encodeURIComponent(u.upload)), f.name);
+  } catch (e) { out.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
+}
+function libShow(rep, fname) {
+  const d = $('dlg'), e = rep.entry, ok = rep.ok;
+  const kb = n => n < 1024 ? n + ' B' : Math.round(n / 1024) + ' KB';
+  const agents = (rep.agents || []).map(a => `agent <b>${esc(a.name)}</b> (mtype ${esc(a.mtype)}${a.after === 'manual' ? ', started by hand' : ''})`);
+  const what = [...agents, ...(rep.groups || []).map(g => `group <b>${esc(g)}</b>`)];
+  d.innerHTML = e ? `<h2>${esc(e.title || e.name)} <span class="hint">${esc(e.version)}${e.author ? ' &middot; by ' + esc(e.author) : ''}</span></h2>
+    ${e.summary ? `<p>${esc(e.summary)}</p>` : ''}
+    <p class="hint">${esc(e.language || '?')} &middot; mtype ${esc(e.mtype)}${e.umm ? ` &middot; needs UMM ${esc(e.umm)} or later (this is ${esc(S.release || '?')})` : ''}
+      ${e.needs ? `<br>Needs: <span class="mono">${esc(e.needs)}</span>` : ''}</p>
+    ${what.length ? `<p>Adds ${what.join(', ')}${(rep.startups || []).length ? ', and its start-up messages' : ''}.</p>` : ''}
+    ${rep.replaces ? `<p class="lib-warn">&#9888; Version ${esc(rep.replaces)} is installed: this replaces it (stopping it if it is running; the old one goes to library/.removed/).</p>` : ''}
+    ${(rep.warnings || []).map(w => `<p class="lib-warn">&#9888; ${esc(w)}</p>`).join('')}
+    ${rep.permissions ? `<label class="row"><input type="checkbox" id="l_perm"> Let it work: add <span class="mono">${esc(rep.permissions.mtype)} = open</span> to [permissions] in umm.local.conf</label>` : ''}
+    ${(rep.problems || []).length ? `<p class="e">It cannot be added:</p><ul class="e">${rep.problems.map(p => `<li>${esc(p)}</li>`).join('')}</ul>` : ''}
+    <p class="hint">It runs code from its author. Library entries are reviewed, but read it first if you are unsure:
+      <a class="link" id="l_showf">Show the files</a></p>
+    <div id="l_files" style="display:none"><div class="lib-files">${(rep.files || []).map(x =>
+      `<a class="link" data-libfile="${esc(x.path)}">${esc(x.path)} <span class="hint">${kb(x.size)}</span></a>`).join('')}</div>
+      <pre class="log lib-show" id="l_text" style="display:none"></pre></div>
+    <div class="out" id="l_out"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="l_no">Cancel</button>
+      ${ok ? `<button class="btn p" id="l_ok">${rep.replaces ? 'Replace it' : 'Add it'}</button>` : ''}</div>`
+  : `<h2>Add from library</h2><p class="e">${esc(fname)} is not an Agent Library entry:</p>
+    <ul class="e">${(rep.problems || []).map(p => `<li>${esc(p)}</li>`).join('')}</ul>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="l_no">Close</button></div>`;
+  $('l_no').onclick = () => libClose();
+  const sf = $('l_showf');
+  if (sf) sf.onclick = () => { const f = $('l_files'); f.style.display = f.style.display === 'none' ? '' : 'none'; };
+  d.querySelectorAll('[data-libfile]').forEach(x => x.onclick = async () => {
+    const pre = $('l_text'); pre.style.display = ''; pre.textContent = '...';
+    try { const r = await api('/api/library-file?upload=' + encodeURIComponent(libUpload) + '&name=' + encodeURIComponent(x.dataset.libfile));
+      pre.textContent = r.text == null ? `${r.name}: ${r.why}` : r.text; }
+    catch (er) { pre.textContent = er.message; }
+  });
+  const okb = $('l_ok');
+  if (okb) okb.onclick = async () => {
+    okb.disabled = true; $('l_out').innerHTML = '<span class="hint">Adding...</span>';
+    try {
+      const r = await api('/api/library-add', {upload: libUpload, open_permissions: !!($('l_perm') && $('l_perm').checked)});
+      showOut($('l_out'), r);
+      if (r.code === 0) {
+        libUpload = null;                         // added: the Manager has let it go
+        if (/needs what this machine does not have/.test(r.lines.join(' '))) {
+          // keep the dialog: what it lacks, and how to get it, is in the output
+          okb.remove(); $('l_no').textContent = 'Close';
+        } else libClose();
+        sel = (rep.agents[0] || {}).name || null; selNode = null;
+        toast(`Added ${e.title || e.name}`); SH = null; issuesCache = null; refresh();
+      } else okb.disabled = false;
+    } catch (er) { $('l_out').innerHTML = `<span class="e">${esc(er.message)}</span>`; okb.disabled = false; }
+  };
+}
+async function libRemove(name) {
+  const ags = S.agents.filter(a => a.library === name).map(a => a.name);
+  if (!confirm(`Remove ${name}? ${ags.length ? `It stops ${ags.join(', ')} if running, takes` : 'It takes'} its sections out of umm.local.conf and moves library/${name} to library/.removed/ (not deleted).`)) return;
+  try { const r = await api('/api/library-remove', {name});
+    if (r.code === 0) { sel = null; toast(`Removed ${name}`); SH = null; issuesCache = null; refresh(); } else toast(r.lines.join(' ')); }
+  catch (e) { toast(e.message); }
+}
+
 // ── setup ──────────────────────────────────────────────────────────────────
 let M = null, setupCache = null;
 function loadManager() { api('/api/manager').then(d => { M = d; render(); offerWindow(); }).catch(() => {}); }
@@ -687,7 +796,9 @@ function cardsFor(agents, groupList) {
   const core = groups.find(g => g.name === 'core');
   const rest = groups.filter(g => g.name !== 'core').sort((a, b) => a.name.localeCompare(b.name));
   const grouped = new Set(groups.flatMap(g => g.agents.map(a => a.name)));
-  const other = agents.filter(a => !grouped.has(a.name) && !a.foreground);
+  const other = agents.filter(a => !grouped.has(a.name) && !a.foreground && !a.library);
+  // agents added from the Agent Library, in no group of their own
+  const lib = agents.filter(a => !grouped.has(a.name) && !a.foreground && a.library);
   // tools in no group that run in a terminal (the parser, send): each opened alone
   const term = agents.filter(a => !grouped.has(a.name) && a.foreground);
   // a group of messages only ([group.NAME] with startup_msg, no agents): a card
@@ -698,7 +809,8 @@ function cardsFor(agents, groupList) {
   // core, then the tools used most (the parser, send), then the rest; or the
   // order the cards have been dragged into
   return orderCards([...(core ? [core] : []), ...(term.length ? [{name: 'terminal', agents: term, plain: true}] : []),
-    ...rest, ...msgs, ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])]);
+    ...rest, ...msgs, ...(lib.length ? [{name: 'library', agents: lib, plain: true}] : []),
+    ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])]);
 }
 // The cards' order, as dragged, kept between visits: cards named there come
 // in that order, any others (a new group) after them, in the usual order.
@@ -715,7 +827,8 @@ function agentsPage() {
   const mine = S.agents.length ? cardsFor(S.agents, S.groups).map(g => card(g, up || g.name === 'core', null, S.groups)).join('')
     : '<div class="empty">No agents in umm.conf</div>';
   const warns = others.length ? nodeWarnings() : [];
-  return `<h1>Agents</h1>
+  return `<div class="row"><h1 style="margin:0">Agents</h1><div class="grow"></div>
+    <button class="btn sm" data-libadd ${busy() ? 'disabled' : ''} title="Add an agent downloaded from the Agent Library (umm.braham.net/library)">Add from library...</button></div>
     <p class="hint">Grey: not running &middot; green: running &middot; amber: restarting &middot; red: failed.
       Click an agent for details; double-click to start or stop it.${up ? '' : ' Start UMM (Home) to start agents.'}
       Drag a card by &#10303; to move it${cardOrder().length ? ` (<a class="link" data-cardreset>put them back in the usual order</a>)` : ''}.</p>
@@ -852,9 +965,12 @@ function sidePanel() {
       <b>Restart</b><span>${esc(a.restart || 'never')}</span>
       ${a.pid ? `<b>PID</b><span class="mono">${a.pid}</span>` : ''}
     </div>
+    ${a.library ? `<p class="hint">From the Agent Library (entry <span class="mono">${esc(a.library)}</span>, in library/${esc(a.library)}).
+        <button class="btn sm d" data-libremove="${esc(a.library)}" ${b ? 'disabled' : ''}
+          title="Stops it, takes its sections out of umm.local.conf and moves library/${esc(a.library)} to library/.removed/">Remove</button></p>` : ''}
     ${a.copy_of ? `<p class="hint">A copy of <a class="link" data-sel="${esc(a.copy_of)}">${esc(a.copy_of)}</a>, made with Add another.
         <button class="btn sm d" data-uncopy="${esc(a.name)}" ${running || b ? 'disabled' : ''}>Remove</button></p>` : ''}
-    ${!a.router && !a.supervisor && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
+    ${!a.router && !a.supervisor && !a.library && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
         <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
     ${a.groups.length && !a.router && !a.supervisor ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
     ${S.router.running ? `<p><a class="link" href="http://localhost:${S.gui_port}/agents" target="_blank">Open the Agents page</a></p>` : ''}
@@ -1153,6 +1269,7 @@ window.ummAskClose = () => {
 window.ummMenu = cmd => {
   if (cmd.startsWith('page:')) { go(cmd.slice(5)); return; }
   if (cmd.startsWith('web:')) { openWeb(cmd.slice(4)); return; }
+  if (cmd === 'library') { go('agents'); libDialog(); return; }
   if (!S || busy()) { toast('Wait for the current action to finish'); return; }
   const up = upHere();
   if (cmd === 'start' && up) { toast('UMM is already running'); return; }
@@ -1190,6 +1307,10 @@ document.addEventListener('click', e => {
     api('/api/set', {changes: {[k]: v}}).then(r => { showOut($('brout'), r); refresh(); }).catch(er => toast(er.message)); return; }
   const cp = e.target.closest('[data-copy]');
   if (cp && !cp.disabled) { copyDialog(cp.dataset.copy); return; }
+  const la = e.target.closest('[data-libadd]');
+  if (la && !la.disabled) { libDialog(); return; }
+  const lr = e.target.closest('[data-libremove]');
+  if (lr && !lr.disabled) { libRemove(lr.dataset.libremove); return; }
   const uc = e.target.closest('[data-uncopy]');
   if (uc && !uc.disabled) { uncopy(uc.dataset.uncopy); return; }
   if (e.target.closest('#winterm') && !e.target.closest('#winterm').disabled) { installWindowInTerminal(); return; }
