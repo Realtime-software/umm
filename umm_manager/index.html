@@ -157,6 +157,7 @@ a.link{color:var(--info);cursor:pointer}
   <div class="logo">UMM <span>Manager</span></div>
   <div class="dot" id="hdot"></div><span id="hstate" class="badge">...</span>
   <span id="hmode" class="badge"></span>
+  <span id="hplay" class="badge" style="display:none"></span>
   <div class="grow"></div>
   <span class="folder" id="hfolder"></span>
 </header>
@@ -676,8 +677,18 @@ async function uncopy(name) {
 // redraws leave it be; a new selection is sent to it, not loaded again.
 let frameAt = null, frameWant = null, frameUp = false, frameReady = false, frameSet = 0;
 window.addEventListener('message', e => {
-  if (S && e.origin === consoleBase() && e.data && e.data.umm === 'ready') frameReady = true;
+  if (!S || e.origin !== consoleBase() || !e.data) return;
+  if (e.data.umm === 'ready') { frameReady = true; showPlaying([]); }
+  else if (e.data.umm === 'playing') showPlaying(Array.isArray(e.data.names) ? e.data.names.map(String) : []);
 });
+// an agent's panel playing sound (the radio player), on whichever page you are
+function showPlaying(names) {
+  const el = $('hplay');
+  if (!names.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
+  el.style.display = '';
+  el.innerHTML = `&#9835; ${esc(names.join(', '))} playing <a href="#" style="margin-left:6px">Stop</a>`;
+  el.querySelector('a').onclick = ev => { ev.preventDefault(); framePost({umm: 'stop-playing'}); };
+}
 function frameLoad(url) { const f = $('pframe'); frameAt = url; frameReady = false; frameSet = Date.now(); f.src = url; }
 // the console's address as this machine reaches it
 function consoleBase() {
@@ -685,14 +696,19 @@ function consoleBase() {
   const host = ['', 'localhost', '127.0.0.1', '::1', 'all', '*', '0.0.0.0'].includes(h) ? 'localhost' : h;
   return `http://${host.includes(':') ? '[' + host + ']' : host}:${S.gui_port}`;
 }
-// the agent whose panel is shown: one that runs in the background with an mtype
+// the agent whose panel is shown: one that runs in the background (its
+// mtype may be its module's own, not in the confs: the console finds it by
+// its name on the bus then)
 function panelAgent() {
   if (page !== 'agents' || !sel) return null;
   const a = selNode ? ((nodeOf(selNode) || {}).report || {agents: []}).agents.find(x => x.name === sel)
                     : S.agents.find(x => x.name === sel);
-  if (!a || a.router || a.foreground || a.mtype == null || a.mtype <= 0) return null;
+  if (!a || a.router || a.foreground || (a.mtype != null && a.mtype <= 0)) return null;
   if (/umm_gui/.test(a.module || '')) return null;
   return a;
+}
+function panelPath(a) {
+  return `/agents?embed=1&agent=${encodeURIComponent(a.name)}` + (a.mtype != null ? `&mtype=${a.mtype}` : '');
 }
 function framePost(msg) {
   const f = $('pframe');
@@ -716,7 +732,7 @@ function agentPanel() {
   }
   note.style.display = 'none';
   const want = `${a.name}|${a.mtype}`;
-  const url = `${base}/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`;
+  const url = base + panelPath(a);
   if (!frameUp || !frameAt || !frameAt.startsWith(base + '/')) {
     // UMM has just started (its console a moment later), or not loaded yet
     frameUp = true; frameWant = want;
@@ -731,8 +747,8 @@ function agentPanel() {
 }
 $('preload').onclick = () => { const a = panelAgent(); if (!a) return; $('pframe').src = 'about:blank';
   setTimeout(() => { frameWant = `${a.name}|${a.mtype}`;
-    frameLoad(`${consoleBase()}/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`); }, 50); };
-$('pown').onclick = () => { const a = panelAgent(); if (a) openWeb(`/agents?embed=1&agent=${encodeURIComponent(a.name)}&mtype=${a.mtype}`); };
+    frameLoad(consoleBase() + panelPath(a)); }, 50); };
+$('pown').onclick = () => { const a = panelAgent(); if (a) openWeb(panelPath(a)); };
 $('pfold').onclick = () => {
   const p = $('panel'), f = !p.classList.contains('folded');
   p.classList.toggle('folded', f); $('pfold').innerHTML = f ? '&#9656;' : '&#9662;';

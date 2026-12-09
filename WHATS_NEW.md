@@ -33,6 +33,14 @@ UMM Manager Guide, section 1.4, has the details.
   you press Start. **Own window** opens a big panel in a window of its
   own. The Manager's link to the web Agents page has gone; the page stays
   for browsers on other machines.
+- **The radio keeps playing when you look at another agent.** A panel
+  that is playing sound (the radio player's) goes on playing out of sight,
+  on the Manager's Agents page and the web one. A note in the corner (and
+  in the Manager's top bar, on every page) says what is playing, with
+  **Stop**; click the agent again and its panel is as you left it.
+- **The command console's panel shows on the Agents page.** Agents whose
+  mtype is left to their module (cmd-console, speaker, notify and others)
+  had no panel in the Manager.
 - **The web Agents page lists the agents that are not running.** Below
   the running agents it names the ones in your configuration that are
   not running (a few, and the rest a click away), so they no longer look

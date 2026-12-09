@@ -152,6 +152,17 @@ class PagesTest(unittest.TestCase):
         for js in (ROOT / 'umm_gui' / 'panels').glob('*.js'):
             self.assertIn('UMM.panel(', js.read_text(encoding='utf-8'), js.name)
 
+    def test_a_tab_playing_sound_goes_on_playing_out_of_sight(self):
+        # the radio player's tab: switching agents keeps it (and its
+        # messages), shows it again as it was, and tells the Manager
+        page = (ROOT / 'umm_gui' / 'agents.html').read_text(encoding='utf-8')
+        for part in ('function keepPlaying(', 'function takeBack(', 'if (takeBack(agent, el)) return;',
+                     'id="bgbar"', "d.umm === 'stop-playing'", "{umm: 'playing', names}"):
+            self.assertIn(part, page)
+        mgr = (ROOT / 'umm_manager' / 'index.html').read_text(encoding='utf-8')
+        self.assertIn('id="hplay"', mgr)
+        self.assertIn("framePost({umm: 'stop-playing'})", mgr)
+
     def test_the_console_links_to_the_agents_page(self):
         self.assertIn('href="/agents"', (ROOT / 'umm_gui' / 'gui.html').read_text(encoding='utf-8'))
 
@@ -182,7 +193,8 @@ class ConfsAndKeptCapabilitiesTest(unittest.TestCase):
             "[agent.parser]\nmodule = umm.modules.parser\nforeground = true\n\n"
             "[agent.ticker]\nmodule = umm.modules.timer\ntype = 8030\nname = Ticker\nafter = manual\n")
         (self.d / 'umm.local.conf').write_text(
-            "[agent.other]\nmodule = umm.modules.timer\ntype = 8040\nafter = manual\n")
+            "[agent.other]\nmodule = umm.modules.timer\ntype = 8040\nafter = manual\n\n"
+            "[agent.cmd-console]\nmodule = umm.modules.cmd_console\nname = umm_cmd_console\nafter = manual\n")
         self.old = {k: os.environ.get(k) for k in ('UMM_CONFIG', 'UMM_LOCAL_CONF')}
         os.environ['UMM_CONFIG'] = str(self.d / 'umm.conf')
         os.environ['UMM_LOCAL_CONF'] = str(self.d / 'umm.local.conf')
@@ -196,8 +208,10 @@ class ConfsAndKeptCapabilitiesTest(unittest.TestCase):
 
     def test_the_agents_that_could_run(self):
         got = {a['name']: (a['display_name'], a['mtype']) for a in self.server.configured_agents()}
-        self.assertEqual(got, {'ticker': ('Ticker', 8030), 'other': ('other', 8040)},
-                         'not the router, the console or the terminal tools')
+        self.assertEqual(got, {'ticker': ('Ticker', 8030), 'other': ('other', 8040),
+                               'cmd-console': ('umm_cmd_console', None)},
+                         'not the router, the console or the terminal tools; '
+                         'one with its module\'s mtype by its name on the bus')
 
     def test_capabilities_are_kept_by_mtype(self):
         s = self.server

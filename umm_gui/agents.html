@@ -100,6 +100,9 @@ body.embed .content{padding:12px 16px 30px}
 .notrun{padding:8px 14px;border-top:0.5px solid var(--border);font-size:11px;color:var(--text3);line-height:1.5}
 .notrun b{font-weight:500;color:var(--text2)}
 .notrun summary{cursor:pointer}
+.bgbar{position:fixed;right:14px;bottom:14px;z-index:20;display:flex;flex-direction:column;gap:6px}
+.bgbar>div{display:flex;align-items:center;gap:8px;background:var(--surface);border:0.5px solid var(--border);border-radius:8px;
+  padding:6px 8px 6px 12px;font-size:12px;color:var(--text2);box-shadow:0 2px 8px rgba(0,0,0,.08)}
 .stopped{background:var(--surface2);border-radius:8px;padding:10px 12px;margin-bottom:12px;color:var(--text2)}
 .off .card input,.off .card select,.off .card textarea,.off .card .btn{opacity:.55;pointer-events:none}
 @media (max-width:700px){.main{flex-direction:column}.side{width:auto;max-height:34vh;border-right:none;border-bottom:0.5px solid var(--border)}.content{padding:12px 16px 30px}.cards{grid-template-columns:1fr}}
@@ -131,6 +134,8 @@ body.embed .content{padding:12px 16px 30px}
     <div class="empty">Choose an agent on the left.<br>Each one gets a tab built from what it says about its messages.</div>
   </main>
 </div>
+<div class="bgbar" id="bgbar"></div>
+<div id="bgkeep" hidden></div>
 <script>/* Messages are typed text: no smart quotes, spelling marks or capitals. */
 document.addEventListener('focusin', e => {
   const t = e.target;
@@ -190,14 +195,17 @@ const QUERY = new URLSearchParams(location.search);
 const EMBED = QUERY.get('embed') === '1';
 let want = QUERY.get('agent') ? {name: QUERY.get('agent'), mtype: Number(QUERY.get('mtype')) || null} : null;
 let shownStopped = null;         // the stopped agent whose page is shown
+let parentOrigin = null;         // the UMM Manager's, when it shows this page
 if (EMBED) {
   document.body.classList.add('embed');
   // tell the UMM Manager the panel has loaded (it loads it again until then:
   // the console may start a moment after UMM)
   try {
     const top = document.referrer ? new URL(document.referrer).origin : '';
-    if (window.parent !== window && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(top))
+    if (window.parent !== window && /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(top)) {
+      parentOrigin = top;
       window.parent.postMessage({umm: 'ready'}, top);
+    }
   } catch (e) {}
   document.getElementById('content').innerHTML = '<div class="empty">Connecting to the console…</div>';
 }
@@ -243,6 +251,7 @@ function connect() {
   ws.onopen = () => {};
   ws.onclose = () => {
     connected = false; $('dot').className = 'dot off'; $('conn').textContent = 'disconnected - retrying';
+    for (const k of playing.values()) k.regs = [];
     if (EMBED) { selected = null; endTab(); shownStopped = null;
       $('content').innerHTML = '<div class="empty">The console has stopped: start UMM in the Manager.</div>'; }
     setTimeout(connect, 3000);
@@ -299,6 +308,7 @@ function gotAgents(m) {
   agents.sort((a, b) => a.name.localeCompare(b.name));
   const mtypes = [...new Set(agents.map(a => a.mtype).filter(t => t > 0))];
   for (const t of mtypes) if (!(t in caps) && !pending[t]) { pending[t] = true; wsSend({action: 'get_capability', mtype: t}); }
+  for (const id of [...playing.keys()]) if (!agents.some(a => a.attach_id === id)) dropPlaying(id);
   drawList();
   if (want) { pickWanted(); return; }
   if (selected && !agents.some(a => a.attach_id === selected.attach_id)) {
@@ -326,6 +336,8 @@ function pickWanted() {
   if (want.mtype) c.mtype = want.mtype;
   const a = runningAs(c);
   if (a) {
+    // its mtype, for when it has stopped (the confs may leave it to its module)
+    try { if (a.mtype > 0) localStorage.setItem('ummMtype:' + c.name, String(a.mtype)); } catch (e) {}
     shownStopped = null;
     if (!selected || selected.attach_id !== a.attach_id) select(a);
     if (!EMBED) want = null;             // chosen once; then the page is as usual
@@ -344,6 +356,7 @@ async function showStopped(c) {
   el.appendChild(h(`<div class="stopped"><b>${esc(c.name)}</b> is not running.
     ${connected ? 'Start it, and its tab is here.' : 'The console is not connected to the router.'}</div>`));
   let cap = null;
+  if (!c.mtype) { try { c = Object.assign({}, c, {mtype: Number(localStorage.getItem('ummMtype:' + c.name)) || null}); } catch (e) {} }
   if (c.mtype) { try { const r = await fetch(`/kept-capability/${c.mtype}`); if (r.ok) cap = await r.json(); } catch {} }
   if (shownStopped !== c.name || selected) return;
   if (!cap) { el.appendChild(h(`<p class="hint">Its messages show here once it has run.</p>`)); return; }
@@ -362,6 +375,10 @@ window.addEventListener('message', e => {
   if (d.umm === 'select' && d.agent) {
     want = {name: String(d.agent), mtype: Number(d.mtype) || null}; shownStopped = null; pickWanted();
   } else if (d.umm === 'refresh') listAgents();
+  else if (d.umm === 'stop-playing') {
+    for (const id of [...playing.keys()]) dropPlaying(id);
+    document.querySelectorAll('#content audio, #content video').forEach(m => m.pause());
+  }
 });
 const SYSTEM = new Set(['Supervisor', 'TypeDirectory', 'Parser', 'Send']);
 
@@ -401,8 +418,70 @@ function drawList() {
 // ── tabs ────────────────────────────────────────────────────────────────────
 
 function endTab() {
-  for (const id of tabRegs) { wsSend({action: 'unregister', reg_id: id}); delete regHandlers[id]; }
+  // a tab that is playing sound (the radio player's) goes on playing out of
+  // sight, with its messages, until it is stopped or shown again
+  const el = $('content');
+  if (selected && [...el.querySelectorAll('audio,video')].some(m => !m.paused && !m.ended)) {
+    keepPlaying(selected, el);
+  } else {
+    for (const id of tabRegs) { wsSend({action: 'unregister', reg_id: id}); delete regHandlers[id]; }
+  }
   tabRegs = [];
+}
+const playing = new Map();               // attach_id -> {agent, box, regs}
+function keepPlaying(agent, el) {
+  dropPlaying(agent.attach_id);
+  const box = document.createElement('div');
+  $('bgkeep').appendChild(box);          // in the page all the time: moving it does not pause it
+  while (el.firstChild) box.appendChild(el.firstChild);
+  const k = {agent, box, regs: tabRegs.slice()};
+  k.stop = () => { if (playing.get(agent.attach_id) === k) dropPlaying(agent.attach_id); };
+  for (const m of box.querySelectorAll('audio,video')) { m.addEventListener('pause', k.stop); m.addEventListener('ended', k.stop); }
+  playing.set(agent.attach_id, k);
+  drawPlaying();
+}
+function dropPlaying(attachId) {
+  const k = playing.get(attachId);
+  if (!k) return;
+  playing.delete(attachId);
+  for (const m of k.box.querySelectorAll('audio,video')) { m.removeEventListener('pause', k.stop); m.removeEventListener('ended', k.stop); m.pause(); }
+  for (const id of k.regs) { wsSend({action: 'unregister', reg_id: id}); delete regHandlers[id]; }
+  k.box.remove();
+  drawPlaying();
+}
+// shown again: its tab as it was, still playing
+function takeBack(agent, el) {
+  const k = playing.get(agent.attach_id);
+  if (!k) return false;
+  playing.delete(agent.attach_id);
+  for (const m of k.box.querySelectorAll('audio,video')) { m.removeEventListener('pause', k.stop); m.removeEventListener('ended', k.stop); }
+  while (k.box.firstChild) el.appendChild(k.box.firstChild);
+  k.box.remove();
+  tabRegs = k.regs;
+  drawPlaying();
+  return true;
+}
+// the UMM Manager says what is playing where you can see it, on any of its
+// pages (the panel is hidden on most): the shown tab's and those kept playing
+function tellPlaying() {
+  if (!parentOrigin) return;
+  const names = [...playing.values()].map(k => k.agent.name);
+  if (selected && [...$('content').querySelectorAll('audio,video')].some(m => !m.paused && !m.ended)
+      && !names.includes(selected.name)) names.unshift(selected.name);
+  try { window.parent.postMessage({umm: 'playing', names}, parentOrigin); } catch (e) {}
+}
+for (const ev of ['play', 'pause', 'ended', 'emptied']) document.addEventListener(ev, () => setTimeout(tellPlaying, 0), true);
+function drawPlaying() {
+  setTimeout(tellPlaying, 0);
+  const bar = $('bgbar'); bar.innerHTML = '';
+  for (const [id, k] of playing) {
+    const row = h(`<div><span>&#9835; <b>${esc(k.agent.name)}</b> is playing</span>
+      ${EMBED ? '' : '<button class="btn sm show">Show</button>'}<button class="btn sm stop">Stop</button></div>`);
+    row.querySelector('.stop').onclick = () => dropPlaying(id);
+    const show = row.querySelector('.show');
+    if (show) show.onclick = () => { const a = agents.find(x => x.attach_id === id); if (a) select(a); };
+    bar.appendChild(row);
+  }
 }
 function panelFor(cap) {
   if (!cap) return null;
@@ -477,6 +556,7 @@ function select(agent) {
   endTab();
   selected = agent; drawList();
   const el = $('content'); el.innerHTML = '';
+  if (takeBack(agent, el)) return;
   const ctx = makeCtx(agent, el);
   const panel = panelFor(ctx.cap);
   ctx.handles = panel ? panel.handles || [] : [];

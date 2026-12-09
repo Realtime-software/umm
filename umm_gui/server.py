@@ -116,8 +116,9 @@ def caps_dir() -> Path:
 
 
 def configured_agents() -> List[Dict[str, Any]]:
-    """The agents in the confs that run in the background with an mtype
-    (not the router, the console, nor the tools opened in a terminal)."""
+    """The agents in the confs that run in the background (not the router,
+    the console, nor the tools opened in a terminal); mtype None where the
+    confs leave it to the module."""
     conf, local = _conf_paths()
     try:
         key = tuple((str(p), p.stat().st_mtime) for p in (conf, local) if p)
@@ -132,7 +133,9 @@ def configured_agents() -> List[Dict[str, Any]]:
         from umm_ctl import parse_config
         cfg = parse_config(conf, local)
         for a in cfg.agents.values():
-            if a.is_router or a.foreground or a.module == 'umm_gui.server' or not a.agent_type:
+            # an agent with no type here takes its module's own: found by
+            # its name on the bus
+            if a.is_router or a.foreground or a.module == 'umm_gui.server':
                 continue
             out.append({'name': a.name, 'display_name': a.display_name,
                         'mtype': a.agent_type, 'library': getattr(a, 'library', None)})

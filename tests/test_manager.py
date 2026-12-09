@@ -916,7 +916,9 @@ foreground = true
         code, d = self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=timer&mtype=2'})
         self.assertEqual(code, 200, d)
         self.assertRegex(d['url'], r'^http://localhost:\d+/agents\?embed=1&agent=timer&mtype=2$')
-        for bad in ('/agents?embed=1&agent=timer', '/agents?embed=1&agent=t&mtype=2&x=1',
+        # an agent whose mtype is its module's own: no mtype
+        self.assertEqual(self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=cmd-console'})[0], 200)
+        for bad in ('/agents?embed=1&agent=t&mtype=x', '/agents?embed=1&agent=t&mtype=2&x=1',
                     '/agents?embed=1&agent=<b>&mtype=2', '//evil.example/agents?embed=1&agent=t&mtype=2'):
             self.assertEqual(self.req('POST', '/api/open-web', {'path': bad})[0], 400, bad)
         self.assertEqual(umm_manager.webview_storage(), self.d / 'webview')   # beside the prefs
