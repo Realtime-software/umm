@@ -995,11 +995,21 @@ function card(g, enabled, node, groupList) {
     ${GRIP(g.name)}<span class="fold" data-fold="${esc(key)}">${isFolded ? '&#9656;' : '&#9662;'}</span>
     <div class="dot ${st}"></div><h2>${esc(title(g.name))}</h2><span class="n">${g.agents.length}</span>
     <div class="grow"></div>
+    ${(() => { const d = !node && anyUp && upHere() && demoPage([g.name]);
+               return d ? `<button class="btn sm" data-web="${d.path}" title="Opens ${d.path} on the console">${d.label} &#8599;</button>` : ''; })()}
     ${canGroup && g.name !== 'core' ? (anyUp
       ? `<button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${busy() || (node && !enabled) ? 'disabled' : ''}>Stop group</button>`
       : `<button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${!enabled || busy() ? 'disabled' : ''}>Start group</button>`) : ''}
     </div><div class="chips">${g.agents.map(a => chip(a, enabled, node)).join('')}</div></div>`;
 }
+// the demos' own pages on the console: the chess board for the chess agents...
+const DEMO_PAGES = [
+  {groups: ['chess', 'chess-engines', 'chess-playback'], path: '/chess', label: 'Chess board'},
+  {groups: ['tank'], path: '/tank', label: 'Tank page'},
+  {groups: ['sorting'], path: '/conveyor', label: 'Conveyor page'},
+  {groups: ['feed'], path: '/feed', label: 'Feeds page'},
+];
+const demoPage = groups => DEMO_PAGES.find(d => (groups || []).some(g => d.groups.includes(g))) || null;
 // A group of messages only has nothing running to show: both buttons, always.
 function msgCard(g, enabled, node) {
   const dn = node ? ` data-node="${esc(node)}"` : '', off = !enabled || busy() ? 'disabled' : '';
@@ -1089,6 +1099,9 @@ function sidePanel() {
       <button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${!running || b ? 'disabled' : ''}>Stop</button>`}
     </div>
     ${!up && !a.router ? '<p class="hint">Start UMM first (Home).</p>' : ''}
+    ${(() => { const d = demoPage(a.groups);
+               return d ? `<p><button class="btn sm" data-web="${d.path}" ${up ? '' : 'disabled'}>Open the ${d.label.toLowerCase()} &#8599;</button>
+                 <span class="hint">${d.path === '/chess' ? 'to play, or to watch the engines' : 'its demo page on the console'}</span></p>` : ''; })()}
     <div class="kv">
       <b>Groups</b><span>${a.groups.length ? a.groups.map(esc).join(', ') : '-'}</span>
       <b>mtype</b><span>${a.mtype == null ? '-' : a.mtype}</span>

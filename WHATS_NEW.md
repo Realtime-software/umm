@@ -41,6 +41,10 @@ UMM Manager Guide, section 1.4, has the details.
 - **The command console's panel shows on the Agents page.** Agents whose
   mtype is left to their module (cmd-console, speaker, notify and others)
   had no panel in the Manager.
+- **The demos' pages from the Manager.** When a chess agent is selected,
+  or its group is running, the Agents page has **Open the chess board**
+  (the console's /chess page, to play or to watch the engines); the tank,
+  conveyor and feeds demos get theirs the same way.
 - **The web Agents page lists the agents that are not running.** Below
   the running agents it names the ones in your configuration that are
   not running (a few, and the rest a click away), so they no longer look

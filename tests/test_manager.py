@@ -916,6 +916,9 @@ foreground = true
         code, d = self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=timer&mtype=2'})
         self.assertEqual(code, 200, d)
         self.assertRegex(d['url'], r'^http://localhost:\d+/agents\?embed=1&agent=timer&mtype=2$')
+        # the demos' own pages, which the Agents page links for their groups
+        for page in ('/chess', '/tank', '/conveyor', '/feed'):
+            self.assertEqual(self.req('POST', '/api/open-web', {'path': page})[0], 200, page)
         # an agent whose mtype is its module's own: no mtype
         self.assertEqual(self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=cmd-console'})[0], 200)
         for bad in ('/agents?embed=1&agent=t&mtype=x', '/agents?embed=1&agent=t&mtype=2&x=1',

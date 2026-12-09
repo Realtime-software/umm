@@ -1024,7 +1024,9 @@ def close_answer(action: str) -> dict:
     threading.Timer(0.3, CLOSE['now']).start()     # the page gets its answer first
     return {'closing': True}
 # the console's pages, each in a window of its own once the Manager has one
-WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents'}
+WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents',
+             # the demos' own pages (the Agents page links them for their groups)
+             '/chess': 'UMM Chess', '/tank': 'UMM Tank', '/conveyor': 'UMM Conveyor', '/feed': 'UMM Feeds'}
 # one agent's panel (the Agents page's Own window): the console's Agents page
 # embedded for that agent only
 AGENT_PANEL = re.compile(r'/agents\?embed=1&agent=([\w.%-]{1,80})(?:&mtype=(\d{1,6}))?')
