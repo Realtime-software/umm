@@ -381,4 +381,10 @@ def get_registry() -> NameRegistry:
             if Path(candidate).exists():
                 _default_registry.load_file(candidate)
                 break
+        # Agent Library entries' names, each only inside its own mtypes
+        try:
+            from .library import load_library_names
+            load_library_names(Path(__file__).resolve().parents[1], _default_registry)
+        except Exception as exc:
+            logger.debug("library names not loaded: %s", exc)
     return _default_registry

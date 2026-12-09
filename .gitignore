@@ -30,3 +30,6 @@ enroll-window
 
 # kept by the Manager when it saves a file
 *.bak
+
+# Agent Library entries removed or replaced by runumm library
+library/.removed/

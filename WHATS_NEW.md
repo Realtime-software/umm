@@ -12,6 +12,16 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## 1.3.9 - not released yet
 
+- **Agents from the Agent Library in one command.** `runumm library
+  add ZIP` checks an entry downloaded from umm.braham.net/library/,
+  shows what it is, unpacks it into `library/` and adds its sections to
+  `umm.local.conf`; `runumm library list` and `runumm library remove
+  NAME` go with it. It refuses an entry that would change UMM's own
+  settings or send start-up messages to anything but itself. Each
+  entry's message names now show in the parser, the send tool and the
+  console without `--project`. Releases now include an empty `library`
+  folder with a README. (The UMM Manager's **Add from library...**
+  button comes next.)
 - **The supervisor's node replies are positive, like every other
   reply.** NodeReport, the answer to NodeStatus, is now 12,114 (was
   -110), and NodeResult, the answer to NodeStart, NodeStop and

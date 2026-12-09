@@ -74,6 +74,7 @@ import configparser
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -483,6 +484,7 @@ class AgentDef:
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
     python:        Optional[str] = None   # this agent's own interpreter (else [settings] python)
     copy_of:       Optional[str] = None   # made by runumm copy (UMM Manager's Add another)
+    library:       Optional[str] = None   # added by runumm library add: the entry's name
     needs:         list          = field(default_factory=list)  # Needs from its needs = line
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
@@ -1291,6 +1293,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             identity      = identity,
             python        = agent_python,
             copy_of       = s.get('copy_of', '').strip() or None,
+            library       = s.get('library', '').strip() or None,
             needs         = agent_needs,
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
@@ -2784,7 +2787,7 @@ def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
          'mtype': agent.agent_type, 'restart': agent.restart,
          'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity,
          'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor',
-         'copy_of': agent.copy_of}
+         'copy_of': agent.copy_of, 'library': agent.library}
     if with_state:
         d.update(agent.state())
     return d
@@ -3465,6 +3468,280 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
     if r == 0:
         info(f"Start it with: runumm start {name}")
     return r
+
+
+# ── runumm library: Agent Library entries ────────────────────────────────────
+
+def _project_root(cfg: Config) -> Path:
+    return cfg.config_files[0].resolve().parent
+
+
+def _release_version() -> str:
+    try:
+        return (UMM_ROOT / 'VERSION').read_text(encoding='utf-8').strip()
+    except OSError:
+        return ''
+
+
+def _entry_names_subtypes(folder: Path, mtype: int) -> List[int]:
+    """The subtypes an entry's names.conf names for its mtype."""
+    subs = []
+    nc = folder / 'names.conf'
+    if nc.is_file():
+        section = 'names'
+        for raw in nc.read_text(encoding='utf-8', errors='replace').splitlines():
+            line = raw.split('#')[0].strip()
+            if line.startswith('[') and line.endswith(']'):
+                section = line[1:-1].strip().lower()
+                continue
+            parts = line.split()
+            if section == 'names' and len(parts) == 3:
+                try:
+                    if int(parts[0]) == mtype:
+                        subs.append(int(parts[1]))
+                except ValueError:
+                    pass
+    return subs
+
+
+def _library_report(cfg: Config, zip_path: Path, work: Path):
+    """Unpack and check ZIP_PATH in WORK.  Returns (report dict, unpacked
+    folder or None, EntrySections or None)."""
+    from umm import library as L
+    rep = {'zip': str(zip_path), 'ok': False, 'problems': [], 'warnings': [],
+           'entry': None, 'agents': [], 'groups': [], 'replaces': None,
+           'mac_leftovers': 0, 'permissions': None}
+    try:
+        folder, rep['mac_leftovers'] = L.unpack(zip_path, work)
+        e = L.read_entry(folder)
+        es = L.entry_sections(folder, e)
+    except L.LibraryError as exc:
+        rep['problems'] = exc.problems
+        return rep, None, None
+    name, mt = e['name'], e['mtype']
+    rep['entry'] = {k: e.get(k, '') for k in ('name', 'title', 'summary', 'version', 'author',
+                                              'language', 'umm', 'mtype', 'needs', 'category')}
+    rep['agents'] = [{'name': n, 'mtype': es.mtypes.get(n),
+                      'display_name': k.get('name', n), 'after': k.get('after', '-')}
+                     for n, k in es.agents.items()]
+    rep['groups'] = es.groups
+    root = _project_root(cfg)
+    lib = L.library_dir(root)
+    # already installed: this replaces it
+    old = lib / name
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    if old.is_dir() or name in L.installed_blocks(text):
+        try:
+            rep['replaces'] = L.read_entry(old).get('version', '?') if old.is_dir() else '?'
+        except L.LibraryError:
+            rep['replaces'] = '?'
+    # clashes with what is there
+    for n, t in es.mtypes.items():
+        a = cfg.agents.get(n)
+        if a is not None and a.library != name:
+            rep['problems'].append(f"there is already an agent named {n}")
+        users = [x.name for x in cfg.agents.values() if x.agent_type == t and x.library != name]
+        if users:
+            rep['problems'].append(f"mtype {t} is already {', '.join(users)}'s")
+    for d, other in L.installed_entries(root):
+        if other['name'] != name and set(L.block_of(other)) & set(L.block_of(e)):
+            rep['problems'].append(f"its mtypes {mt}-{mt + 9} are library/{d.name}'s")
+    for g in es.groups:
+        owners = [a.name for a in cfg.agents.values() if g in a.groups and a.library != name]
+        if owners or (g in cfg.groups and not any(a.library == name for a in cfg.get_group(g))):
+            rep['problems'].append(f"group {g} is already UMM's ({', '.join(owners) or 'its own section'})")
+    # UMM release
+    need, have = e.get('umm', ''), _release_version()
+    if need and have and L.version_tuple(need) > L.version_tuple(have):
+        rep['warnings'].append(f"it needs UMM {need} or later; this is {have}")
+    # Restricted mode: would its messages be refused?
+    perms = cfg.permissions
+    if cfg.mode == 'restricted' and perms is not None and getattr(perms, 'active', False):
+        subs = _entry_names_subtypes(folder, mt) or [0]
+        tight = sorted({perms.required(t, st) for t in es.mtypes.values() for st in subs} - {'open'})
+        if tight:
+            rep['permissions'] = {'mtype': mt, 'needs': tight}
+            rep['warnings'].append(
+                f"in Restricted mode, [permissions] lets only {' or '.join(tight)} senders use "
+                f"mtype {mt}; it attaches without an identity, so its messages would be refused. "
+                f"[permissions] {mt} = open allows them")
+    rep['ok'] = not rep['problems']
+    return rep, folder, es
+
+
+def _print_library_report(rep: dict) -> None:
+    e = rep['entry']
+    if e:
+        head(f"{e['title']} {e['version']}" + (f"   by {e['author']}" if e.get('author') else ''))
+        if e.get('summary'):
+            print(f"  {e['summary']}")
+        print(f"  {e.get('language') or '?'} - mtype {e['mtype']}"
+              + (f" - needs UMM {e['umm']} or later" if e.get('umm') else ''))
+        for a in rep['agents']:
+            print(f"  Adds agent {a['name']} (mtype {a['mtype']}"
+                  f"{', started by hand' if a['after'] == 'manual' else ''})")
+        if rep['groups']:
+            print(f"  Adds group{'s' if len(rep['groups']) > 1 else ''} {', '.join(rep['groups'])}")
+        if rep['replaces']:
+            print(f"  Replaces version {rep['replaces']}, which is installed")
+        if rep['mac_leftovers']:
+            print(f"  ({rep['mac_leftovers']} Mac Finder leftovers left out)")
+    for w in rep['warnings']:
+        warn(w)
+    for p in rep['problems']:
+        err(p)
+
+
+def _stop_agents(cfg: Config, names: List[str]) -> None:
+    running = [n for n in names if n in cfg.agents and cfg.agents[n].status() == 'running']
+    if running:
+        pm = ProcessManager(cfg)
+        for n in running:
+            cmd_stop(cfg, n, pm)
+
+
+def _move_aside(folder: Path, version: str) -> Path:
+    """FOLDER to library/.removed/NAME-VERSION (or -2, -3 ...)."""
+    removed = folder.parent / '.removed'
+    removed.mkdir(exist_ok=True)
+    base = f"{folder.name}-{version or 'old'}"
+    dest, n = removed / base, 2
+    while dest.exists():
+        dest, n = removed / f"{base}-{n}", n + 1
+    shutil.move(str(folder), str(dest))
+    return dest
+
+
+def cmd_library(cfg: Config, sub: Optional[str], extra: List[str], as_json: bool) -> int:
+    """runumm library add ZIP [--check] [--yes] [--open-permissions],
+    library list, library remove NAME: Agent Library entries."""
+    from umm import library as L
+    import tempfile
+    flags = {w for w in extra if w.startswith('--')}
+    words = [w for w in extra if not w.startswith('--')]
+    root = _project_root(cfg)
+    lib = L.library_dir(root)
+    local = _local_path(cfg)
+
+    if sub == 'list':
+        text = local.read_text(encoding='utf-8') if local.exists() else ''
+        blocks = set(L.installed_blocks(text))
+        rows = []
+        for d, e in L.installed_entries(root):
+            agents = [a for a in cfg.agents.values() if a.library == e['name']]
+            rows.append({'name': e['name'], 'title': e.get('title', ''), 'version': e.get('version', ''),
+                         'mtype': e['mtype'], 'added': e['name'] in blocks,
+                         'agents': [{'name': a.name, 'state': a.state().get('state', '?')} for a in agents]})
+        if as_json:
+            print_json({'entries': rows})
+            return 0
+        if not rows:
+            info(f"No library entries in {lib}. Add one with: runumm library add ZIP")
+            return 0
+        head("Agent Library entries")
+        for r in rows:
+            ag = ', '.join(f"{a['name']} ({a['state']})" for a in r['agents']) or \
+                ('not added to umm.local.conf' if not r['added'] else 'no agents')
+            print(f"  {r['name']:<16} {r['version']:<7} mtype {r['mtype']:<5} {ag}")
+        return 0
+
+    if sub == 'remove':
+        if len(words) != 1:
+            err("runumm library remove NAME")
+            return 2
+        name = words[0]
+        text = local.read_text(encoding='utf-8') if local.exists() else ''
+        new, found = L.without_block(text, name)
+        folder = lib / name
+        if not found and not folder.is_dir():
+            err(f"{name!r} is not a library entry here (runumm library list)")
+            return 1
+        _stop_agents(cfg, [a.name for a in cfg.agents.values() if a.library == name])
+        if found:
+            r = _write_local_checked(cfg, new, f"Took {name}'s sections out")
+            if r:
+                return r
+        if folder.is_dir():
+            try:
+                ver = L.read_entry(folder).get('version', '')
+            except L.LibraryError:
+                ver = ''
+            dest = _move_aside(folder, ver)
+            ok(f"Moved library/{name} to {dest.relative_to(root)} (delete it when you no longer want it)")
+        return 0
+
+    if sub != 'add':
+        err("runumm library add ZIP | list | remove NAME")
+        return 2
+    if len(words) != 1:
+        err("runumm library add ZIP [--check] [--yes]")
+        return 2
+    zip_path = Path(words[0]).expanduser()
+    if not zip_path.is_file():
+        err(f"No file {zip_path}")
+        return 1
+    work = Path(tempfile.mkdtemp(prefix='.umm-incoming-', dir=str(root)))
+    try:
+        rep, folder, es = _library_report(cfg, zip_path, work)
+        if '--check' in flags:
+            if as_json:
+                rep['conf'] = L.conf_block(_entry_dict(rep), es) if es else ''
+                print_json(rep)
+            else:
+                _print_library_report(rep)
+            return 0 if rep['ok'] else 1
+        _print_library_report(rep)
+        if not rep['ok']:
+            err("Not added")
+            return 1
+        yes = '--yes' in flags
+        if not _ask("Add it? It runs code from its author: the library reviews entries, "
+                    "but read it first if unsure.", True, yes):
+            info("Not added")
+            return 1
+        e = _entry_dict(rep)
+        name = e['name']
+        text = local.read_text(encoding='utf-8') if local.exists() else ''
+        text, _ = L.without_block(text, name)
+        text = text.rstrip('\n') + ('\n\n' if text.strip() else '') + L.conf_block(e, es)
+        if rep['permissions'] and ('--open-permissions' in flags or
+                                   _ask(f"Let anyone send to mtype {e['mtype']} "
+                                        f"([permissions] {e['mtype']} = open)?", False, False)):
+            text = _with_setting(text, str(e['mtype']), 'open', 'permissions')
+        _stop_agents(cfg, [a.name for a in cfg.agents.values() if a.library == name])
+        lib.mkdir(exist_ok=True)
+        dest, aside = lib / name, None
+        if dest.exists():
+            aside = _move_aside(dest, rep['replaces'] or '')
+        shutil.move(str(folder), str(dest))
+        r = _write_local_checked(cfg, text, f"Added {name} {e['version']} from the Agent Library")
+        if r:
+            shutil.rmtree(dest, ignore_errors=True)
+            if aside is not None:
+                shutil.move(str(aside), str(dest))
+            err("Not added: library/ and umm.local.conf are as they were")
+            return r
+        if aside is not None:
+            info(f"The old version is in {aside.relative_to(root)}")
+        try:
+            after = parse_config(cfg.config_files[0], local)
+            gaps = _find_gaps(after, [a for a in after.agents.values() if a.library == name])
+            if gaps:
+                warn("It needs what this machine does not have:")
+                _show_gaps(gaps)
+                info(f"runumm needs {' '.join(a['name'] for a in rep['agents'])} --install installs it")
+        except Exception:
+            pass
+        info(f"Start it with: runumm start {rep['agents'][0]['name']}")
+        return 0
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _entry_dict(rep: dict) -> dict:
+    e = dict(rep['entry'] or {})
+    return e
 
 
 def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
@@ -4381,7 +4658,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs']
+            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -4935,6 +5212,12 @@ Commands:
                       Another copy of an agent (a second timer, umm_cmd) under
                       its own name and mtype, in umm.local.conf; copy --remove
                       NAME removes one
+  library add ZIP     Add an agent from the Agent Library (umm.braham.net/library/):
+                      checks the zip, unpacks it into library/NAME and adds its
+                      sections to umm.local.conf (--check: report only, with
+                      --json for the UMM Manager; --yes: without asking).
+                      library list; library remove NAME (stops it, takes its
+                      sections out, moves its folder to library/.removed/)
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
@@ -5037,7 +5320,8 @@ This machine's own settings (router_id, a bridge address, ...):
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
-                            'mode','console-password','set','copy','nodes','needs'],
+                            'mode','console-password','set','copy','nodes','needs',
+                            'library'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -5059,7 +5343,8 @@ This machine's own settings (router_id, a bridge address, ...):
         return
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
-                                           'console-password', 'set', 'copy', 'needs'):
+                                           'console-password', 'set', 'copy', 'needs',
+                                           'library'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -5072,6 +5357,8 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if args.command == 'needs':
         sys.exit(cmd_needs(cfg, args.target, extra_args, args.json))
+    if args.command == 'library':
+        sys.exit(cmd_library(cfg, args.target, extra_args, args.json))
     if args.json:
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)

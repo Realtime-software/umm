@@ -1450,6 +1450,14 @@ def _main() -> None:
                                     parser._formatter.color_rules)
         for _w in _warns:
             logger.warning("project: %s", _w)
+    # Agent Library entries' names (library/*/names.conf), each only inside
+    # its own mtypes; a --project file still wins (loaded again after them).
+    from umm.library import load_library_names
+    for _w in load_library_names(_Path(__file__).resolve().parents[2],
+                                 parser._formatter.names, parser._formatter.color_rules):
+        logger.warning("library: %s", _w)
+    for _pf in (args.project or []):
+        load_project(_pf, parser._formatter.names, parser._formatter.color_rules)
     if args.heading:
         h = parser._formatter.heading(args.show_reg)
         if parser.use_color:

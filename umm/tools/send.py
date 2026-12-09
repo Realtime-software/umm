@@ -601,6 +601,15 @@ def _setup_names(agent: Optional[UMMAgent] = None, extra_files=(), projects=()) 
             load_project(str(pf), _NAMES)
         except Exception as exc:
             print(f"  WARNING: names in {pf} not loaded: {exc}")
+    # Agent Library entries' names, each only inside its own mtypes
+    try:
+        from ..library import load_library_names
+        load_library_names(root, _NAMES)
+        for pf in projects:                  # a --project file still wins
+            if _P(pf).exists():
+                load_project(str(pf), _NAMES)
+    except Exception as exc:
+        print(f"  WARNING: library names not loaded: {exc}")
     if agent is not None:
         _LEARN = lambda: _learn_names(agent)            # noqa: E731
 

@@ -85,6 +85,14 @@ for _example_conf in sorted((Path(__file__).resolve().parents[1] / 'examples').g
         _load_project(_example_conf, names=_names)
     except Exception as _exc:
         logger.debug("names in %s not loaded: %s", _example_conf, _exc)
+# Agent Library entries' names (library/*/names.conf), each only inside its
+# own mtypes, so their messages show by name without --project.
+try:
+    from umm.library import load_library_names as _load_library_names
+    for _w in _load_library_names(Path(__file__).resolve().parents[1], _names):
+        logger.warning("%s", _w)
+except Exception as _exc:
+    logger.debug("library names not loaded: %s", _exc)
 
 
 def parse_message_line(line: str):
