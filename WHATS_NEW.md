@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## 1.3.9 - not released yet
+## 1.3.9 - 9 December 2026
 
 - **Agents from the Agent Library in one step.** In the UMM Manager,
   **Add from library...** on the Agents page (or *UMM > Add from
