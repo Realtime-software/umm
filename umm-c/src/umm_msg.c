@@ -200,7 +200,7 @@ typedef struct {
     char          addr_str[280];
 } TCPTransport;
 
-static bool tcp_connect(UMMTransport *xp, const char *address) {
+static bool umm_tcp_connect(UMMTransport *xp, const char *address) {
     TCPTransport *t = (TCPTransport *)xp;
 
     /* address may override host:port */
@@ -241,30 +241,30 @@ static bool tcp_connect(UMMTransport *xp, const char *address) {
     return true;
 }
 
-static void tcp_disconnect(UMMTransport *xp) {
+static void umm_tcp_disconnect(UMMTransport *xp) {
     TCPTransport *t = (TCPTransport *)xp;
     if (t->fd >= 0) { close(t->fd); t->fd = -1; }
 }
 
-static bool tcp_send(UMMTransport *xp, const uint8_t *buf, size_t len) {
+static bool umm_tcp_send(UMMTransport *xp, const uint8_t *buf, size_t len) {
     TCPTransport *t = (TCPTransport *)xp;
     return t->fd >= 0 && fd_send_exact(t->fd, buf, len);
 }
 
-static bool tcp_recv(UMMTransport *xp, uint8_t *buf, size_t len) {
+static bool umm_tcp_recv(UMMTransport *xp, uint8_t *buf, size_t len) {
     TCPTransport *t = (TCPTransport *)xp;
     return t->fd >= 0 && fd_recv_exact(t->fd, buf, len);
 }
 
-static int tcp_fd(UMMTransport *xp) {
+static int umm_tcp_fd(UMMTransport *xp) {
     return ((TCPTransport *)xp)->fd;
 }
 
-static bool tcp_is_connected(UMMTransport *xp) {
+static bool umm_tcp_is_connected(UMMTransport *xp) {
     return ((TCPTransport *)xp)->fd >= 0;
 }
 
-static void tcp_destroy(UMMTransport *xp) {
+static void umm_tcp_destroy(UMMTransport *xp) {
     TCPTransport *t = (TCPTransport *)xp;
     if (t->fd >= 0) close(t->fd);
     free(t);
@@ -274,13 +274,13 @@ UMMTransport *umm_transport_tcp_create(const char *host, uint16_t port) {
     TCPTransport *t = calloc(1, sizeof *t);
     if (!t) return NULL;
     t->base.name         = "tcp";
-    t->base.connect      = tcp_connect;
-    t->base.disconnect   = tcp_disconnect;
-    t->base.send         = tcp_send;
-    t->base.recv         = tcp_recv;
-    t->base.fd           = tcp_fd;
-    t->base.is_connected = tcp_is_connected;
-    t->base.destroy      = tcp_destroy;
+    t->base.connect      = umm_tcp_connect;
+    t->base.disconnect   = umm_tcp_disconnect;
+    t->base.send         = umm_tcp_send;
+    t->base.recv         = umm_tcp_recv;
+    t->base.fd           = umm_tcp_fd;
+    t->base.is_connected = umm_tcp_is_connected;
+    t->base.destroy      = umm_tcp_destroy;
     t->fd                = -1;
     t->port              = port ? port : UMM_DEFAULT_PORT;
     if (host) snprintf(t->host, sizeof t->host, "%s", host);

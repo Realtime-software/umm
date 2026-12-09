@@ -63,8 +63,15 @@ static void on_wifi(void *arg, esp_event_base_t base, int32_t id, void *data) {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
         esp_wifi_connect();
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
+        wifi_event_sta_disconnected_t *e = (wifi_event_sta_disconnected_t *)data;
         xEventGroupClearBits(wifi_events, GOT_IP);
-        printf("[WIFI] Not connected to \"%s\"; trying again\n", CONFIG_UMM_WIFI_SSID);
+        /* the reason: 2xx not found or no answer, 15 or 204 wrong password */
+        printf("[WIFI] Not connected to \"%s\" (reason %d%s); trying again\n",
+               CONFIG_UMM_WIFI_SSID, e->reason,
+               e->reason == WIFI_REASON_NO_AP_FOUND ? ": network not found" :
+               (e->reason == WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT ||
+                e->reason == WIFI_REASON_HANDSHAKE_TIMEOUT) ? ": wrong password?" :
+               e->reason == WIFI_REASON_AUTH_FAIL ? ": refused" : "");
         esp_wifi_connect();                               /* keep trying, for ever */
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *e = (ip_event_got_ip_t *)data;
