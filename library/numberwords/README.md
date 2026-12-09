@@ -16,15 +16,20 @@ Version 1.0, by Phil Braham. Needs UMM 1.3.8 or later and nothing else.
 
 ## Install it
 
-1. Unzip the entry into your UMM folder's `library` folder, so you have
-   `UMMProject/library/numberwords/`.
-2. In the UMM Manager, open the Files page and add the two sections in
-   `agent.conf` to `umm.local.conf`.
-3. On the Agents page, start **numberwords**.
+1. Download the entry's zip.
+2. In the UMM Manager (1.3.9 or later), press **Add from library...** on
+   the Agents page and choose the zip. It shows what the entry is, then
+   adds it to a Library card.
+3. Press **Start** on numberwords.
 
 From a terminal:
 
+    runumm library add ~/Downloads/numberwords-1.0.zip
     runumm start numberwords
+
+On UMM 1.3.8 or older: unzip it into `UMMProject/library/` and add the
+two sections in `agent.conf` to `umm.local.conf` (the Manager's Files
+page).
 
 
 ## Try it
