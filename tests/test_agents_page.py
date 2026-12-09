@@ -156,5 +156,77 @@ class PagesTest(unittest.TestCase):
         self.assertIn('href="/agents"', (ROOT / 'umm_gui' / 'gui.html').read_text(encoding='utf-8'))
 
 
+class ConfsAndKeptCapabilitiesTest(unittest.TestCase):
+    """The console reads the confs runumm uses (UMM_CONFIG, UMM_LOCAL_CONF):
+    which agents could run, for the "Not running" line and the Manager's
+    embedded tab; and keeps each mtype's capability in .pids/caps."""
+
+    @classmethod
+    def setUpClass(cls):
+        try:
+            import websockets  # noqa: F401
+        except ImportError:
+            raise unittest.SkipTest('the console server needs websockets')
+        sys.path.insert(0, str(ROOT / 'umm_gui'))
+        import server
+        cls.server = server
+
+    def setUp(self):
+        import tempfile, shutil
+        self.d = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        (self.d / 'umm.conf').write_text(
+            "[settings]\nport = 5398\n\n"
+            "[agent.router]\nmodule = umm.router\n\n"
+            "[agent.gui]\nmodule = umm_gui.server\ntype = 2001\n\n"
+            "[agent.parser]\nmodule = umm.modules.parser\nforeground = true\n\n"
+            "[agent.ticker]\nmodule = umm.modules.timer\ntype = 8030\nname = Ticker\nafter = manual\n")
+        (self.d / 'umm.local.conf').write_text(
+            "[agent.other]\nmodule = umm.modules.timer\ntype = 8040\nafter = manual\n")
+        self.old = {k: os.environ.get(k) for k in ('UMM_CONFIG', 'UMM_LOCAL_CONF')}
+        os.environ['UMM_CONFIG'] = str(self.d / 'umm.conf')
+        os.environ['UMM_LOCAL_CONF'] = str(self.d / 'umm.local.conf')
+
+    def tearDown(self):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_the_agents_that_could_run(self):
+        got = {a['name']: (a['display_name'], a['mtype']) for a in self.server.configured_agents()}
+        self.assertEqual(got, {'ticker': ('Ticker', 8030), 'other': ('other', 8040)},
+                         'not the router, the console or the terminal tools')
+
+    def test_capabilities_are_kept_by_mtype(self):
+        s = self.server
+        self.assertIsNone(s.kept_capability(8030))
+        s.keep_capability(8030, '{"what": "Timer", "subtypes": []}')
+        self.assertEqual(json.loads(s.kept_capability(8030))['what'], 'Timer')
+        self.assertTrue((self.d / '.pids' / 'caps' / '8030.json').is_file(), 'beside the confs')
+        s.keep_capability(8030, None)                  # no answer: the kept one stays
+        s.keep_capability(8030, 'not json')
+        s.keep_capability(8030, '{"x": "' + 'y' * s.CAP_KEEP_MAX + '"}')
+        self.assertEqual(json.loads(s.kept_capability(8030))['what'], 'Timer')
+
+    def test_runumm_tells_what_it_starts_its_confs(self):
+        import umm_ctl
+        cfg = umm_ctl.parse_config(self.d / 'umm.conf', self.d / 'umm.local.conf')
+        os.environ.pop('UMM_CONFIG')
+        umm_ctl.export_mode(cfg)
+        self.assertEqual(os.environ['UMM_CONFIG'], str((self.d / 'umm.conf').resolve()))
+        self.assertEqual(os.environ['UMM_LOCAL_CONF'], str((self.d / 'umm.local.conf').resolve()))
+        for k in ('UMM_RESTRICTED_MODE', 'UMM_NODE', 'UMM_CONSOLE_PASSWORD_FILE'):
+            os.environ.pop(k, None)
+
+    def test_only_this_machine_may_frame_the_pages(self):
+        text = (ROOT / 'umm_gui' / 'server.py').read_text(encoding='utf-8')
+        self.assertIn("frame-ancestors 'self' http://127.0.0.1:* http://localhost:*", text)
+        page = (ROOT / 'umm_gui' / 'agents.html').read_text(encoding='utf-8')
+        self.assertIn("QUERY.get('embed') === '1'", page)
+        self.assertIn('/kept-capability/', page)
+
+
 if __name__ == '__main__':
     unittest.main()

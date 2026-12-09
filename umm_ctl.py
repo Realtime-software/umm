@@ -1430,6 +1430,13 @@ def export_mode(cfg: 'Config') -> None:
     defaults) rather than needing them in every supervisor.conf."""
     os.environ[MODE_VAR] = cfg.mode.upper()
     os.environ['UMM_NODE'] = node_name(cfg)     # umm_cmd's 'from' (NAME@NODE)
+    # the confs in use: the console lists the agents that are not running
+    # and keeps capabilities in their .pids
+    os.environ['UMM_CONFIG'] = str(cfg.config_files[0].resolve())
+    if len(cfg.config_files) > 1:
+        os.environ['UMM_LOCAL_CONF'] = str(cfg.config_files[1].resolve())
+    else:
+        os.environ.pop('UMM_LOCAL_CONF', None)
     pw_file = _console_password_file(cfg)
     if pw_file:
         os.environ['UMM_CONSOLE_PASSWORD_FILE'] = pw_file

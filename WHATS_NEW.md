@@ -25,6 +25,14 @@ UMM Manager Guide, section 1.4, has the details.
   entry's message names now show in the parser, the send tool and the
   console without `--project`. Releases now include an empty `library`
   folder with a README.
+- **The web Agents page lists the agents that are not running.** Below
+  the running agents it names the ones in your configuration that are
+  not running (a few, and the rest a click away), so they no longer look
+  as if they do not exist. `/agents?agent=NAME` opens with that agent's
+  tab. The console keeps what each agent's messages are (in
+  `.pids/caps/`), ready for the UMM Manager to show them while it is
+  stopped, and only this machine's pages may show the console inside
+  theirs.
 - **The supervisor's node replies are positive, like every other
   reply.** NodeReport, the answer to NodeStatus, is now 12,114 (was
   -110), and NodeResult, the answer to NodeStart, NodeStop and

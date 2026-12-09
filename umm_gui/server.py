@@ -16,12 +16,13 @@ import asyncio
 import base64
 import json
 import logging
+import os
 import struct
 import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, List, Optional, Set
 
 if sys.platform == 'win32' and hasattr(sys.stdout, 'reconfigure'):
     try:
@@ -93,6 +94,78 @@ try:
         logger.warning("%s", _w)
 except Exception as _exc:
     logger.debug("library names not loaded: %s", _exc)
+
+
+# ── the confs runumm uses: agents that are not running, kept capabilities ──
+# runumm passes its confs in UMM_CONFIG and UMM_LOCAL_CONF (export_mode);
+# without them (the console started by hand), umm.conf beside umm_gui.
+_ROOT = Path(__file__).resolve().parents[1]
+CAP_KEEP_MAX = 256 * 1024
+_configured_cache: Dict[str, Any] = {'key': None, 'agents': []}
+
+
+def _conf_paths():
+    conf = Path(os.environ.get('UMM_CONFIG') or _ROOT / 'umm.conf')
+    local = os.environ.get('UMM_LOCAL_CONF')
+    local_p = Path(local) if local else conf.parent / 'umm.local.conf'
+    return conf, (local_p if local_p.exists() else None)
+
+
+def caps_dir() -> Path:
+    return _conf_paths()[0].parent / '.pids' / 'caps'
+
+
+def configured_agents() -> List[Dict[str, Any]]:
+    """The agents in the confs that run in the background with an mtype
+    (not the router, the console, nor the tools opened in a terminal)."""
+    conf, local = _conf_paths()
+    try:
+        key = tuple((str(p), p.stat().st_mtime) for p in (conf, local) if p)
+    except OSError:
+        return []
+    if _configured_cache['key'] == key:
+        return _configured_cache['agents']
+    out: List[Dict[str, Any]] = []
+    try:
+        if str(_ROOT) not in sys.path:
+            sys.path.insert(0, str(_ROOT))
+        from umm_ctl import parse_config
+        cfg = parse_config(conf, local)
+        for a in cfg.agents.values():
+            if a.is_router or a.foreground or a.module == 'umm_gui.server' or not a.agent_type:
+                continue
+            out.append({'name': a.name, 'display_name': a.display_name,
+                        'mtype': a.agent_type, 'library': getattr(a, 'library', None)})
+    except Exception as exc:
+        logger.debug("confs not read: %s", exc)
+    _configured_cache.update(key=key, agents=out)
+    return out
+
+
+def keep_capability(mtype: int, data: Optional[str]) -> None:
+    """An agent's capability as it last gave it, in .pids/caps/MTYPE.json,
+    so its messages can be shown while it is not running."""
+    if not data or mtype <= 0 or len(data) > CAP_KEEP_MAX:
+        return
+    try:
+        json.loads(data)
+        d = caps_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        path = d / f'{int(mtype)}.json'
+        if path.exists() and path.read_text(encoding='utf-8') == data:
+            return
+        tmp = path.with_suffix('.tmp')
+        tmp.write_text(data, encoding='utf-8')
+        os.replace(tmp, path)
+    except (OSError, ValueError) as exc:
+        logger.debug("capability %s not kept: %s", mtype, exc)
+
+
+def kept_capability(mtype: int) -> Optional[bytes]:
+    try:
+        return (caps_dir() / f'{int(mtype)}.json').read_bytes()
+    except OSError:
+        return None
 
 
 def parse_message_line(line: str):
@@ -646,6 +719,8 @@ class GUIServer:
                                            if m > 0}},
             "registrations": [],
             "msg_count":     0,
+            # the agents in the confs, so the Agents page can say which are not running
+            "configured":    configured_agents(),
             **self._who(session),
         }))
         try:
@@ -1056,6 +1131,7 @@ class GUIServer:
                 })
                 logger.info("capability: triggered=%s result=%s",
                             triggered, result[0] is not None)
+                keep_capability(target_mtype, result[0])
                 try:
                     fut = asyncio.run_coroutine_threadsafe(
                         ws.send(payload), self._loop)
@@ -1322,6 +1398,12 @@ class GUIServer:
                     ('Content-Length', str(len(content))),
                     ('Cache-Control',  'no-store, no-cache, must-revalidate'),
                 ]
+                if content_type.startswith('text/html'):
+                    # framed only by its own pages and this machine's (the UMM
+                    # Manager shows the Agents page's panels): not by any web
+                    # site, which could trick clicks on it
+                    hdrs.append(('Content-Security-Policy',
+                                 "frame-ancestors 'self' http://127.0.0.1:* http://localhost:*"))
                 if modern:
                     from websockets.http11 import Response
                     from websockets.datastructures import Headers
@@ -1406,6 +1488,15 @@ class GUIServer:
                 return html_response(b'<!DOCTYPE html><meta http-equiv="refresh" content="0; url=/agents">'
                                      b'<script>location.replace("/agents")</script>'
                                      b'<a href="/agents">The Agents page</a>')
+
+            elif path.startswith('/kept-capability/'):
+                # what an agent that is not running took when it last ran
+                try:
+                    body = kept_capability(int(path.split('/')[-1]))
+                except ValueError:
+                    body = None
+                # null when there is none yet (not 404: the page asks routinely)
+                return json_response(body or b'null')
 
             elif path.startswith('/capability/'):
                 try:
