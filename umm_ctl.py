@@ -1098,6 +1098,9 @@ def default_local_conf(path: Path) -> Path:
     return path.with_name(f"{path.stem}.local{path.suffix}")
 
 
+# Sections that belong to Notify's own settings file (notify.local.conf)
+NOTIFY_SECTIONS = ('recipient', 'email', 'ntfy', 'twilio')
+
 _MSG_SECTION = re.compile(r'^\[(startup|stop)\.([^\]\s]+)\]\s*(?:[#;].*)?$')
 
 
@@ -1236,6 +1239,13 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     env_id = os.environ.get('UMM_ROUTER_ID', '').strip()
     if env_id:
         cfg.router_id = env_id
+
+    # Notify's settings in the wrong file: a recipient or a mail service in
+    # umm.conf/umm.local.conf would be ignored, so it is refused with where it goes.
+    for section in cfg_parser.sections():
+        if section.split('.')[0] in NOTIFY_SECTIONS:
+            raise ValueError(f"[{section}] is a Notify setting: it goes in notify.local.conf "
+                             f"(copy notify.conf.example to it), not in umm.conf or umm.local.conf")
 
     for section in cfg_parser.sections():
         if not section.startswith('agent.'):

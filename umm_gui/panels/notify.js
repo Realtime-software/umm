@@ -63,7 +63,21 @@ UMM.panel({
       let st = {}; try { st = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
       const rs = Object.entries(st.recipients || {});
       const body = who.querySelector('tbody');
-      body.innerHTML = rs.length ? '' : `<tr><td colspan="4" class="hint">Nobody yet: add a [recipient.NAME] section to ${esc(st.settings || 'the settings file')}.</td></tr>`;
+      body.innerHTML = rs.length ? '' : `<tr><td colspan="4" class="hint">Nobody yet. Add a section like this for each person to
+        ${esc(st.settings || 'the settings file')} (Notify's own file, not umm.local.conf: on the UMM Manager's
+        Files page choose notify.local.conf), then restart Notify:
+        <pre class="mono" style="margin:6px 0">[recipient.me]
+email    = you@example.com
+ntfy     = umm-me-a-long-hard-to-guess-topic
+# phone  = +447700900123
+via      = email, ntfy
+per_hour = 10</pre>
+        The name after "recipient." is who a Notify message is sent to (here, "me"). Give an email address, an
+        <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a> topic (the one the phone app subscribes to),
+        a phone number for texts and calls, or any of these. "via" says which are used unless a message asks for
+        another; per_hour is the most that person gets in an hour.
+        Each way needs its service set up too, in the same file: an [email], [ntfy] or [twilio] section.
+        notify.conf.example in the UMM folder has them all, with notes.</td></tr>`;
       for (const [name, r] of rs) {
         body.appendChild(h(`<tr><td><b>${esc(name)}</b></td><td>${esc((r.via || []).join(', ') || '-')}</td>
           <td>${esc((r.can || []).filter(c => !(r.via || []).includes(c)).join(', ') || '-')}</td>

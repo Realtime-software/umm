@@ -22,6 +22,11 @@ UMM Manager Guide, section 1.4, has the details.
   under core in `runumm status` and on the Manager's Agents page. Add
   another... (or `runumm copy timer NAME MTYPE`) makes a timer of your own
   on another mtype.
+- **Setting up Notify is clearer.** With nobody to notify yet, its panel
+  shows an example recipient, what each line means and which file it goes
+  in (notify.local.conf). A recipient or mail service put in umm.conf or
+  umm.local.conf, where it would be ignored, is now refused with where it
+  belongs.
 
 ## 1.3.9 - 9 December 2026
 

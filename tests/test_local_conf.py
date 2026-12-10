@@ -192,6 +192,14 @@ class ConfigMistakeTest(unittest.TestCase):
         r = self.run_validate('[settings]\nrouter_id = 1.2\nrouter_id = 1.3\n')
         self.assertIn("'router_id' is set twice in [settings]", r.stdout + r.stderr)
 
+    def test_notify_settings_in_the_wrong_file(self):
+        # a recipient here would be ignored: say where it goes instead
+        r = self.run_validate('[recipient.me]\nemail = you@example.com\nvia = email\n')
+        self.assertEqual(r.returncode, 1)
+        out = r.stdout + r.stderr
+        self.assertIn('[recipient.me] is a Notify setting: it goes in notify.local.conf', out)
+        self.assertNotIn('Traceback', out)
+
     def test_no_section(self):
         r = self.run_validate('oops\n[settings]\n')
         self.assertIn('before the first [section] heading', r.stdout + r.stderr)
