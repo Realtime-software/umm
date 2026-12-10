@@ -997,7 +997,9 @@ class ParserModule:
             if not self._startup_cap_done:
                 return
         # Exclude-channel filter: skip channels the user wants hidden.
-        if self.exclude_channels and msg.channel in self.exclude_channels:
+        # (as documented, --channel N overrides it: you asked for those)
+        if (self.exclude_channels and not self.filter_channels
+                and msg.channel in self.exclude_channels):
             return
         self._msg_count += 1
         when  = datetime.datetime.now()
@@ -1343,7 +1345,8 @@ def _main() -> None:
                    help='Also show channel 8 (SERVICE): the housekeeping queries '
                         'that runumm, the Manager and the console send every few '
                         'seconds (ListAgents, AgentStatus, NodeStatus) and their '
-                        'answers. Hidden unless this or --channel 8 is given.')
+                        'answers. Hidden unless this or --channel is given '
+                        '(--channel 0 or --channel 8).')
     p.add_argument('--show-channel', action='store_true', default=False,
                    help='(No longer needed: every line shows its channel. '
                         'Kept so older commands still work.)')
@@ -1416,9 +1419,11 @@ def _main() -> None:
         filter_mtypes    = args.mtypes,
         filter_subtype   = args.subtype,
         filter_channels  = args.channels,
-        # housekeeping on SERVICE is hidden unless asked for
+        # housekeeping on SERVICE is hidden unless asked for: --show-service,
+        # or any --channel (--channel 0 is every channel, 8 included)
         exclude_channels = args.exclude_channels + (
-            [] if args.show_service or 8 in args.exclude_channels else [8]),
+            [] if args.show_service or args.channels
+            or 8 in args.exclude_channels else [8]),
         record_file      = args.record,
         show_hex         = args.show_hex,
         show_flags       = args.show_flags,

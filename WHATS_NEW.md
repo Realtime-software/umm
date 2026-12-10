@@ -12,6 +12,13 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- **Send can send on any channel.** A third number after mtype,subtype
+  gives the channel: `20,1,3 Char "hello"` goes on channel 3, on the
+  command line, at the `umm>` prompt and in script files. Without it,
+  channel 1 as before.
+- **Fixed: the parser's --channel 0 still hid channel 8.** Any --channel
+  now shows the channels asked for, 8 included.
+
 - **The console's log shows each message's channel.** A column beside
   the time gives its number and name (8 Service), or just the number
   with numbers on; App, the usual one, is dimmed. The parser has the same
