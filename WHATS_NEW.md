@@ -12,6 +12,10 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- **The console's log shows each message's channel.** A column beside
+  the time names it (App, Meta, Bridge, Service) or numbers it (ch 8),
+  in both modes; App, the usual one, is dimmed.
+
 - **The console's empty log says whether it is connected.** Until the
   first message it showed "connect to a router to see traffic" even
   after connecting by itself; it now says "connecting to the router",

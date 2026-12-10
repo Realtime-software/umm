@@ -85,7 +85,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 .tg{font-size:11px;padding:2px 7px;border-radius:4px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text2);cursor:pointer}
 .tg.on{background:var(--accent-bg);color:var(--accent);border-color:var(--accent)}
 #log{flex:1;overflow-y:auto;font-family:var(--mono);font-size:11.5px}
-.le{display:grid;grid-template-columns:70px 220px 36px 1fr;gap:0 8px;padding:3px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;align-items:baseline}
+.le{display:grid;grid-template-columns:70px 64px 220px 36px 1fr;gap:0 8px;padding:3px 14px;border-bottom:0.5px solid var(--border);cursor:pointer;align-items:baseline}
 .le:hover{background:var(--surface2)}.le.sel{background:var(--info-bg)}
 .lts{color:var(--text3);font-size:10.5px}
 .lty{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -93,6 +93,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
 .lty.t102{color:var(--danger)}
 .lty.t1{color:var(--text3)}
 .lr{color:var(--text3);font-size:10px}
+.lch{color:var(--text3);font-size:10.5px;white-space:nowrap}
+.lch.c1{opacity:.6}
 .ll{color:var(--text2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .det{border-top:0.5px solid var(--border);background:var(--surface2);flex-shrink:0;max-height:160px;overflow-y:auto;font-family:var(--mono);font-size:11px}
 .dh{padding:5px 14px;font-size:10px;font-weight:500;text-transform:uppercase;letter-spacing:.06em;color:var(--text3);border-bottom:0.5px solid var(--border);background:var(--surface);display:flex;justify-content:space-between}
@@ -396,6 +398,12 @@ if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementBy
 const MN={[-4]:'Heartbeat',[-3]:'Meta',[-2]:'Debug',[-1]:'Confirm',0:'NULL',1:'UMM',2:'Timer',3:'Command',4:'Metadata',5:'FSM',6:'FileSend',7:'FileRecv',8:'Database',9:'MicroBill',10:'TypeDir',11:'Bridge',12:'Supervisor',13:'GUI',100:'Sensor',101:'Actuator',102:'Alarm',103:'Process',104:'Console'};
 // Channel names (channel field in header, replacing negative mtype convention)
 const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+// a log line's channel: 'ch 8' with numbers, 'Service' with names; channel 1
+// (the app bus, most messages) dimmed so the others stand out
+function chCell(d){
+  const ch=d.channel||1, name=CH_NAME[ch]||('ch '+ch);
+  return `<span class="lch c${ch}" title="channel ${ch}: ${name}">${showNames?name:'ch '+ch}</span>`;
+}
 let showNames=true;  // toggle between names and raw numbers
 const SN={
   '-1':'Version',
@@ -863,11 +871,8 @@ function appendLog(d){
   const div=document.createElement('div');div.className='le new';div.dataset.d=JSON.stringify(d);
   const mn = showNames ? (d.mtype_name||MN[d.mtype]||String(d.mtype)) : String(d.mtype);
   const sn = showNames ? (d.subtype_name||snName(d.mtype,d.subtype,d.channel||1)) : String(d.subtype);
-  const ch = d.channel||1;
-  const typeLabel = showNames
-    ? (ch>1 ? `${CH_NAME[ch]||'ch'+ch}/${mn}(${d.mtype}),${sn}` : `${mn}(${d.mtype}),${sn}`)
-    : `${d.mtype},${d.subtype}`;
-  div.innerHTML=`<span class="lts">${d.ts}</span> <span class="lty t${d.mtype}">${typeLabel}</span> <span class="lr">#${d.reg_id}</span> <span class="ll">${tlvStr(d.tlvs)}</span>`;
+  const typeLabel = showNames ? `${mn}(${d.mtype}),${sn}` : `${d.mtype},${d.subtype}`;
+  div.innerHTML=`<span class="lts">${d.ts}</span> ${chCell(d)} <span class="lty t${d.mtype}">${typeLabel}</span> <span class="lr">#${d.reg_id}</span> <span class="ll">${tlvStr(d.tlvs)}</span>`;
   div.addEventListener('click',()=>selLog(div,d));
   // Apply current display filter immediately
   const fm=document.getElementById('fm').value.trim();
@@ -1421,6 +1426,8 @@ document.getElementById('togN').onclick=function(){
       const typeLabel=showNames?`${mn}(${d.mtype}),${sn}`:`${d.mtype},${d.subtype}`;
       const lty=el.querySelector('.lty');
       if(lty)lty.textContent=typeLabel;
+      const lch=el.querySelector('.lch');
+      if(lch)lch.outerHTML=chCell(d);
     }catch(e){}
   });
 };
