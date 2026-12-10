@@ -14,7 +14,9 @@ UMM Manager Guide, section 1.4, has the details.
 
 - **The console's log shows each message's channel.** A column beside
   the time gives its number and name (8 Service), or just the number
-  with numbers on; App, the usual one, is dimmed.
+  with numbers on; App, the usual one, is dimmed. The parser has the same
+  column, just before the type, in place of the "Service/" prefix and
+  the "ch=8" after it; --show-channel is no longer needed.
 
 - **The console's empty log says whether it is connected.** Until the
   first message it showed "connect to a router to see traffic" even

@@ -227,6 +227,11 @@ def load_parser_config(path, rules: Optional[dict] = None):
 
 # ── message formatter ─────────────────────────────────────────────────────────
 
+
+# Channel names, as the console's log shows them ("8 Service")
+CHANNEL_NAMES = {1: 'App', 2: 'Confirm', 3: 'Debug', 4: 'Meta', 5: 'Heartbeat',
+                 6: 'Supervisor', 7: 'Bridge', 8: 'Service', 128: 'Sim'}
+
 class MessageFormatter:
     """
     Formats a UMMMsg as human-readable text.
@@ -245,6 +250,7 @@ class MessageFormatter:
     # Width of the "src (id(name))" column.  Senders longer than this are
     # truncated (with an ellipsis inside the name) so columns stay aligned.
     SRC_WIDTH = 24
+    CH_WIDTH  = 12      # "6 Supervisor"
 
     @staticmethod
     def _fit_src(rid: int, aid: int, name: str, width: int) -> str:
@@ -310,28 +316,24 @@ class MessageFormatter:
             aname = self.agent_names.get(aid, '')
         sender  = self._fit_src(rid, aid, aname, self.SRC_WIDTH)
 
+        # the channel has its own column, as in the console's log: its
+        # number, and its name unless numbers are on ("8 Service", "8")
+        ch_name = CHANNEL_NAMES.get(msg.channel, '')
+        ch_str = (f"{msg.channel} {ch_name}" if ch_name and not raw_mode
+                  else str(msg.channel))
         if raw_mode:
             type_str = f"{msg.mtype},{msg.subtype}"
         else:
-            if msg.channel > 1:
-                from umm.core.messages import Channel as _CH
-                ch_names = {2:'Confirm', 3:'Debug', 4:'Meta', 5:'Heartbeat',
-                            6:'Supervisor', 7:'Bridge', 8:'Service'}
-                ch_label = ch_names.get(msg.channel, f'ch{msg.channel}')
-                sub_name = self.names.full_name(msg.mtype, msg.subtype,
-                                                channel=msg.channel)
-                type_str = f"{ch_label}/{sub_name}"
-            else:
-                type_str = self.names.full_name(msg.mtype, msg.subtype)
+            type_str = self.names.full_name(msg.mtype, msg.subtype,
+                                            channel=msg.channel)
 
         self._msg_kind = (msg.mtype, msg.subtype)
         tlv_str = self._format_tlvs(msg.tdata, show_hex, show_json, raw_mode)
 
-        parts = [f'"{ts}"', f'{sender:{self.SRC_WIDTH}s}', f'{type_str:32s}']
+        parts = [f'"{ts}"', f'{sender:{self.SRC_WIDTH}s}',
+                 f'{ch_str:{self.CH_WIDTH}s}', f'{type_str:32s}']
         if show_reg:
             parts.append(f'reg={msg.reg_id}')
-        if show_channel or msg.channel != 1:
-            parts.append(f'ch={msg.channel}')
         if show_flags and msg.flags:
             parts.append(self._format_flags(msg.flags))
         if tlv_str:
@@ -409,12 +411,13 @@ class MessageFormatter:
     @staticmethod
     def heading(show_reg: bool = False) -> str:
         """Return a column heading line matching format() output."""
-        ts_col    = f'{"timestamp":24s}'
+        ts_col    = f'{"timestamp":21s}'     # '"Thu Dec 10 22:50:57"'
         src_col   = f'{"src (id(name))":{MessageFormatter.SRC_WIDTH}s}'
-        type_col  = f'{"mtype,subtype":30s}'
+        ch_col    = f'{"channel":{MessageFormatter.CH_WIDTH}s}'
+        type_col  = f'{"mtype,subtype":32s}'
         if show_reg:
-            return f'  {ts_col}  {src_col}  {type_col}  reg  tlv data'
-        return f'  {ts_col}  {src_col}  {type_col}  tlv data'
+            return f'{ts_col}  {src_col}  {ch_col}  {type_col}  reg  tlv data'
+        return f'{ts_col}  {src_col}  {ch_col}  {type_col}  tlv data'
 
     @staticmethod
     def separator() -> str:
@@ -1342,8 +1345,8 @@ def _main() -> None:
                         'seconds (ListAgents, AgentStatus, NodeStatus) and their '
                         'answers. Hidden unless this or --channel 8 is given.')
     p.add_argument('--show-channel', action='store_true', default=False,
-                   help='Always show the channel number on every message '
-                        '(auto-enabled when --channel is specified)')
+                   help='(No longer needed: every line shows its channel. '
+                        'Kept so older commands still work.)')
     p.add_argument('--record',   default=None, metavar='FILE',
                    help='Record all messages to a JSON-lines file for later replay '
                         'via: python3 -m umm.tools.send --replay FILE')
