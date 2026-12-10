@@ -2744,6 +2744,15 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
         print(f"  {CYAN}── {group_name} ──{RESET}")
         for agent in group_agents:
             show_agent(agent)
+        if group_name == 'core' and not target:
+            # the timer and type directory, which the supervisor starts
+            for sv in supervisor_services(cfg):
+                st = sv['state']
+                colour = GREEN if st == 'running' else ''
+                pid_str = f"PID {sv['pid']}" if st == 'running' else '       '
+                mt_str = f"  mtype={sv['mtype']}" if sv['mtype'] else ''
+                print(f"  {sv['display_name']:<22} {colour}{st:<7}{RESET}  {pid_str}  "
+                      f"{sv['module']}{mt_str}  [by the supervisor]")
         print()
 
     if ungrouped:
@@ -2807,6 +2816,87 @@ def _group_data(cfg: Config, name: str) -> dict:
             'stop_messages': len(gdef.stop_lines()) if gdef else 0}
 
 
+# The services the supervisor starts from supervisor.conf (the core timer and
+# the type directory) are not agents of umm.conf, but they run with core: status
+# and the Manager show them there, and runumm copy can make another of one.
+SERVICE_MTYPES = {'umm.modules.timer': 2, 'umm.modules.typedir': 10}
+SERVICE_NAMES = {'umm.modules.timer': 'Timer', 'umm.modules.typedir': 'TypeDirectory'}
+_START_LINE = re.compile(r"""^\s*start\s+(["'])(.+?)\1\s*(.*)$""", re.I)
+
+
+def _supervisor_conf(cfg: Config) -> Optional[Path]:
+    """The supervisor.conf the supervisor reads (its --config), if it has one."""
+    sup = next((a for a in cfg.agents.values() if a.module == 'umm.modules.supervisor'), None)
+    if sup is None:
+        return None
+    p = Path('supervisor.conf')
+    for i, opt in enumerate(sup.options):
+        if opt == '--config' and i + 1 < len(sup.options):
+            p = Path(sup.options[i + 1])
+            break
+    return p if p.is_absolute() else Path(__file__).resolve().parent / p
+
+
+def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> List[dict]:
+    """The UMM modules supervisor.conf starts (Start "python3 -m umm.modules.X
+    ... --name N"), each as status shows an agent, with service = True, in
+    core; running when a process of that module and name is on this router's
+    port.  The console (a script) and one-off tools are left out.  procs: the
+    UMM processes, if already listed; [] skips looking (no state)."""
+    path = _supervisor_conf(cfg)
+    try:
+        lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path else []
+    except OSError:
+        return []
+    import shlex
+    out: List[dict] = []
+    for raw in lines:
+        m = _START_LINE.match(raw)
+        if not m:
+            continue
+        try:
+            words = shlex.split(m.group(2))
+        except ValueError:
+            continue
+        if '-m' not in words:
+            continue
+        i = words.index('-m')
+        module = words[i + 1] if i + 1 < len(words) else ''
+        if not module.startswith('umm.modules.'):
+            continue
+        rest, name, opts, j = words[i + 2:], None, [], 0
+        while j < len(rest):
+            if rest[j] in ('--router', '--port', '--name') and j + 1 < len(rest):
+                if rest[j] == '--name':
+                    name = rest[j + 1]
+                j += 2
+                continue
+            opts.append(rest[j])
+            j += 1
+        name = name or module.rsplit('.', 1)[-1]
+        if name in cfg.agents or any(x['name'] == name for x in out):
+            continue
+        flags = m.group(3).upper().split()
+        out.append({'name': name, 'display_name': SERVICE_NAMES.get(module, _display_from(name)),
+                    'module': module, 'groups': ['core'], 'after': 'supervisor', 'manual': False,
+                    'mtype': SERVICE_MTYPES.get(module),
+                    'restart': 'always' if ('C' in flags or 'E' in flags) else 'never',
+                    'router': False, 'binary': False, 'identity': None, 'foreground': False,
+                    'supervisor': False, 'copy_of': None, 'library': None,
+                    'service': True, 'options': opts,
+                    'state': 'stopped', 'pid': None, 'since': None, 'exit': None})
+    if out and procs != []:
+        procs = _list_umm_processes() if procs is None else procs
+        port = re.compile(rf"--port\s+{int(cfg.port)}(\s|$)")
+        for x in out:
+            named = re.compile(rf"--name\s+{re.escape(x['name'])}(\s|$)")
+            pid = next((p for p, c in procs if f"-m {x['module']}" in c
+                        and named.search(c) and port.search(c)), None)
+            if pid:
+                x.update(state='running', pid=pid)
+    return out
+
+
 def mode_data(cfg: Config) -> dict:
     local = cfg.gui_host in ('localhost', '127.0.0.1', '::1')
     return {'mode': cfg.mode, 'variable': MODE_VAR,
@@ -2841,6 +2931,8 @@ def status_data(cfg: Config) -> dict:
             'mode': mode_data(cfg),
             'agents': [_agent_data(a) for a in cfg.agents.values()],
             'groups': [_group_data(cfg, g) for g in _all_groups(cfg)],
+            # the timer and type directory: started by the supervisor, with core
+            'services': supervisor_services(cfg),
             'bridges': [{'name': b.name, 'router_b': _bridge_target(cfg, b)}
                         for b in cfg.agents.values() if b.module == 'umm.modules.bridge']}
 
@@ -3424,6 +3516,16 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
         return 2
     name, mtype = args
     src = cfg.agents.get(source)
+    services = supervisor_services(cfg, procs=[])
+    if src is None:
+        # one of the supervisor's services (the timer): another of its module
+        sv = next((x for x in services if source in (x['name'], x['display_name'])), None)
+        if sv is not None:
+            import types
+            src = types.SimpleNamespace(module=sv['module'], options=sv['options'], binary=False,
+                                        foreground=False, restart='on-failure', restart_delay=3.0,
+                                        python=None, is_router=False)
+            source = sv['name']
     if src is None:
         err(f"No agent named {source!r}")
         return 1
@@ -3433,7 +3535,7 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
     if not COPY_NAME.match(name):
         err(f"{name!r}: a name of lower-case letters, digits and -, starting with a letter")
         return 1
-    if name in cfg.agents:
+    if name in cfg.agents or any(x['name'] == name for x in services):
         err(f"There is already an agent named {name}")
         return 1
     try:

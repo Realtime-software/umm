@@ -17,6 +17,11 @@ UMM Manager Guide, section 1.4, has the details.
   after connecting by itself; it now says "connecting to the router",
   "connected: messages show here as they pass", or "not connected to the
   router".
+- **The timer shows in the Manager.** The core timer and the type
+  directory, which the supervisor starts from supervisor.conf, are listed
+  under core in `runumm status` and on the Manager's Agents page. Add
+  another... (or `runumm copy timer NAME MTYPE`) makes a timer of your own
+  on another mtype.
 
 ## 1.3.9 - 9 December 2026
 

@@ -1,0 +1,108 @@
+"""
+The services the supervisor starts from supervisor.conf (the core timer and
+the type directory) are shown with core, and another of one can be added.
+
+    python3 -m unittest tests.test_supervisor_services -v
+
+- runumm status (and --json status, which the Manager reads) lists each
+  Start "python3 -m umm.modules.X ... --name N" line as a service in core,
+  with its usual mtype, running when a process of that module and name is
+  on this router's port; the console and one-off tools are left out.
+- runumm copy takes a service as its source: another timer, with its own
+  name and mtype, as an agent of umm.local.conf.
+"""
+
+import io
+import shutil
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+import umm_ctl  # noqa: E402
+
+CONF = """
+[settings]
+port = 59871
+
+[agent.router]
+module = umm.router
+after  = manual
+group  = core
+
+[agent.supervisor]
+module  = umm.modules.supervisor
+group   = core
+after   = router
+options = --config {d}/supervisor.conf
+
+[agent.tanktimer]
+module = umm.modules.timer
+type   = 5050
+after  = manual
+"""
+
+SUPERVISOR = """
+# the standard services
+Start "python3 -m umm.modules.timer --router {router} --port {port} --name timer"  E
+Start "python3 -m umm.modules.typedir --router {router} --port {port} --name typedir"  C
+# Start "python3 -m umm.modules.database --name database"  E
+Start "python3 umm_gui/server.py --router {router} --port {port} --gui-port {gui_port}"
+Start "python3 -m umm.tools.send --file init.conf --router {router} --port {port}"
+"""
+
+
+class SupervisorServicesTest(unittest.TestCase):
+    def setUp(self):
+        self.d = Path(tempfile.mkdtemp(prefix='ummsvc'))
+        self.addCleanup(shutil.rmtree, self.d, ignore_errors=True)
+        (self.d / 'umm.conf').write_text(CONF.format(d=self.d))
+        (self.d / 'supervisor.conf').write_text(SUPERVISOR)
+        self.cfg = umm_ctl.parse_config(self.d / 'umm.conf')
+
+    def test_services_listed_with_core(self):
+        sv = umm_ctl.supervisor_services(self.cfg, procs=[])
+        self.assertEqual([(x['name'], x['display_name'], x['module'], x['mtype'], x['restart'])
+                          for x in sv],
+                         [('timer', 'Timer', 'umm.modules.timer', 2, 'always'),
+                          ('typedir', 'TypeDirectory', 'umm.modules.typedir', 10, 'always')])
+        self.assertTrue(all(x['service'] and x['groups'] == ['core'] and x['state'] == 'stopped'
+                            for x in sv))
+
+    def test_running_is_this_routers_process(self):
+        py = '/usr/bin/python3 -m '
+        procs = [(101, py + 'umm.modules.timer --router localhost --port 5300 --name timer'),
+                 (102, py + 'umm.modules.timer --router localhost --port 59871 --name timer'),
+                 (103, py + 'umm.modules.typedir --router localhost --port 59871 --name other')]
+        sv = {x['name']: x for x in umm_ctl.supervisor_services(self.cfg, procs=procs)}
+        self.assertEqual((sv['timer']['state'], sv['timer']['pid']), ('running', 102))
+        self.assertEqual(sv['typedir']['state'], 'stopped', 'another name is not it')
+
+    def test_in_status(self):
+        st = umm_ctl.status_data(self.cfg)
+        self.assertEqual([x['name'] for x in st['services']], ['timer', 'typedir'])
+        out = io.StringIO()
+        with redirect_stdout(out):
+            umm_ctl.cmd_status(self.cfg, None)
+        self.assertIn('Timer', out.getvalue())
+        self.assertIn('[by the supervisor]', out.getvalue())
+
+    def test_another_timer_from_the_service(self):
+        with redirect_stdout(io.StringIO()):
+            r = umm_ctl.cmd_copy(self.cfg, 'timer', ['timer-2', '5060'])
+        self.assertEqual(r, 0)
+        cfg = umm_ctl.parse_config(self.d / 'umm.conf', self.d / 'umm.local.conf')
+        a = cfg.agents['timer-2']
+        self.assertEqual((a.module, a.agent_type, a.copy_of, a.is_manual),
+                         ('umm.modules.timer', 5060, 'timer', True))
+        # not a name the supervisor's services have, nor a used mtype
+        with redirect_stdout(io.StringIO()):
+            self.assertNotEqual(umm_ctl.cmd_copy(cfg, 'timer', ['typedir', '5061']), 0)
+            self.assertNotEqual(umm_ctl.cmd_copy(cfg, 'timer', ['timer-3', '5050']), 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

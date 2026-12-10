@@ -641,6 +641,18 @@ function freeMtype(from) {
   while (used.has(n)) n++;
   return n;
 }
+// The supervisor's own services (supervisor.conf: the timer, the type
+// directory) join core's card: it starts and stops them with UMM, and Add
+// another makes a copy of one that is an agent like any other.
+function withServices(s) {
+  if (!s || !s.services || !s.agents) return s;
+  const have = new Set(s.agents.map(a => a.name));
+  const sv = s.services.filter(x => !have.has(x.name));
+  s.agents = s.agents.concat(sv);
+  const core = (s.groups || []).find(g => g.name === 'core');
+  if (core) core.agents = core.agents.concat(sv.map(x => x.name));
+  return s;
+}
 function copyDialog(name) {
   const a = S.agents.find(x => x.name === name); if (!a) return;
   let base = name.replace(/-?\d+$/, ''), n = 2;
@@ -1082,7 +1094,8 @@ function sidePanel() {
     <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
     ${a.exit ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(exitText(a.exit))}</div>` : ''}
     <div class="row" style="margin:12px 0">
-      ${fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
+      ${a.service ? `<span class="hint">The supervisor starts it with UMM (from supervisor.conf) and stops it with UMM.
+        For one of your own, on another mtype, use Add another below.</span>` : fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
         ${running ? `<button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${b ? 'disabled' : ''}>Stop</button>` : ''}
         <span class="hint">It runs in a terminal window of its own.</span>
       </div>
@@ -1105,7 +1118,7 @@ function sidePanel() {
     <div class="kv">
       <b>Groups</b><span>${a.groups.length ? a.groups.map(esc).join(', ') : '-'}</span>
       <b>mtype</b><span>${a.mtype == null ? '-' : a.mtype}</span>
-      <b>Starts</b><span>${a.manual ? 'when asked (manual)' : a.after && a.after !== '-' ? 'with UMM, after ' + esc(a.after) : 'with UMM'}</span>
+      <b>Starts</b><span>${a.service ? 'with UMM, by the supervisor' : a.manual ? 'when asked (manual)' : a.after && a.after !== '-' ? 'with UMM, after ' + esc(a.after) : 'with UMM'}</span>
       <b>Restart</b><span>${esc(a.restart || 'never')}</span>
       ${a.pid ? `<b>PID</b><span class="mono">${a.pid}</span>` : ''}
     </div>
@@ -1116,7 +1129,7 @@ function sidePanel() {
         <button class="btn sm d" data-uncopy="${esc(a.name)}" ${running || b ? 'disabled' : ''}>Remove</button></p>` : ''}
     ${!a.router && !a.supervisor && !a.library && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
         <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
-    ${a.groups.length && !a.router && !a.supervisor ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
+    ${a.groups.length && !a.router && !a.supervisor && !a.service ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
   if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
   const had = document.activeElement && document.activeElement.id === 'topts';
@@ -1499,7 +1512,7 @@ document.addEventListener('dblclick', e => {
 });
 
 async function refresh() {
-  try { S = await api('/api/status'); render(); }
+  try { S = withServices(await api('/api/status')); render(); }
   catch (e) { if (/not allowed/.test(e.message)) { $('main').innerHTML =
     '<div class="empty">Open the Manager from the address it printed when it started.</div>'; return 'stop'; }
     toast(e.message); }
