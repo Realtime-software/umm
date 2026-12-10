@@ -90,6 +90,17 @@ h1{font-size:17px;font-weight:600;margin-bottom:2px}
 .pill.on{background:var(--accent-bg);color:var(--accent)}
 .pill.warn{background:var(--warn-bg);color:var(--warn)}
 details.raw{margin-top:4px}
+.msgs{margin-top:14px}
+.msgs>summary{cursor:pointer;font-size:13px;font-weight:600;list-style-position:inside}
+.msgs>summary .st{font-family:var(--mono);font-size:11px;color:var(--text3);font-weight:400;margin-left:6px}
+.msgs h4{font-size:12px;font-weight:600;margin:12px 0 4px;color:var(--text2)}
+.msgs .m{padding:7px 0;border-bottom:0.5px solid var(--border)}
+.msgs .m:last-child{border-bottom:none}
+.msgs .m b{font-weight:600;font-size:12.5px}
+.msgs .m code.n{font-size:11px;color:var(--text3);margin-left:6px}
+.msgs .m .d{font-size:12px;color:var(--text2);margin:2px 0 3px;line-height:1.45}
+.msgs .m ul{margin:2px 0 3px 18px;font-size:11.5px;color:var(--text2)}
+.msgs .m .ex{font-family:var(--mono);font-size:11px;background:var(--surface2);border-radius:4px;padding:2px 6px;display:inline-block;margin-top:2px;user-select:all}
 details.raw summary{cursor:pointer;font-size:12px;color:var(--text2);margin:8px 0}
 mark{background:var(--warn-bg);color:var(--text);border-radius:3px;padding:0 2px}
 .toast{position:fixed;right:16px;bottom:16px;background:var(--surface);border:0.5px solid var(--border2);border-radius:8px;padding:8px 12px;font-size:12px;box-shadow:0 4px 14px rgba(0,0,0,.12);max-width:420px}
@@ -367,6 +378,7 @@ async function showStopped(c) {
   ctx.subscribe = async () => null;
   genericPanel(ctx);
   box.querySelectorAll('input,select,textarea,button').forEach(x => { x.disabled = true; });
+  el.appendChild(messagesCard({name: c.name, mtype: c.mtype}, cap));
 }
 // the Manager changes the agent shown without loading the page again
 window.addEventListener('message', e => {
@@ -562,6 +574,76 @@ function select(agent) {
   ctx.handles = panel ? panel.handles || [] : [];
   try { (panel ? panel.render : genericPanel)(ctx); }
   catch (e) { console.error(e); el.appendChild(h(`<div class="empty">This panel failed: ${esc(e.message)}</div>`)); }
+  el.appendChild(messagesCard(agent, ctx.cap));
+}
+
+// ── its messages: what it takes and sends, from its capability ───────────────
+// The same as the console's Capability tab, under every agent's tab, so that
+// nobody has to know to go there.  Open until it is closed once (remembered).
+
+const MSG_HOUSEKEEPING = new Set(['GetCapability', 'GetVersion', 'SetDebug', 'Shutdown',
+                                  'CapabilityResponse', 'VersionResponse']);
+const EXAMPLE_VALUE = {Int: '0', UInt: '0', Short: '0', UShort: '0', Float: '0.0', Bool: 'true',
+                       Char: '"text"', UTime: '21:00', Msg: 'Msg{mtype,subtype ...}', JSON: '"{}"'};
+
+function fieldLabel(t) {
+  const type = FIELD_TYPES[t.type_id] || t.name;
+  const meta = t.meta ? ((metaNames[t.type_id] || {})[t.meta] || t.meta) : '';
+  return {type, label: `${type}${meta !== '' ? `[${meta}]` : ''}`};
+}
+
+function messagesCard(agent, cap) {
+  let open = true;
+  try { open = localStorage.getItem('ummMsgsOpen') !== '0'; } catch (e) {}
+  const name = agent.name;
+  const box = h(`<details class="card msgs"${open ? ' open' : ''}><summary>Messages: what ${esc(name)} takes and sends
+    <span class="st">mtype ${agent.mtype}</span></summary></details>`);
+  box.addEventListener('toggle', () => { try { localStorage.setItem('ummMsgsOpen', box.open ? '1' : '0'); } catch (e) {} });
+  if (!cap) {
+    box.appendChild(h(`<p class="d">${esc(name)} has not described its messages, so there is no list for it.</p>`));
+    return box;
+  }
+  const subs = (cap.subtypes || []).filter(s => s.subtype > 0 && !MSG_HOUSEKEEPING.has(s.name));
+  const nameOf = Object.fromEntries((cap.subtypes || []).map(s => [s.subtype, s.name]));
+  box.appendChild(h(`<p class="d">Send one from the Send box on this page, the console's Send tab or the send tool:
+    <code>mtype,subtype</code> then its fields, as in the examples. The names work as well as the numbers.</p>`));
+  const fields = (tlvs) => tlvs && tlvs.length ? `<ul>${tlvs.map(t => {
+      const {label} = fieldLabel(t);
+      // a description that starts by naming the field again ("UTime[start]: when ...") need not
+      let d = String(t.description || t.name || '');
+      if (d.startsWith(label + ':')) d = d.slice(label.length + 1).trim();
+      return `<li><code>${esc(label)}</code> ${esc(d)}${t.required === false ? ' (optional)' : ''}`
+           + `${t.unit ? ` [${esc(t.unit)}]` : ''}${t.choices && t.choices.length ? `: ${t.choices.map(c => `<code>${esc(c)}</code>`).join(', ')}` : ''}</li>`;
+    }).join('')}</ul>` : '';
+  const example = (s) => {
+    const parts = [`${agent.mtype},${s.subtype}`];
+    // its needed fields; when every field is optional, the first of them
+    const all = s.input_tlvs || [], needed = all.filter(t => t.required !== false);
+    for (const t of needed.length ? needed : all.slice(0, 1)) {
+      const {type, label} = fieldLabel(t);
+      const v = t.default != null ? String(t.default) : (t.choices && t.choices.length ? t.choices[0] : (EXAMPLE_VALUE[type] || '?'));
+      parts.push(`${label} ${type === 'Char' && t.default != null ? '"' + v + '"' : v}`);
+    }
+    return parts.join(' ');
+  };
+  const row = (s, takes) => {
+    // what it answers with, or answers, unless the description says so already
+    const other = s.response_subtype != null ? nameOf[s.response_subtype] || String(s.response_subtype)
+                : s.responds_to != null ? nameOf[s.responds_to] || String(s.responds_to) : null;
+    const reply = !other || (s.description || '').includes(other) ? ''
+                : s.response_subtype != null ? `It answers with <code>${esc(other)}</code>.` : `The answer to <code>${esc(other)}</code>.`;
+    return `<div class="m"><b>${esc(s.name || 'Subtype ' + s.subtype)}</b><code class="n">${agent.mtype},${s.subtype}</code>
+      ${s.description || reply ? `<div class="d">${esc(s.description || '')} ${reply}</div>` : ''}
+      ${fields(takes ? s.input_tlvs : (s.output_tlvs && s.output_tlvs.length ? s.output_tlvs : s.input_tlvs))}
+      ${takes ? `<div><span class="ex" title="Select to copy">${esc(example(s))}</span></div>` : ''}
+</div>`;
+  };
+  const ins = subs.filter(s => s.direction === 'in'), outs = subs.filter(s => s.direction !== 'in');
+  if (ins.length) { box.appendChild(h(`<h4>It takes (${ins.length})</h4>`)); for (const s of ins) box.appendChild(h(row(s, true))); }
+  if (outs.length) { box.appendChild(h(`<h4>It sends (${outs.length})</h4>`)); for (const s of outs) box.appendChild(h(row(s, false))); }
+  if (!ins.length && !outs.length) box.appendChild(h(`<p class="d">It describes no messages of its own.</p>`));
+  box.appendChild(h(`<p class="d" style="margin-top:8px">Like every agent, it also answers GetCapability, GetVersion, SetDebug and Shutdown.</p>`));
+  return box;
 }
 
 // ── the generic panel, built from the capability ────────────────────────────

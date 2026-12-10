@@ -241,6 +241,15 @@ class ConfsAndKeptCapabilitiesTest(unittest.TestCase):
         self.assertIn("QUERY.get('embed') === '1'", page)
         self.assertIn('/kept-capability/', page)
 
+    def test_every_tab_lists_its_messages(self):
+        # what an agent takes and sends, under its own panel too, running or
+        # stopped, so nobody has to know to look in the console's Capability tab
+        page = (ROOT / 'umm_gui' / 'agents.html').read_text(encoding='utf-8')
+        self.assertIn('function messagesCard(agent, cap)', page)
+        self.assertIn('el.appendChild(messagesCard(agent, ctx.cap));', page)
+        self.assertIn('el.appendChild(messagesCard({name: c.name, mtype: c.mtype}, cap));', page)
+        self.assertIn("localStorage.setItem('ummMsgsOpen'", page)
+
 
 if __name__ == '__main__':
     unittest.main()
