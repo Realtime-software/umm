@@ -1221,7 +1221,7 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
             parser.raw_mode = parts[0] == 'numbers'
         if parser._redraw_on_resize:
             parser.redraw()         # the lines on screen, in the new form
-        print(f"  ── now showing {'numbers (5500,101  Int[1100])' if parser.raw_mode else 'names (Radio,AudioChunk  Int[seq])'}"
+        print(f"  ── now showing {'numbers' if parser.raw_mode else 'names'}"
               f" — r switches back ──", flush=True)
         return
 
