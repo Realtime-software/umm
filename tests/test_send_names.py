@@ -66,7 +66,14 @@ class ChannelNamesTest(unittest.TestCase):
         self.assertEqual(n.full_name(9300, 102), 'PiCmd,Started')
         self.assertEqual(n.full_name(9300, 102, channel=7), 'PiCmd,Started')
         self.assertEqual(n.full_name(9300, 77, channel=7), 'PiCmd,77')
-        self.assertEqual(n.full_name(9300, 1, channel=4), 'PiCmd,Ping')    # control tables first
+        # the channel's own names are only for its system messages: an
+        # application message there keeps its own (20,1 on channel 3 is not
+        # a DebugMsg), while the heartbeat's Ping is still a Ping
+        self.assertEqual(n.full_name(9300, 1, channel=4), 'PiCmd,1')
+        self.assertEqual(n.full_name(9300, 1, channel=3), 'PiCmd,1')
+        self.assertEqual(n.full_name(9300, 13, channel=3), 'PiCmd,DebugMsg')
+        self.assertEqual(n.full_name(1, 1, channel=5).split(',')[1], 'Ping')
+        self.assertEqual(n.full_name(-1, 2, channel=2).split(',')[1], 'RouterConfirm')
 
 
 class LiveNamesTest(unittest.TestCase):

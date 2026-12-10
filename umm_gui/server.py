@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 for _cls in MANUFACTURING_TYPES:
     registry.register_class(_cls)
 
-from umm.names import NameRegistry as _NameRegistry
+from umm.names import NameRegistry as _NameRegistry, channel_subtype_name
 _names = _NameRegistry()
 _names.load_capabilities()
 # Site-specific names — auto-load umm_names.conf from the working directory,
@@ -219,17 +219,10 @@ def _mtype_name(mtype: int) -> str:
     return _names.mtype_name(mtype)
 
 def _subtype_name(mtype: int, subtype: int, channel: int = 0) -> str:
-    # Channel-specific subtype names take priority to avoid collisions
-    # e.g. subtype=2 on channel=3 is VersionResponse, not AttachConfirm
-    _CH_SN = {
-        2: {1:'Error', 2:'RouterConfirm', 3:'ReceiverConfirm', 4:'AppConfirm'},
-        3: {1:'DebugMsg'},
-        4: {1:'CapabilityResponse', 2:'VersionResponse', 11:'CapabilityResponse'},
-        5: {1:'Ping', 2:'Pong'},
-        6: {1:'Ping', 2:'Pong'},
-    }
+    # a system message that means something only on its own channel
+    # (a Confirm, a DebugMsg, a heartbeat Ping): see channel_subtype_name
     if channel > 1:
-        ch_name = _CH_SN.get(channel, {}).get(subtype)
+        ch_name = channel_subtype_name(channel, mtype, subtype)
         if ch_name:
             return ch_name
     n = _names.subtype_name(mtype, subtype)

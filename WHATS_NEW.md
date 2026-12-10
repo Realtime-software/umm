@@ -16,6 +16,10 @@ UMM Manager Guide, section 1.4, has the details.
   gives the channel: `20,1,3 Char "hello"` goes on channel 3, on the
   command line, at the `umm>` prompt and in script files. Without it,
   channel 1 as before.
+- **Fixed: messages on channels 2-5 were sometimes misnamed.** The
+  parser and console named any subtype 1 or 2 there as a system message
+  (20,1 on channel 3 showed as CapabilityResponse or DebugMsg). Only the
+  real Confirm, Debug, Meta and Heartbeat messages get those names now.
 - **Fixed: the parser's --channel 0 still hid channel 8.** Any --channel
   now shows the channels asked for, 8 included.
 

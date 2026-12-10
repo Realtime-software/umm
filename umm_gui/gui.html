@@ -427,19 +427,21 @@ const SUP_ST={
   [-101]:'AgentStarted',[-102]:'AgentStopped',[-103]:'AgentFailed'
 };
 // Channel-specific subtype names — override UMM control names for channel>0
-const CH_SN={
-  2:{1:'Error',2:'RouterConfirm',3:'ReceiverConfirm',4:'AppConfirm'},
-  3:{1:'DebugMsg'},
-  4:{51:'CapabilityResponse',52:'CapabilityResponse',54:'VersionResponse'},
-  5:{1:'Ping',2:'Pong'},
-  6:{1:'Ping',2:'Pong'},
-};
+// a system message that means something only on its own channel, as
+// umm/names.py channel_subtype_name: anything else keeps its own names
+function chSn(channel, mtype, subtype){
+  if(channel===2 && mtype===-1) return {1:'Error',2:'RouterConfirm',3:'ReceiverAck',4:'AppAck'}[subtype];
+  if(channel===3 && (subtype===13 || ((mtype===1||mtype===-2) && subtype===1))) return 'DebugMsg';
+  if(channel===4 && mtype===-3) return {1:'CapabilityResponse',2:'VersionResponse'}[subtype];
+  if(channel===5 && (mtype===1||mtype===-4)) return {1:'Ping',2:'Pong'}[subtype];
+  return undefined;
+}
 // Timer subtypes (mtype=2)
 const TMR_ST={
   101:'Request',102:'Cancel',103:'Confirmed',104:'Error',[-101]:'Fired'
 };
 function snName(mtype, subtype, channel){
-  if(channel>0 && CH_SN[channel] && CH_SN[channel][subtype]) return CH_SN[channel][subtype];
+  const cs=channel>1 && chSn(channel, mtype, subtype); if(cs) return cs;
   if(mtype===1)  return SN[subtype]||String(subtype);
   if(mtype===2)  return TMR_ST[subtype]||String(subtype);
   if(mtype===12) return SUP_ST[subtype]||String(subtype);

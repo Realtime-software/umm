@@ -133,6 +133,29 @@ BUILTIN_UMM_SUBTYPE_NAMES: Dict[int, str] = {
 
 # ── name registry ─────────────────────────────────────────────────────────────
 
+
+def channel_subtype_name(channel: int, mtype: int, subtype: int) -> Optional[str]:
+    """The name of a system message that only means something on its own
+    channel, or None.  Only these: anything else on any channel keeps its
+    ordinary names (20,1 on channel 3 is still Announcement).
+
+      channel 2 Confirm    mtype -1 (CONFIRM): 1 Error, 2 RouterConfirm,
+                           3 ReceiverAck, 4 AppAck
+      channel 3 Debug      an agent's DebugMsg (subtype 13, its own mtype),
+                           and the router's (mtype 1 or -2, subtype 1)
+      channel 4 Meta       mtype -3 (META): 1 CapabilityResponse, 2 VersionResponse
+      channel 5 Heartbeat  mtype 1 or -4: 1 Ping, 2 Pong
+    """
+    if channel == 2 and mtype == -1:
+        return {1: 'Error', 2: 'RouterConfirm', 3: 'ReceiverAck', 4: 'AppAck'}.get(subtype)
+    if channel == 3 and (subtype == 13 or (mtype in (1, -2) and subtype == 1)):
+        return 'DebugMsg'
+    if channel == 4 and mtype == -3:
+        return {1: 'CapabilityResponse', 2: 'VersionResponse'}.get(subtype)
+    if channel == 5 and mtype in (1, -4):
+        return {1: 'Ping', 2: 'Pong'}.get(subtype)
+    return None
+
 class NameRegistry:
     """
     Extensible lookup table for mtype and subtype names.
@@ -302,16 +325,8 @@ class NameRegistry:
                  UMM control subtype table (avoids collisions e.g. VERSION=2
                  vs ATTACH_CONFIRM=2).
         """
-        # Channel-specific subtype name tables (override UMM control names)
-        _CHANNEL_SUBTYPES = {
-            1: {1:'Error', 2:'RouterConfirm', 3:'ReceiverConfirm', 4:'AppConfirm'},
-            2: {1:'DebugMsg'},
-            3: {1:'CapabilityResponse', 2:'VersionResponse', 11:'CapabilityResponse'},
-            4: {1:'Ping', 2:'Pong'},
-            5: {1:'Ping', 2:'Pong'},
-        }
         if channel > 1:
-            sn = _CHANNEL_SUBTYPES.get(channel, {}).get(subtype)
+            sn = channel_subtype_name(channel, mtype, subtype)
             if sn:
                 return f"{self.mtype_name(mtype)},{sn}"
             # an application message on another channel (a bridge's copies on
