@@ -67,6 +67,23 @@ class SMTPHandler(socketserver.StreamRequestHandler):
                 say('250 ok')
 
 
+class RefusedSignInTest(unittest.TestCase):
+    """A refused mail sign-in says what usually causes it, and where to read more."""
+
+    def test_says_use_an_app_password(self):
+        import smtplib
+
+        class Server:
+            def login(self, user, password):
+                raise smtplib.SMTPAuthenticationError(535, b'5.7.8 Username and Password not accepted')
+        with self.assertRaises(RuntimeError) as cm:
+            notify._login(Server(), {'user': 'you@gmail.com', 'password': 'my-own'})
+        self.assertIn('refused the sign-in as you@gmail.com (535)', str(cm.exception))
+        self.assertIn('app password', str(cm.exception))
+        self.assertIn('Manager Guide, 4.4', str(cm.exception))
+        notify._login(Server(), {})          # no user: no sign-in at all
+
+
 class WebHandler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass

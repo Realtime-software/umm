@@ -176,6 +176,19 @@ class Settings:
 
 # ── delivery ──────────────────────────────────────────────────────────────────
 
+def _login(s, cfg) -> None:
+    """Sign in to the mail server, if a user is set; a refused sign-in says
+    what usually causes it."""
+    if not cfg.get('user'):
+        return
+    try:
+        s.login(cfg['user'], cfg.get('password', ''))
+    except smtplib.SMTPAuthenticationError as exc:
+        raise RuntimeError(f"the mail server refused the sign-in as {cfg['user']} ({exc.smtp_code}): "
+                           "use an app password, not your normal one (UMM Manager Guide, 4.4, "
+                           "Email and app passwords)") from None
+
+
 def send_email(cfg, to: str, subject: str, text: str) -> str:
     host, _, port = cfg['smtp'].partition(':')
     port = int(port or 587)
@@ -186,15 +199,13 @@ def send_email(cfg, to: str, subject: str, text: str) -> str:
     msg.set_content(text)
     if port == 465:
         with smtplib.SMTP_SSL(host, port, timeout=20, context=ssl.create_default_context()) as s:
-            if cfg.get('user'):
-                s.login(cfg['user'], cfg.get('password', ''))
+            _login(s, cfg)
             s.send_message(msg)
     else:
         with smtplib.SMTP(host, port, timeout=20) as s:
             if cfg.get('starttls', 'yes').lower() not in ('no', 'false', '0'):
                 s.starttls(context=ssl.create_default_context())
-            if cfg.get('user'):
-                s.login(cfg['user'], cfg.get('password', ''))
+            _login(s, cfg)
             s.send_message(msg)
     return f"emailed {to}"
 

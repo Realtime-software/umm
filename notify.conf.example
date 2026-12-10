@@ -7,14 +7,24 @@
 # Who can be notified, and how to reach them, is set here and only here: a
 # Notify message (anyone on the bus may send one) can reach only the names
 # below, and each at most per_hour times an hour.  Leave out a service you do
-# not use.
+# not use.  The UMM Manager Guide, section 4.4, explains each one step by step.
 
-# Email, through your own mail account.  For Gmail, make an "app password"
-# (Google Account, Security, App passwords) and use it below, not your own.
+# Email: Notify sends it by signing in to a mail account of yours, as a mail
+# program does (see "Email and app passwords" in the Manager Guide, 4.4).
+#   smtp      your provider's outgoing mail server and port (Gmail's below)
+#   user      the account Notify signs in as: for Gmail, your Gmail address
+#   password  NOT your normal password: an "app password", a separate one the
+#             provider makes for one program.  It only sends and reads mail,
+#             and you can cancel it at any time without changing your own.
+#             For Gmail: turn on 2-Step Verification, then go to
+#             myaccount.google.com/apppasswords, name it "UMM Notify" and
+#             copy the 16 letters it shows (once) here.
+#   from      how the mail shows in the inbox
+# Where each email goes is set per person, under [recipient.NAME] below.
 [email]
 smtp     = smtp.gmail.com:587
 user     = you@gmail.com
-password = your-app-password
+password = the-16-letter-app-password
 from     = UMM <you@gmail.com>
 
 # Phone notifications with ntfy (https://ntfy.sh): install the ntfy app on

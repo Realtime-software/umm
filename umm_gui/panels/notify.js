@@ -77,7 +77,8 @@ per_hour = 10</pre>
         a phone number for texts and calls, or any of these. "via" says which are used unless a message asks for
         another; per_hour is the most that person gets in an hour.
         Each way needs its service set up too, in the same file: an [email], [ntfy] or [twilio] section.
-        notify.conf.example in the UMM folder has them all, with notes.</td></tr>`;
+        notify.conf.example in the UMM folder has them all, with notes, and the UMM Manager Guide, section 4.4,
+        explains each step by step (for email, use an app password, not your normal one).</td></tr>`;
       for (const [name, r] of rs) {
         body.appendChild(h(`<tr><td><b>${esc(name)}</b></td><td>${esc((r.via || []).join(', ') || '-')}</td>
           <td>${esc((r.can || []).filter(c => !(r.via || []).includes(c)).join(', ') || '-')}</td>
