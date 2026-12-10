@@ -54,9 +54,9 @@ Messages published by the supervisor
     (12, -101)  AgentStarted  Char(name) Int(pid)
     (12, -102)  AgentStopped  Char(name) Int(pid) Int(exit_code)
     (12, -103)  AgentFailed   Char(name) Int(attempt_count)  — give-up
-    (12, -104)  AgentLost     Char(name) Char(why)  — a watched agent stopped
+    (12, -104)  AgentLost     Char[identifier](name) Char[text](why) — a watched agent stopped
                               answering, disconnected, or never connected
-    (12, -105)  AgentBack     Char(name)  — a watched agent is answering again
+    (12, -105)  AgentBack     Char[identifier](name) — a watched agent is answering again
 
 Messages accepted by the supervisor
 -------------------------------------
@@ -119,6 +119,7 @@ from ..core.messages import (
     UMM_VERSION_STR, DEFAULT_PORT,
 )
 from ..core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_JSON
+from ..core.meta import CHAR_META_IDENTIFIER, CHAR_META_TEXT
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec, TLVSpec
 
@@ -938,10 +939,13 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         for kind, name, why in events:
             if kind == 'lost':
                 logger.warning("Watched agent %s lost: %s", name, why)
-                self._publish(ST_AGENT_LOST, _str_tlv(name), _str_tlv(why))
+                # named fields, so a relay rule can put either into a
+                # message: {Char[identifier]} and {Char[text]}
+                self._publish(ST_AGENT_LOST, _str_tlv(name, CHAR_META_IDENTIFIER),
+                              _str_tlv(why, CHAR_META_TEXT))
             else:
                 logger.info("Watched agent %s is back", name)
-                self._publish(ST_AGENT_BACK, _str_tlv(name))
+                self._publish(ST_AGENT_BACK, _str_tlv(name, CHAR_META_IDENTIFIER))
 
     def _on_watch(self, msg) -> None:
         """Watch: Char(name) [Int(secs)]."""
@@ -1254,8 +1258,8 @@ def _int_tlv(value: int) -> TLV:
     return TLV(type_id=TLV_INT, value=struct.pack('!i', value))
 
 
-def _str_tlv(text: str) -> TLV:
-    return TLV(type_id=TLV_STRING, value=text.encode() + b'\x00')
+def _str_tlv(text: str, meta: int = 0) -> TLV:
+    return TLV(type_id=TLV_STRING, meta=meta, value=text.encode() + b'\x00')
 
 
 def _first_string(msg) -> str:

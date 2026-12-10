@@ -42,8 +42,9 @@ UMM Manager Guide, section 1.4, has the details.
   `Supervisor,Watch Char EspSwitch Int 30` has the supervisor send that agent
   a heartbeat; it publishes `AgentLost` when the agent stops answering,
   disconnects or never connects, and `AgentBack` when it returns, for
-  anything to subscribe to. C agents answer the heartbeat with
-  `umm_agent_answer_heartbeat()`, as the ESP32 switch now does.
+  anything to subscribe to; a relay rule can make them Notify messages
+  (`{Char[identifier]} lost: {Char[text]}`). C agents answer the heartbeat
+  with `umm_agent_answer_heartbeat()`, as the ESP32 switch now does.
 - **Fixed:** the supervisor's heartbeat (`H` in supervisor.conf) never
   recognised an answer, so an agent started with it was restarted after two
   intervals.

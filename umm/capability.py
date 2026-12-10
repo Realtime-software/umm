@@ -980,14 +980,17 @@ SUPERVISOR_CAPABILITY = make_capability(
         SubtypeSpec(subtype=-104, name="AgentLost", direction="out",
                     description="A watched agent has stopped answering the heartbeat, "
                                 "disconnected, or not connected.  Subscribe to it to be "
-                                "told: a notification, a database line, anything.",
+                                "told: a notification, a database line, anything.  A relay "
+                                "rule makes it a Notify message: Relay,RelayReplace "
+                                "Msg{Supervisor,AgentLost} Msg{Notify,Notify Char[to] me "
+                                "Char[text] \"{Char[identifier]} lost: {Char[text]}\"}",
                     output_tlvs=[
-                        TLVSpec(type_id=8, name="Char", description="Agent name."),
-                        TLVSpec(type_id=8, name="Char", description="Why: such as 'no answer to the heartbeat for 61 s'."),
+                        TLVSpec(type_id=8, name="Char", meta=8, description="Agent name (Char[identifier])."),
+                        TLVSpec(type_id=8, name="Char", meta=11, description="Why (Char[text]): such as 'no answer to the heartbeat for 61 s'."),
                     ]),
         SubtypeSpec(subtype=-105, name="AgentBack", direction="out",
                     description="A watched agent that was lost is answering again.",
-                    output_tlvs=[TLVSpec(type_id=8, name="Char", description="Agent name.")]),
+                    output_tlvs=[TLVSpec(type_id=8, name="Char", meta=8, description="Agent name (Char[identifier]).")]),
         # Machines (nodes): umm/nodes.py.  On the SERVICE channel (8).
         SubtypeSpec(subtype=110, name="NodeStatus", direction="in",
                     response_subtype=114,
