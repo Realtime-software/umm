@@ -5,7 +5,7 @@ Run commands on the umm_cmd agents of any machine on the router, and keep
 what comes back, for the console's Agents page (its CmdConsole tab).
 
 It finds the umm_cmd agents (a capability query to every agent, then
-Allowed to each umm_cmd mtype), sends Run with a request id of its own and
+Allowed, on channel 8, SERVICE, to each umm_cmd mtype), sends Run with a request id of its own and
 ``| umm_ms`` added to the command, and gathers the replies by request id:
 Started, Exit and Error from umm_cmd (mtype 17, or the agent's own), and
 the Line and End that umm_ms publishes (mtype 16).  Each reply says which
@@ -81,6 +81,9 @@ TLV_JSON = 18
 KEEP_REQUESTS = 50          # requests kept; the oldest finished ones go first
 KEEP_LINES = 5000           # lines kept per machine and request
 LOOK_WAIT = 1.5             # seconds to gather capability answers
+# Agents that come and go and are never a umm_cmd: a command's umm_ms, and
+# runumm's own short connections (runumm nodes, status and the like)
+PASSING = ('umm_ms', 'runumm-', 'ummctl-', 'umm_ctl-')
 CHANGED_EVERY = 0.25        # at most four Changed a second per request
 NO_ANSWER = 5.0             # seconds before a request with no answer says so
 
@@ -227,7 +230,10 @@ class Console:
         a.register(mtype, CMD_STARTED, self.on_started)
         a.register(mtype, CMD_EXIT, self.on_exit)
         a.register(mtype, CMD_ERROR, self.on_error)
-        a.register(mtype, CMD_ALLOWED_LIST, self.on_allowed_list)
+        # asked on SERVICE (housekeeping, hidden in the console's log), so
+        # answered there; an older umm_cmd answers on the app bus
+        for ch in (int(Channel.SERVICE), int(Channel.APP)):
+            a.register(mtype, CMD_ALLOWED_LIST, self.on_allowed_list, channel=ch)
 
     def look(self) -> None:
         """Ask every agent what it is (a capability query with no mtype);
@@ -254,7 +260,7 @@ class Console:
         threading.Thread(target=done, daemon=True).start()
 
     def ask_allowed(self, mtype: int) -> None:
-        self.agent.send(mtype, CMD_ALLOWED, [_int(0)])
+        self.agent.send(mtype, CMD_ALLOWED, [_int(0)], channel=int(Channel.SERVICE))
 
     def on_capability(self, msg: UMMMsg) -> None:
         if not self._looking:
@@ -286,9 +292,10 @@ class Console:
 
     def on_attached(self, msg: UMMMsg) -> None:
         # a umm_cmd restarting on a known mtype: ask again shortly (not for
-        # each umm_ms that a command starts)
+        # each umm_ms that a command starts, nor for runumm's own short
+        # visits, such as the Manager's runumm nodes every few seconds)
         _, strs, _, _ = payload(msg)
-        if any(s.startswith('umm_ms') for s in strs):
+        if any(s.startswith(PASSING) for s in strs):
             return
 
         def later():

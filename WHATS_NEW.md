@@ -31,6 +31,10 @@ UMM Manager Guide, section 1.4, has the details.
   and a new part of the UMM Manager Guide (4.4, Email and app passwords)
   explain the mail settings and why Notify should use an app password, not
   your normal one. A refused sign-in now says so, instead of Python's error.
+- **Quieter console log.** The command console no longer asks the command
+  agents what they may run each time the Manager checks for other machines
+  (every few seconds), and it asks on channel 8 (SERVICE), which the log
+  hides, instead of the app bus.
 
 ## 1.3.9 - 9 December 2026
 
