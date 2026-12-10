@@ -54,6 +54,9 @@ Messages published by the supervisor
     (12, -101)  AgentStarted  Char(name) Int(pid)
     (12, -102)  AgentStopped  Char(name) Int(pid) Int(exit_code)
     (12, -103)  AgentFailed   Char(name) Int(attempt_count)  — give-up
+    (12, -104)  AgentLost     Char(name) Char(why)  — a watched agent stopped
+                              answering, disconnected, or never connected
+    (12, -105)  AgentBack     Char(name)  — a watched agent is answering again
 
 Messages accepted by the supervisor
 -------------------------------------
@@ -63,6 +66,9 @@ Messages accepted by the supervisor
     (12, 102)  StopAgent    Char(name)
     (12, 103)  RestartAgent Char(name)
     (12, 104)  AgentStatus  — answered with (12, 105) AgentStatusResponse JSON
+    (12, 108)  Watch        Char(name) [Int(secs)] — watch an agent it does not
+                            start (umm.modules.watch): heartbeat every secs (30)
+    (12, 109)  Unwatch      Char(name)
     (12, 106)  Reload       [Char node] — answered with (12, 107) Reloaded; with
                             a node, only that node's supervisor answers
     (any, 4)   Shutdown     — stops all managed agents then exits
@@ -91,6 +97,7 @@ Or programmatically::
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -132,6 +139,10 @@ ST_RELOADED      = 107   # Sup→C: Int(lines) Char(what changed) - answer to ST
 ST_AGENT_STARTED = -101  # Sup→*: Char(name) Int(pid)
 ST_AGENT_STOPPED = -102  # Sup→*: Char(name) Int(pid) Int(exit_code)
 ST_AGENT_FAILED  = -103  # Sup→*: Char(name) Int(attempt_count)
+ST_WATCH         = 108   # C→Sup: Char(name) [Int(secs)] — watch an agent it does not start
+ST_UNWATCH       = 109   # C→Sup: Char(name)
+ST_AGENT_LOST    = -104  # Sup→*: Char(name) Char(why)
+ST_AGENT_BACK    = -105  # Sup→*: Char(name)
 
 # Heartbeat uses channel=HEARTBEAT (4) with mtype=UMM, not negative mtype=-4
 CH_HEARTBEAT     = int(Channel.HEARTBEAT)         # channel 4
@@ -449,6 +460,8 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
         self._running  = False
         self._hb_thread: Optional[threading.Thread] = None
+        from .watch import Watcher
+        self._watcher = Watcher()
 
         # Nodes: answer for this machine by name (umm.nodes).  node_only: a
         # machine whose router is elsewhere, with the main supervisor there.
@@ -512,6 +525,14 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._client.register(MT_SUPERVISOR, ST_AGENT_STATUS,
                               self._on_status_request,
             channel=0)   # ALL — accept from any channel
+        # watching agents it does not start; its own startup messages say
+        # which, so these are taken from itself too
+        self._client.register(MT_SUPERVISOR, ST_WATCH, self._on_watch,
+                              channel=0, dont_send_self=False)
+        self._client.register(MT_SUPERVISOR, ST_UNWATCH, self._on_unwatch,
+                              channel=0, dont_send_self=False)
+        self._client.register(int(MType.UMM), int(UMMSubType.LIST_AGENTS_RESPONSE),
+                              self._on_agent_list, channel=int(Channel.SERVICE))
 
         # Subscribe to heartbeat pong responses on channel=HEARTBEAT
         # The subtype on the response tells us it's a pong;
@@ -901,9 +922,71 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                         if agent.restart_policy:
                             self._schedule_restart(agent)
 
+            # the agents it watches but does not start
+            ping, events = self._watcher.tick(now)
+            if ping:
+                try:
+                    self._client.send(MT_HEARTBEAT, HB_PING, tlvs=[_int_tlv(0)],
+                                      channel=CH_HEARTBEAT)
+                except Exception as exc:
+                    logger.warning("Heartbeat send failed for the watched agents: %s", exc)
+            self._tell(events)
+
+    # ── watching agents it does not start (umm.modules.watch) ────────────────
+
+    def _tell(self, events) -> None:
+        for kind, name, why in events:
+            if kind == 'lost':
+                logger.warning("Watched agent %s lost: %s", name, why)
+                self._publish(ST_AGENT_LOST, _str_tlv(name), _str_tlv(why))
+            else:
+                logger.info("Watched agent %s is back", name)
+                self._publish(ST_AGENT_BACK, _str_tlv(name))
+
+    def _on_watch(self, msg) -> None:
+        """Watch: Char(name) [Int(secs)]."""
+        name = _first_string(msg)
+        if not name:
+            return
+        secs = None
+        try:
+            for tlv in decode_all(msg.tdata.value or b''):
+                if tlv.type_id == TLV_INT and len(tlv.value) == 4:
+                    secs = struct.unpack('!i', tlv.value)[0]
+                    break
+        except Exception:
+            pass
+        w = self._watcher.watch(name, secs, time.time())
+        logger.info("Watching %s: heartbeat every %.0f s", w.name, w.secs)
+        # it may be connected already: the router's list says
+        try:
+            self._client.send(int(MType.UMM), int(UMMSubType.LIST_AGENTS),
+                              channel=int(Channel.SERVICE))
+        except Exception as exc:
+            logger.debug("ListAgents not sent: %s", exc)
+
+    def _on_unwatch(self, msg) -> None:
+        name = _first_string(msg)
+        if name and self._watcher.unwatch(name):
+            logger.info("No longer watching %s", name)
+
+    def _on_agent_list(self, msg) -> None:
+        if msg.origin.id != 0 or not self._watcher.names():
+            return
+        try:
+            doc = json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00'))
+        except Exception:
+            return
+        now = time.time()
+        for a in doc.get('agents', []):
+            if a.get('online', True) and a.get('attach_id'):
+                self._tell(self._watcher.attached(a.get('name', ''), int(a['attach_id']), now))
+
     def _on_heartbeat_response(self, msg) -> None:
         """Handle heartbeat response from any agent."""
-        agent = self._by_attach.get(msg.attach_id.id)
+        # the sender is the message's origin (its attach_id is the receiver's)
+        self._tell(self._watcher.pong(msg.origin.id, time.time()))
+        agent = self._by_attach.get(msg.origin.id)
         if not agent:
             return
         now = time.time()
@@ -919,6 +1002,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         if getattr(self, '_onattach', None):
             self._onattach.attached(msg)          # its startup messages
         mtype, attach_id, proc_name = _parse_lifecycle(msg)
+        self._tell(self._watcher.attached(proc_name, attach_id, time.time()))
         if mtype <= 0:
             return
 
@@ -944,6 +1028,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
     def _on_agent_detached(self, msg) -> None:
         """Router notified us an agent left the bus."""
         mtype, attach_id, proc_name = _parse_lifecycle(msg)
+        self._tell(self._watcher.detached(attach_id, time.time()))
         if mtype <= 0:
             return
 

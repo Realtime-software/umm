@@ -343,6 +343,19 @@ bool umm_agent_query_capability(UMMAgent *ag, int32_t mtype);
  */
 bool umm_agent_list_agents(UMMAgent *ag);
 
+/* ── heartbeat ────────────────────────────────────────────────────────────── */
+
+/**
+ * Answer the supervisor's heartbeat pings, as the Python agents' heartbeat
+ * mixin does: each Ping (mtype 1, subtype 1, channel 5) is answered with a
+ * Pong (mtype 1, subtype 2, channel 5) carrying the same Int(seq).  With it,
+ * a supervisor that watches this agent (Supervisor,Watch) knows within a
+ * minute or so when it stops answering: power or network lost, or stuck.
+ * Call once after umm_agent_connect.
+ * @return  The registration id (>0), or 0 on failure.
+ */
+int umm_agent_answer_heartbeat(UMMAgent *ag);
+
 #ifdef __cplusplus
 }
 #endif

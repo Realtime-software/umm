@@ -540,6 +540,26 @@ bool umm_agent_query_capability(UMMAgent *ag, int32_t mtype) {
                            CHAN_APP, 0, pay, plen);
 }
 
+/* ── heartbeat: answer the supervisor's pings ─────────────────────────────── */
+
+enum { HB_PING = 1, HB_PONG = 2 };
+
+static void on_heartbeat_ping(UMMAgent *ag, const UMMMsg *msg, void *userdata) {
+    (void)userdata;
+    int32_t seq = 0;
+    UMMTLV t;
+    if (msg->tdata.value && tlv_find(msg->tdata.value, msg->tdata.length, TLV_INT, &t))
+        tlv_get_int(&t, &seq);
+    uint8_t pay[32]; size_t plen = 0;
+    tlv_encode_int(pay, sizeof pay, &plen, seq, MWORD_NONE, META_NONE);
+    umm_agent_send(ag, MTYPE_UMM, HB_PONG, CHAN_HEARTBEAT, 0, pay, plen);
+}
+
+int umm_agent_answer_heartbeat(UMMAgent *ag) {
+    return umm_agent_register(ag, MTYPE_UMM, HB_PING, CHAN_HEARTBEAT,
+                              on_heartbeat_ping, NULL, NULL, 0);
+}
+
 bool umm_agent_list_agents(UMMAgent *ag) {
     return umm_agent_send(ag, MTYPE_UMM, ST_LIST_AGENTS,
                            CHAN_APP, 0, NULL, 0);

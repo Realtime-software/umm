@@ -38,6 +38,15 @@ UMM Manager Guide, section 1.4, has the details.
 - **Every agent's messages on the Agents page.** Each agent's tab, in the
   UMM Manager and the console, now ends with what it takes and sends: each
   message's fields and an example to copy, whether or not it is running.
+- **Watch agents the supervisor does not start.** A startup message such as
+  `Supervisor,Watch Char EspSwitch Int 30` has the supervisor send that agent
+  a heartbeat; it publishes `AgentLost` when the agent stops answering,
+  disconnects or never connects, and `AgentBack` when it returns, for
+  anything to subscribe to. C agents answer the heartbeat with
+  `umm_agent_answer_heartbeat()`, as the ESP32 switch now does.
+- **Fixed:** the supervisor's heartbeat (`H` in supervisor.conf) never
+  recognised an answer, so an agent started with it was restarted after two
+  intervals.
 
 ## 1.3.9 - 9 December 2026
 

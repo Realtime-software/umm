@@ -254,6 +254,7 @@ static bool serve(void) {
     umm_agent_register(agent, cfg->mtype, ST_SWITCH_COMMAND, CHAN_APP, on_command, NULL, NULL, 0);
     umm_agent_register(agent, cfg->mtype, ST_SWITCH_STATUS, CHAN_APP, on_status, NULL, NULL, 0);
     umm_agent_register(agent, cfg->mtype, ST_SWITCH_FLASH, CHAN_APP, on_flash, NULL, NULL, 0);
+    umm_agent_answer_heartbeat(agent);            /* so a supervisor can watch it */
     printf("[SWITCH] Connected to the router at %s:%u as %s (mtype %d)\n",
            cfg->host, (unsigned)cfg->port, cfg->name, (int)cfg->mtype);
     fflush(stdout);

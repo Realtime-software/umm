@@ -961,6 +961,33 @@ SUPERVISOR_CAPABILITY = make_capability(
                         TLVSpec(type_id=8, name="Char", description="Agent name."),
                         TLVSpec(type_id=2, name="Int",  description="Attempt count."),
                     ]),
+        SubtypeSpec(subtype=108, name="Watch", direction="in",
+                    description="Watch an agent the supervisor does not start (one on "
+                                "another machine or a microcontroller): it is sent the "
+                                "heartbeat every few seconds, and AgentLost is published "
+                                "when it stops answering, disconnects or never connects; "
+                                "AgentBack when it answers again.  Usually a startup "
+                                "message: [startup.supervisor] Supervisor,Watch Char EspSwitch Int 30.",
+                    input_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="The agent's name, as it attaches."),
+                        TLVSpec(type_id=2, name="Int", required=False, unit="seconds",
+                                description="Seconds between heartbeats (30; at least 5). "
+                                            "Lost after two without an answer."),
+                    ]),
+        SubtypeSpec(subtype=109, name="Unwatch", direction="in",
+                    description="Stop watching an agent.",
+                    input_tlvs=[TLVSpec(type_id=8, name="Char", description="The agent's name.")]),
+        SubtypeSpec(subtype=-104, name="AgentLost", direction="out",
+                    description="A watched agent has stopped answering the heartbeat, "
+                                "disconnected, or not connected.  Subscribe to it to be "
+                                "told: a notification, a database line, anything.",
+                    output_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Agent name."),
+                        TLVSpec(type_id=8, name="Char", description="Why: such as 'no answer to the heartbeat for 61 s'."),
+                    ]),
+        SubtypeSpec(subtype=-105, name="AgentBack", direction="out",
+                    description="A watched agent that was lost is answering again.",
+                    output_tlvs=[TLVSpec(type_id=8, name="Char", description="Agent name.")]),
         # Machines (nodes): umm/nodes.py.  On the SERVICE channel (8).
         SubtypeSpec(subtype=110, name="NodeStatus", direction="in",
                     response_subtype=114,
