@@ -13,8 +13,8 @@ UMM Manager Guide, section 1.4, has the details.
 ## Not released yet
 
 - **The console's log shows each message's channel.** A column beside
-  the time names it (App, Meta, Bridge, Service) or numbers it (ch 8),
-  in both modes; App, the usual one, is dimmed.
+  the time gives its number and name (8 Service), or just the number
+  with numbers on; App, the usual one, is dimmed.
 
 - **The console's empty log says whether it is connected.** Until the
   first message it showed "connect to a router to see traffic" even
