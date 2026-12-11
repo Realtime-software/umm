@@ -10,6 +10,16 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released yet
+
+- Wrapper generator: `python -m umm.tools.wrap LIBRARY --mtype N` turns a
+  Python library into a UMM Agent Library entry. Each function becomes a
+  message, with its reply one subtype up and Failed (100) when a call cannot
+  be made. It writes the agent, its capability, names.conf, a README, the
+  licence and tests from the functions' signatures and docstrings. The
+  receiving agent decides the types: it converts what it can and refuses the
+  rest. Developer Guide, chapter 13.
+
 ## 1.4.0 - 11 December 2026
 
 New:
