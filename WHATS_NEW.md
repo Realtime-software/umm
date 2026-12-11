@@ -12,6 +12,10 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- runumm runs agents with the UMM folder's own .venv when umm.local.conf
+  does not name a Python, so UMM started from a terminal uses the packages
+  Setup and the Manager installed there. Before, it used the system Python,
+  and on a fresh install the web console stopped (no websockets).
 - runumm wrap: makes an agent of a Python library (math,
   tkinter.messagebox) or a .py file or package folder of your own, and adds
   it, asking what to wrap, which functions and its name, then offering to

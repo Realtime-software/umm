@@ -1215,7 +1215,10 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         cfg.auto_install = ai
         cfg.console_password = s.get('console_password', '').strip()
         cfg.auth_port = int(s.get('auth_port', '5310').strip() or 5310)
-        cfg.python    = s.get('python', '').strip() or sys.executable
+        # not set: the project's own .venv if there is one (Setup and the
+        # Manager install UMM's packages there), else the Python running runumm
+        cfg.python    = s.get('python', '').strip() or _project_venv_python(path.parent) \
+            or sys.executable
         cfg.router_b  = s.get('router_b', '').strip()
         cfg.port_b    = int(s.get('port_b', '5300'))
         cfg.node      = s.get('node', '').strip()
@@ -3349,6 +3352,12 @@ def _has_module(python: str, module: str) -> bool:
                               timeout=60).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False
+
+
+def _project_venv_python(root: Path) -> str:
+    """ROOT/.venv's Python, if there is one."""
+    p = root / ('.venv/Scripts/python.exe' if sys.platform == 'win32' else '.venv/bin/python3')
+    return str(p) if p.exists() else ''
 
 
 def _set_local_python(cfg: Config, python: str, section: str = 'settings') -> Path:
