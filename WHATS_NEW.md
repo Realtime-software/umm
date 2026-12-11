@@ -12,6 +12,10 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- UMM Manager: when the web console is not running though UMM is, an
+  agent's panel says why, from the console's log, instead of staying blank;
+  if the websockets package is missing it has a Setup button. Own window and
+  the Console link say the same instead of opening a page with an error.
 - A Long type (22): a signed 64-bit integer, for whole numbers past an
   Int's 32 bits, such as `Long 5000000001` in the send tool. The Python,
   C, Rust and Ruby libraries read and write it, both routers match on it

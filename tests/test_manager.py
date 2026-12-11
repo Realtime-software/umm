@@ -937,6 +937,49 @@ foreground = true
             umm_manager.REOPEN['do'] = was
 
 
+class ConsoleStateTest(unittest.TestCase):
+    """console_state: the web console's port answers or not, and why not."""
+    class Fake:
+        def __init__(self, folder, port):
+            self.folder = folder
+            self.port = port
+        def status(self):
+            return {'gui_port': self.port, 'gui_host': 'localhost', 'log_dir': 'logs'}
+
+    def setUp(self):
+        import socket, tempfile
+        self.d = Path(tempfile.mkdtemp(prefix='umm-cs-'))
+        s = socket.socket(); s.bind(('localhost', 0)); self.free = s.getsockname()[1]; s.close()
+
+    def tearDown(self):
+        shutil.rmtree(self.d, ignore_errors=True)
+
+    def test_up(self):
+        import socket
+        srv = socket.socket(); srv.bind(('localhost', 0)); srv.listen(1)
+        try:
+            c = umm_manager.console_state(self.Fake(self.d, srv.getsockname()[1]))
+            self.assertTrue(c['up'])
+        finally:
+            srv.close()
+
+    def test_websockets_missing(self):
+        (self.d / 'logs' / 'umm_gui').mkdir(parents=True)
+        (self.d / 'logs' / 'umm_gui' / 'server.log').write_text(
+            'ERROR: websockets module not found.\n       Install it with:  ./runumm setup\n')
+        c = umm_manager.console_state(self.Fake(self.d, self.free))
+        self.assertFalse(c['up'])
+        self.assertTrue(c['setup'])
+        self.assertIn('Set up everything', c['why'])
+        with self.assertRaisesRegex(ValueError, 'websockets'):
+            umm_manager.open_web(self.Fake(self.d, self.free), '/agents')
+
+    def test_no_log(self):
+        c = umm_manager.console_state(self.Fake(self.d, self.free))
+        self.assertFalse(c['up'])
+        self.assertIn(str(self.free), c['why'])
+
+
 class StubRunumm(umm_manager.Runumm):
     """runumm answers made up here: this machine is node 'mac', and the
     router has 'mac' and 'pi' on it."""

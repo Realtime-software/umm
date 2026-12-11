@@ -743,6 +743,20 @@ function agentPanel() {
     note.style.display = ''; note.innerHTML = 'Start UMM (Home) to use its panel: it is part of the console.';
     frameUp = false; return;
   }
+  // the console may not be running though UMM is (websockets missing, say)
+  if (Date.now() - (agentPanel.csAt || 0) > 5000) {
+    agentPanel.csAt = Date.now();
+    api('/api/console').then(c => { const was = agentPanel.cs; agentPanel.cs = c;
+      if (!was || was.up !== c.up || was.why !== c.why) agentPanel(); }).catch(() => {});
+  }
+  const cs = agentPanel.cs;
+  if (cs && !cs.up) {
+    note.style.display = '';
+    note.innerHTML = `<div>${esc(cs.why)}${cs.setup ? '<div style="margin-top:10px"><button class="btn sm" id="psetup">Setup</button></div>' : ''}</div>`;
+    const b = $('psetup'); if (b) b.onclick = () => go('setup');
+    $('pown').disabled = true; $('preload').disabled = true;
+    frameUp = false; return;
+  }
   note.style.display = 'none';
   const want = `${a.name}|${a.mtype}`;
   const url = base + panelPath(a);

@@ -1047,6 +1047,43 @@ def webview_storage() -> Path:
                 ).parent / 'webview'
 
 
+def console_state(runumm: 'Runumm') -> dict:
+    """Whether the web console answers on its port; if not, why, from its
+    log (the agents' panels and Own window are its pages)."""
+    import socket
+    st = runumm.status()
+    port = st.get('gui_port')
+    if not port:
+        return {'up': False, 'why': 'UMM has no console port (gui_port in umm.conf).'}
+    host = (st.get('gui_host') or 'localhost').strip()
+    if host in ('', 'all', '*', '0.0.0.0', '127.0.0.1', '::1'):
+        host = 'localhost'
+    try:
+        with socket.create_connection((host, int(port)), timeout=0.8):
+            return {'up': True, 'why': ''}
+    except OSError:
+        pass
+    log = Path(st.get('log_dir') or runumm.folder / 'logs')
+    if not log.is_absolute():
+        log = runumm.folder / log
+    tail = ''
+    try:
+        tail = (log / 'umm_gui' / 'server.log').read_text('utf-8', errors='replace')[-2000:]
+    except OSError:
+        pass
+    if 'websockets module not found' in tail:
+        why = ('The web console is not running: the websockets package it needs is not '
+               'installed. Press Setup, then Set up everything, then Restart UMM.')
+    elif tail.strip():
+        last = [ln.strip() for ln in tail.splitlines() if ln.strip()][-1][:200]
+        why = (f'The web console is not running. Its log (logs/umm_gui/server.log) ends: '
+               f'{last}')
+    else:
+        why = (f'The web console is not answering on port {port}. If UMM has just started, '
+               'wait a moment; otherwise see Logs.')
+    return {'up': False, 'why': why, 'setup': 'websockets module not found' in tail}
+
+
 def open_web(runumm: 'Runumm', path: str) -> dict:
     """The console (path '') or the Agents page ('/agents'): in a window of
     its own when the Manager has one, one window each; else the address,
@@ -1055,6 +1092,9 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     if path not in WEB_PAGES and not panel:
         raise ValueError(f"{path!r}: not one of the console's pages")
     title = f"UMM - {unquote(panel.group(1))}" if panel else WEB_PAGES[path]
+    cs = console_state(runumm)
+    if not cs['up']:
+        raise ValueError(cs['why'])
     st = runumm.status()
     port = st.get('gui_port')
     if not port:
@@ -1478,6 +1518,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGE.read_bytes(), 'text/html; charset=utf-8')
             elif url.path == '/api/status':
                 self._json(200, self.runumm.status())
+            elif url.path == '/api/console':
+                self._json(200, console_state(self.runumm))
             elif url.path == '/api/validate':
                 self._json(200, self.runumm.json('validate'))
             elif url.path == '/api/setup':
