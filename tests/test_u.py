@@ -138,6 +138,19 @@ class ProgramTest(unittest.TestCase):
         with self.assertRaisesRegex(LangError, 'has no end'):
             run('Int[n] = 1\nwhile n < 3\n  n = n + 1')
 
+    def test_or_equal_and_not_equal(self):
+        i = run('Int[a] = 2\nFloat[b] = 2\n'
+                'if a <= b\n  send Display,Show "le"\nend\n'
+                'if a >= b\n  send Display,Show "ge"\nend\n'
+                'if a != b\n  send Display,Show "ne"\nelse\n  send Display,Show "same"\nend\n'
+                'if "pear" != 3\n  send Display,Show "different kinds"\nend')
+        self.assertEqual(i.shown, ['le', 'ge', 'same', 'different kinds'])
+        self.assertIn('Arith,LessOrEqual', i.asked)
+
+    def test_longest_symbol_first(self):
+        node = Parser(Lexer(OPS).tokens('a <= b'), OPS).whole()
+        self.assertEqual(node[1], '<=')
+
     def test_typed_field(self):
         i = Local()
         fields = i.fields('Char[text] "hi", Float 3')

@@ -49,7 +49,7 @@ On Windows, type `python` for `python3` and `\` for `/`.
                                        a message, and its reply
     Int[c] = a + b * 4                 operators are messages
     c = c + 1                          a variable keeps its type
-    if c > 10  ...  else  ...  end
+    if c > 10  ...  else  ...  end      comparisons: ==  !=  <  <=  >  >=
     while n < 6  ...  end
 
 A message's fields are separated by commas. Each may start with a type and
@@ -104,7 +104,7 @@ Channels are one byte in UMM's message header, so they run from 1 to 255;
 
 | Agent | mtype | Messages |
 |---|---|---|
-| Arith | 6000 | Add, Subtract, Multiply, Divide, Equal, Less, Greater, Convert |
+| Arith | 6000 | Add, Subtract, Multiply, Divide, Equal, NotEqual, Less, LessOrEqual, Greater, GreaterOrEqual, Convert |
 | Text | 6010 | Join |
 | Display | 6020 | Show (no reply) |
 | U (the interpreter) | 6030 | sends Started, Finished, Stopped |

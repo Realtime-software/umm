@@ -11,9 +11,12 @@ Receives (each answered at its subtype + 1, or with Failed, 100):
     103  Subtract   two numbers [, Char[want]]
     105  Multiply   two numbers [, Char[want]]
     107  Divide     two numbers [, Char[want]]
-    111  Equal      two values           -> Bool
-    113  Less       two numbers or texts -> Bool
-    115  Greater    two numbers or texts -> Bool
+    109  NotEqual        two values           -> Bool
+    111  Equal           two values           -> Bool
+    113  Less            two numbers or texts -> Bool
+    115  Greater         two numbers or texts -> Bool
+    117  LessOrEqual     two numbers or texts -> Bool
+    119  GreaterOrEqual  two numbers or texts -> Bool
     121  Convert    a value, Char[want]  -> the value as that type
 
 The receiver decides the types.  Int and Int give an Int (a Long past 32
@@ -121,8 +124,9 @@ def compare(what, op):
         a, b, want = two(fields, what)
         (ta, x), (tb, y) = value_of(a), value_of(b)
         both_numbers = ta in NUMBERS and tb in NUMBERS
-        if what == 'Equal':
-            result = (x == y) if (both_numbers or ta == tb) else False
+        if what in ('Equal', 'NotEqual'):
+            same = (x == y) if (both_numbers or ta == tb) else False
+            result = same if what == 'Equal' else not same
         elif both_numbers or (ta == tb == 'Char'):
             result = op(x, y)
         else:
@@ -143,9 +147,12 @@ HANDLERS = {
     103: ('Subtract', arithmetic('Subtract', lambda x, y: x - y)),
     105: ('Multiply', arithmetic('Multiply', lambda x, y: x * y)),
     107: ('Divide',   arithmetic('Divide',   None)),
+    109: ('NotEqual', compare('NotEqual', None)),
     111: ('Equal',    compare('Equal',   None)),
     113: ('Less',     compare('Less',    lambda x, y: x < y)),
     115: ('Greater',  compare('Greater', lambda x, y: x > y)),
+    117: ('LessOrEqual',    compare('LessOrEqual',    lambda x, y: x <= y)),
+    119: ('GreaterOrEqual', compare('GreaterOrEqual', lambda x, y: x >= y)),
     121: ('Convert',  convert_request),
 }
 
