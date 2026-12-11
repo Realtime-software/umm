@@ -1,0 +1,22 @@
+# Every operator here is a message: + and * go to Arith, & to Text.
+Int[a] = 2
+Int[b] = 3
+Int[c] = a + b * 4
+send Display,Show "a + b * 4 = " & c
+
+Float[average] = (a + b) / 2
+send Display,Show "The average of a and b is " & average
+
+Int[n] = 1
+Int[total] = 0
+while n < 6
+  total = total + n
+  n = n + 1
+end
+send Display,Show "1 + 2 + 3 + 4 + 5 = " & total
+
+if total > 10
+  send Display,Show "That is more than ten"
+else
+  send Display,Show "That is ten or less"
+end

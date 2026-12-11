@@ -12,6 +12,12 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- examples/u: U, a first prototype of UMM as a language. Every value is a
+  TLV and every call is a message, operators included: operators.conf maps
+  + to Arith,Add and so on, and the agent decides what each means for the
+  types it is given. Its agents are the u group (runumm start u), and its
+  messages travel on channels of their own: 60 the interpreter, 61
+  operators, 62 calls to U's own agents. See examples/u/README.md.
 - Wrapped libraries that open windows (tkinter.messagebox, turtle) work on
   macOS too: their calls run on the main thread, which macOS requires. A
   wrapped tkinter entry's README says where its windows appear and how to

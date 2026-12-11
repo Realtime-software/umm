@@ -1,0 +1,3 @@
+# Hello world, as in the design note
+Char[greeting] = "Hello world"
+send Display,Show greeting

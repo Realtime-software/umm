@@ -1,0 +1,5 @@
+# The receiver decides the types.  7 / 2 is 3.5, and an Int cannot hold
+# 3.5, so Arith refuses and the program stops, saying why.
+Int[seven] = 7
+Int[half] = seven / 2
+send Display,Show "Not shown: " & half

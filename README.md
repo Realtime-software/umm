@@ -506,6 +506,7 @@ UMMProject/
 |   `-- tools/                send (publish/REPL/replay); wrap (a Python library as an agent)
 |-- umm_gui/                  Web console + demo GUIs (server.py + *.html)
 |-- examples/
+|   |-- u/                    U: UMM as a language, a first prototype interpreter
 |   |-- sorting/              Parcel-sorting demo
 |   `-- tankLevel/            Tank-level demo
 `-- umm-c/                    C router + client library (wire-compatible with Python)
