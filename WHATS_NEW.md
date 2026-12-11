@@ -10,41 +10,28 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released yet
+## 1.4.0 - 11 December 2026
 
-- The parser's subs and who commands ask the router for its subscriptions,
-  so they include agents that subscribed before the parser started.
-- The send tool says when the router refuses a message, instead of "Sent",
-  and an unknown subtype name lists the names it knows, or which --project
-  file has it.
-- The counter agent and panel of Worked Examples 6.2 ship in
-  examples/counter.
-- UMM Manager: the Setup page checks again when Set up finishes; the Files
-  editor no longer shrinks beside a side panel.
-- UMM Manager: typing in "Options for this start" keeps the cursor where it
-  is when the panel refreshes; on Windows, paths with backslashes are kept.
+New:
+
+- **Watch agents the supervisor does not start.** A startup message such as
+  `Supervisor,Watch Char EspSwitch Int 30` has the supervisor send that agent
+  a heartbeat; it publishes `AgentLost` when the agent stops answering,
+  disconnects or never connects, and `AgentBack` when it returns, for
+  anything to subscribe to; a relay rule can make them Notify messages
+  (`{Char[identifier]} lost: {Char[text]}`). C agents answer the heartbeat
+  with `umm_agent_answer_heartbeat()`, as the ESP32 switch now does.
+- **Every agent's messages on the Agents page.** Each agent's tab, in the
+  UMM Manager and the console, now ends with what it takes and sends: each
+  message's fields and an example to copy, whether or not it is running.
+- **Each message's channel, in the console and the parser.** A column gives
+  its number and name (8 Service), or just the number with numbers on; App,
+  the usual one, is dimmed. In the parser it replaces the "Service/" prefix
+  and the "ch=8" after the type; --show-channel is no longer needed.
 - **Send can send on any channel.** A third number after mtype,subtype
   gives the channel: `20,1,3 Char "hello"` goes on channel 3, on the
   command line, at the `umm>` prompt and in script files. Without it,
   channel 1 as before.
-- **Fixed: messages on channels 2-5 were sometimes misnamed.** The
-  parser and console named any subtype 1 or 2 there as a system message
-  (20,1 on channel 3 showed as CapabilityResponse or DebugMsg). Only the
-  real Confirm, Debug, Meta and Heartbeat messages get those names now.
-- **Fixed: the parser's --channel 0 still hid channel 8.** Any --channel
-  now shows the channels asked for, 8 included.
-
-- **The console's log shows each message's channel.** A column beside
-  the time gives its number and name (8 Service), or just the number
-  with numbers on; App, the usual one, is dimmed. The parser has the same
-  column, just before the type, in place of the "Service/" prefix and
-  the "ch=8" after it; --show-channel is no longer needed.
-
-- **The console's empty log says whether it is connected.** Until the
-  first message it showed "connect to a router to see traffic" even
-  after connecting by itself; it now says "connecting to the router",
-  "connected: messages show here as they pass", or "not connected to the
-  router".
 - **The timer shows in the Manager.** The core timer and the type
   directory, which the supervisor starts from supervisor.conf, are listed
   under core in `runumm status` and on the Manager's Agents page. Add
@@ -54,28 +41,36 @@ UMM Manager Guide, section 1.4, has the details.
   shows an example recipient, what each line means and which file it goes
   in (notify.local.conf). A recipient or mail service put in umm.conf or
   umm.local.conf, where it would be ignored, is now refused with where it
-  belongs.
-- **Email notifications: app passwords explained.** notify.conf.example
-  and a new part of the UMM Manager Guide (4.4, Email and app passwords)
-  explain the mail settings and why Notify should use an app password, not
-  your normal one. A refused sign-in now says so, instead of Python's error.
-- **Quieter console log.** The command console no longer asks the command
-  agents what they may run each time the Manager checks for other machines
-  (every few seconds), and it asks on channel 8 (SERVICE), which the log
-  hides, instead of the app bus.
-- **Every agent's messages on the Agents page.** Each agent's tab, in the
-  UMM Manager and the console, now ends with what it takes and sends: each
-  message's fields and an example to copy, whether or not it is running.
-- **Watch agents the supervisor does not start.** A startup message such as
-  `Supervisor,Watch Char EspSwitch Int 30` has the supervisor send that agent
-  a heartbeat; it publishes `AgentLost` when the agent stops answering,
-  disconnects or never connects, and `AgentBack` when it returns, for
-  anything to subscribe to; a relay rule can make them Notify messages
-  (`{Char[identifier]} lost: {Char[text]}`). C agents answer the heartbeat
-  with `umm_agent_answer_heartbeat()`, as the ESP32 switch now does.
-- **Fixed:** the supervisor's heartbeat (`H` in supervisor.conf) never
-  recognised an answer, so an agent started with it was restarted after two
-  intervals.
+  belongs. notify.conf.example and a new part of the UMM Manager Guide
+  (4.4, Email and app passwords) explain the mail settings and why Notify
+  should use an app password; a refused sign-in now says so.
+- **The send tool says when a message is refused.** It prints the router's
+  reason instead of "Sent". An unknown subtype name lists the names it
+  knows, or which --project file has it.
+- **The parser's subs and who see every subscription,** also those made
+  before the parser started: they ask the router.
+- **The counter of Worked Examples 6.2 ships** in examples/counter, so it
+  need not be copied from the manual.
+
+Fixed:
+
+- Messages on channels 2-5 were sometimes misnamed: any subtype 1 or 2
+  there was shown as a system message (20,1 on channel 3 as
+  CapabilityResponse or DebugMsg).
+- The parser's --channel 0 still hid channel 8; any --channel now shows the
+  channels asked for.
+- The supervisor's heartbeat (`H` in supervisor.conf) never recognised an
+  answer, so an agent started with it was restarted after two intervals.
+- The console's empty log said "connect to a router" even after it had
+  connected by itself.
+- The command console asked the command agents what they may run each time
+  the Manager checked for other machines, on the app bus; it now asks only
+  when an agent joins, on channel 8 (SERVICE).
+- UMM Manager: the Setup page checks again when Set up finishes; the
+  "Options for this start" box keeps its cursor when the panel refreshes;
+  the Files editor no longer shrinks beside a side panel; on Windows, paths
+  with backslashes are kept in options.
+
 
 ## 1.3.9 - 9 December 2026
 
