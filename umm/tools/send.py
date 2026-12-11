@@ -619,6 +619,13 @@ def _setup_names(agent: Optional[UMMAgent] = None, extra_files=(), projects=()) 
             load_project(str(pf), _NAMES)
         except Exception as exc:
             print(f"  WARNING: names in {pf} not loaded: {exc}")
+    # The supplied examples' names (examples/*/*.conf: radio, chess, U, ...),
+    # as the console loads them, so U,Run works without --project
+    for ex in sorted((root / 'examples').glob('*/*.conf')):
+        try:
+            load_project(str(ex), _NAMES)
+        except Exception:
+            pass                             # not a names file (u.conf): skipped
     # Agent Library entries' names, each only inside its own mtypes
     try:
         from ..library import load_library_names

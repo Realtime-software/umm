@@ -24,7 +24,7 @@ sys.path.insert(0, str(HERE))
 from opbase import META_TEXT, decode_all, make, value_of   # noqa: E402
 
 MTYPE = 6030
-META_FILE, META_TRACE = 600003, 600004
+META_FILE, META_TRACE = 1131, 600004      # file: the standard one (project.conf)
 
 
 def control(agent, args) -> int:

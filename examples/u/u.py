@@ -816,7 +816,71 @@ def shown_name(path: Path, root: Path) -> str:
 
 ST_STARTED, ST_FINISHED, ST_STOPPED, ST_TRACE, ST_WATCHING = 101, 102, 103, 104, 105
 ST_RUN, ST_HALT, ST_STATUS = 111, 113, 115
-META_FILE, META_TRACE, META_WAITING, META_WATCHING = 600003, 600004, 600005, 600006
+META_FILE, META_TRACE, META_WAITING, META_WATCHING = 1131, 600004, 600005, 600006  # file: the standard one (project.conf)
+
+
+def capability(mtype: int, name: str):
+    """What the interpreter answers and sends, for the console's agents page:
+    its forms for Run, Halt and Status, and its list of messages."""
+    from umm.capability import SubtypeSpec, TLVSpec, make_capability
+    char, boolean, integer = (registry.get_by_name(t).TYPE_ID for t in ('Char', 'Bool', 'Int'))
+    file_ = TLVSpec(char, 'file', 'A program: its name (hello, or hello.u), looked for in the '
+                    'folders u.conf lists, or a path inside one of them.', meta=META_FILE,
+                    default='hello')
+    more = TLVSpec(char, 'file', 'Another program, run after the one before.', required=False,
+                   repeated=True, meta=META_FILE)
+    files = TLVSpec(char, 'file', 'A program.', repeated=True, meta=META_FILE)
+    why = TLVSpec(char, 'text', 'The line and why.', meta=META_TEXT)
+    return make_capability(
+        what='U', instance=name, mtype=mtype,
+        description="U's interpreter: runs programs written in U, the language prototype "
+                    "(examples/u), sent to it with Run, one after another. A program that "
+                    "watches for messages goes on until Halt.",
+        subtypes=[
+            SubtypeSpec(ST_RUN, 'Run', 'Run programs, queued one after another.', 'in',
+                        input_tlvs=[file_, more,
+                                    TLVSpec(boolean, 'trace', 'Send a Trace line for every '
+                                            'message and reply.', required=False,
+                                            meta=META_TRACE, default='false')],
+                        response_subtype=ST_RUN + 1),
+            SubtypeSpec(ST_RUN + 1, 'Queued', 'The programs are queued.', 'out',
+                        output_tlvs=[files, TLVSpec(integer, 'waiting', 'Programs waiting to run.',
+                                                    meta=META_WAITING)],
+                        responds_to=ST_RUN),
+            SubtypeSpec(ST_HALT, 'Halt', 'End a program that is running or watching.', 'in',
+                        input_tlvs=[TLVSpec(char, 'file', 'The program to end.', repeated=True,
+                                            meta=META_FILE, default='monitor')],
+                        response_subtype=ST_HALT + 1),
+            SubtypeSpec(ST_HALT + 1, 'Halted', 'The programs ended.', 'out',
+                        output_tlvs=[files], responds_to=ST_HALT),
+            SubtypeSpec(ST_STATUS, 'Status', 'What is running, waiting and watching.', 'in',
+                        response_subtype=ST_STATUS + 1),
+            SubtypeSpec(ST_STATUS + 1, 'StatusIs', 'What is running, waiting and watching.', 'out',
+                        output_tlvs=[TLVSpec(char, 'file', 'Running now (empty: nothing).',
+                                             meta=META_FILE),
+                                     TLVSpec(integer, 'waiting', 'Waiting to run.', meta=META_WAITING),
+                                     TLVSpec(char, 'watching', 'Each watching program.',
+                                             required=False, repeated=True, meta=META_WATCHING)],
+                        responds_to=ST_STATUS),
+            SubtypeSpec(100, 'Failed', 'A Run or Halt refused; nothing was done.', 'out',
+                        output_tlvs=[TLVSpec(char, 'call', 'Run or Halt.', meta=600002),
+                                     TLVSpec(char, 'text', 'Why.', meta=META_TEXT)]),
+            SubtypeSpec(ST_STARTED, 'Started', 'A program has started (channel 60).', 'out',
+                        output_tlvs=[files]),
+            SubtypeSpec(ST_FINISHED, 'Finished', 'A program has finished (channel 60).', 'out',
+                        output_tlvs=[files]),
+            SubtypeSpec(ST_STOPPED, 'Stopped', 'A program stopped on an error (channel 60).',
+                        'out', output_tlvs=[files, why]),
+            SubtypeSpec(ST_TRACE, 'Trace', 'A message or reply, when Run asked for trace '
+                        '(channel 60).', 'out',
+                        output_tlvs=[files, TLVSpec(char, 'text', 'The message or reply.',
+                                                    meta=META_TEXT)]),
+            SubtypeSpec(ST_WATCHING, 'Watching', 'A program has finished its main body and '
+                        'goes on watching for messages (channel 60).', 'out',
+                        output_tlvs=[files]),
+        ],
+        author='Philip Braham',
+    )
 
 
 def main(argv=None) -> int:
@@ -968,6 +1032,8 @@ def main(argv=None) -> int:
     agent.register(mtype=args.type, subtype=ST_RUN, callback=on_run, channel=0)
     agent.register(mtype=args.type, subtype=ST_STATUS, callback=on_status, channel=0)
     agent.register(mtype=args.type, subtype=ST_HALT, callback=on_halt, channel=0)
+    from umm.capability import register_capability_handler
+    register_capability_handler(agent, capability(args.type, args.name))
     print(f'[U] {args.name} (mtype {args.type}): ready; programs from '
           f'{", ".join(DIRECTORIES)}', flush=True)
     try:
