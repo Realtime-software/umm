@@ -73,6 +73,7 @@ TLV_JSON      = 18   # JSON: null-terminated UTF-8 JSON string — wire-identica
 TLV_SUBSPEC   = 19   # Subscription spec: mtype(4,NBO) + subtype(4,NBO) + match_bytes
 TLV_BITS      = 20   # Bits: 32-bit unsigned set of flags (NBO); matched with AND/OR/NAND/NOR
 TLV_SEALED    = 21   # Sealed: fields encrypted with a named key (security stage 4, umm.core.seal)
+TLV_LONG      = 22   # Long: signed 64-bit integer (NBO); the Int for numbers past 32 bits
 
 # Default match-word (no operator) and meta-word (absent) values
 MWORD_NONE         = 0

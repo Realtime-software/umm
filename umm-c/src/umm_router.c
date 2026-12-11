@@ -416,6 +416,20 @@ static bool match_tlv_values(const UMMTLV *msg_tlv, const UMMTLV *sub_tlv) {
         default:       return false;
         }
     }
+    case TLV_LONG: {
+        /* A signed 64-bit integer, big-endian. */
+        int64_t mv, sv;
+        if (!tlv_get_long(msg_tlv, &mv) || !tlv_get_long(sub_tlv, &sv)) return false;
+        switch (op) {
+        case MATCH_EQ: return mv == sv;
+        case MATCH_NE: return mv != sv;
+        case MATCH_GT: return mv >  sv;
+        case MATCH_LT: return mv <  sv;
+        case MATCH_GE: return mv >= sv;
+        case MATCH_LE: return mv <= sv;
+        default:       return false;
+        }
+    }
     case TLV_FLOAT: {
         if (msg_tlv->length < 8 || sub_tlv->length < 8) return false;
         /* big-endian double decode */

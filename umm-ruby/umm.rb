@@ -38,6 +38,7 @@ module UMM
   JSON_T = 18
   SUBSPEC = 19
   BITS   = 20    # 32 flags, unsigned
+  LONG   = 22    # signed 64-bit integer
 
   # ── Match words (Volume 2, Table 3.2) ──────────────────────────────────────
   EQ = 0; NE = 1; GT = 2; LT = 3; GE = 4; LE = 5
@@ -82,6 +83,7 @@ module UMM
       when UINT, BITS then value.unpack1('N')
       when SHORT  then value.unpack1('s>')
       when USHORT then value.unpack1('n')
+      when LONG   then value.unpack1('q>')
       when FLOAT  then value.unpack1('G')
       when BOOL   then value.each_byte.any? { |b| b != 0 }   # 4 bytes; older C agents sent 1
       when CHAR, JSON_T then value.sub(/\0+\z/, '').force_encoding('UTF-8')
@@ -105,6 +107,7 @@ module UMM
   def self.int(v, meta: 0, match: 0)    Field.new(INT,   [v].pack('l>'), meta, match) end
   def self.uint(v, meta: 0, match: 0)   Field.new(UINT,  [v].pack('N'),  meta, match) end
   def self.bits(v, meta: 0, match: 0)   Field.new(BITS,  [v].pack('N'),  meta, match) end   # in criteria, v is the mask
+  def self.long(v, meta: 0, match: 0)   Field.new(LONG,  [v].pack('q>'), meta, match) end   # past an Int's 32 bits
   def self.float(v, meta: 0, match: 0)  Field.new(FLOAT, [v].pack('G'),  meta, match) end
   def self.bool(v, meta: 0, match: 0)   Field.new(BOOL,  [v ? 1 : 0].pack('N'), meta, match) end   # as the Python library sends it
   def self.string(v, meta: 0, match: 0) Field.new(CHAR,  v.to_s.b + "\0", meta, match) end

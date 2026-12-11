@@ -50,6 +50,7 @@
        78  TLV-MSG                 VALUE 11.
        78  TLV-JSON                VALUE 18.
        78  TLV-SUBSPEC             VALUE 19.
+       78  TLV-LONG                VALUE 22.
 
       *>--- channels ------------------------------------------------
        78  CHAN-ALL                VALUE 0.

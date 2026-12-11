@@ -20,7 +20,7 @@ from ..core.tlv import (
     TLV_TERM, TLV_RAW, TLV_INT, TLV_UINT, TLV_SHORT, TLV_USHORT,
     TLV_FLOAT, TLV_BOOL, TLV_STRING, TLV_UTIME, TLV_METADATA,
     TLV_MSG, TLV_SUBSPEC, TLV_ATTID, TLV_COORD, TLV_LOGID, TLV_MSGREF,
-    TLV_ROUTER_ID, TLV_JSON, TLV_BITS, TLV_SEALED,
+    TLV_ROUTER_ID, TLV_JSON, TLV_BITS, TLV_SEALED, TLV_LONG,
 )
 from ._base import BaseUMMType, MatchOp
 
@@ -125,6 +125,43 @@ class IntType(BaseUMMType):
     }
     def from_text(self, text: str) -> int:
         return int(text)
+
+
+# ── Long ──────────────────────────────────────────────────────────────────────
+
+class LongType(BaseUMMType):
+    """
+    A signed 64-bit integer, big-endian: the Int for numbers past 32 bits.
+
+    A type of its own rather than an 8-byte Int, because readers of an Int
+    take its first four bytes whatever its length: an 8-byte Int would be
+    misread, without an error, by anything built before it.  A reader that
+    does not know Long skips it.
+    """
+    TYPE_ID     = TLV_LONG
+    TYPE_NAME   = "Long"
+    DESCRIPTION = "Signed 64-bit integer"
+    MATCH_OPS   = IntType.MATCH_OPS
+    OP_TEXT     = IntType.OP_TEXT
+    MIN, MAX    = -2 ** 63, 2 ** 63 - 1
+
+    def pack(self, value: int) -> bytes:
+        v = int(value)
+        if not self.MIN <= v <= self.MAX:
+            raise ValueError(f"{v} does not fit in a Long (64 bits)")
+        return struct.pack('!q', v)
+
+    def unpack(self, data: bytes) -> int:
+        return struct.unpack('!q', data[:8])[0]
+
+    def to_text(self, value: int) -> str:
+        return str(value)
+
+    def from_text(self, text: str) -> int:
+        v = int(text.strip().replace('_', ''), 0)
+        if not self.MIN <= v <= self.MAX:
+            raise ValueError(f"Long value {text!r} does not fit in 64 bits")
+        return v
 
 
 # ── UInt ──────────────────────────────────────────────────────────────────────
@@ -866,4 +903,5 @@ BUILTIN_TYPES: list[type[BaseUMMType]] = [
     RouterIdType,
     BitsType,
     SealedType,
+    LongType,
 ]

@@ -648,10 +648,10 @@ function messagesCard(agent, cap) {
 
 // ── the generic panel, built from the capability ────────────────────────────
 
-const TYPE_HINT = {Int: 'whole number', UInt: 'whole number', Float: 'number', Bool: 'true or false',
+const TYPE_HINT = {Int: 'whole number', UInt: 'whole number', Long: 'whole number', Float: 'number', Bool: 'true or false',
                    Char: 'text', UTime: 'seconds, or a time: 21:00', Msg: 'mtype,subtype fields'};
 const FIELD_TYPES = {2: 'Int', 3: 'UInt', 4: 'Short', 5: 'UShort', 6: 'Float', 7: 'Bool', 8: 'Char', 9: 'UTime',
-                     11: 'Msg', 16: 'MsgRef', 17: 'RouterId', 18: 'JSON', 1: 'Raw', 20: 'Bits'};
+                     11: 'Msg', 16: 'MsgRef', 17: 'RouterId', 18: 'JSON', 1: 'Raw', 20: 'Bits', 22: 'Long'};
 
 function fieldValue(type, raw) {
   const v = raw.trim();

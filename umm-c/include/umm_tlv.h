@@ -72,6 +72,13 @@ bool tlv_encode_bits(uint8_t *buf, size_t buf_size, size_t *offset,
                      uint32_t value, uint32_t match, uint32_t meta);
 
 /**
+ * Encode a Long TLV (TLV_LONG: signed 64-bit integer, big-endian), for
+ * whole numbers past an Int's 32 bits.
+ */
+bool tlv_encode_long(uint8_t *buf, size_t buf_size, size_t *offset,
+                     int64_t value, uint32_t match, uint32_t meta);
+
+/**
  * Encode a 64-bit IEEE-754 double TLV (TLV_FLOAT, big-endian).
  */
 bool tlv_encode_float(uint8_t *buf, size_t buf_size, size_t *offset,
@@ -152,6 +159,9 @@ bool tlv_get_int(const UMMTLV *tlv, int32_t *out);
 
 /** Extract the 32 flags from a TLV_BITS value.  Returns false if wrong size. */
 bool tlv_get_bits(const UMMTLV *tlv, uint32_t *out);
+
+/** Extract a Long's value (TLV_LONG, 8 bytes).  Returns false if wrong size. */
+bool tlv_get_long(const UMMTLV *tlv, int64_t *out);
 
 /** Extract double from a TLV_FLOAT value (8 bytes, big-endian IEEE-754). */
 bool tlv_get_float(const UMMTLV *tlv, double *out);

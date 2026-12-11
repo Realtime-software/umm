@@ -53,6 +53,8 @@ pub const JSON: u32 = 18;
 pub const SUBSPEC: u32 = 19;
 /// 32 flags, unsigned; matched with [`Op::And`], [`Op::Or`], [`Op::Nand`], [`Op::Nor`].
 pub const BITS: u32 = 20;
+/// Signed 64-bit integer: the Int for numbers past 32 bits.
+pub const LONG: u32 = 22;
 
 // ── Channels (Volume 2, Table 4.1) ───────────────────────────────────────────
 pub const CH_ALL: u8 = 0;
@@ -143,6 +145,7 @@ impl Field {
     /// A set of 32 flags. In criteria, the value is the mask: `Field::bits(0b101).matching(Op::And)`.
     pub fn bits(v: u32) -> Field { Field::new(BITS, v.to_be_bytes().to_vec()) }
     pub fn float(v: f64) -> Field { Field::new(FLOAT, v.to_be_bytes().to_vec()) }
+    pub fn long(v: i64) -> Field { Field::new(LONG, v.to_be_bytes().to_vec()) }
     /// Four bytes, 0 or 1, as the Python library sends it.
     pub fn bool(v: bool) -> Field { Field::new(BOOL, (v as u32).to_be_bytes().to_vec()) }
     /// UTF-8 text plus a NUL, which counts in the length.
@@ -170,6 +173,9 @@ impl Field {
     }
     pub fn as_int(&self) -> Option<i32> { self.word(0).map(i32::from_be_bytes) }
     pub fn as_uint(&self) -> Option<u32> { self.word(0).map(u32::from_be_bytes) }
+    pub fn as_long(&self) -> Option<i64> {
+        self.value.get(..8).map(|s| i64::from_be_bytes(s.try_into().unwrap()))
+    }
     pub fn as_float(&self) -> Option<f64> {
         self.value.get(..8).map(|s| f64::from_be_bytes(s.try_into().unwrap()))
     }
@@ -252,6 +258,7 @@ impl Message {
     /// The n-th Bits field, counting only Bits.
     pub fn bits(&self, n: usize) -> Option<u32> { self.field(BITS, n)?.as_uint() }
     pub fn float(&self, n: usize) -> Option<f64> { self.field(FLOAT, n)?.as_float() }
+    pub fn long(&self, n: usize) -> Option<i64> { self.field(LONG, n)?.as_long() }
     pub fn bool(&self, n: usize) -> Option<bool> { self.field(BOOL, n).map(Field::as_bool) }
     pub fn string(&self, n: usize) -> Option<&str> { self.field(CHAR, n)?.as_str() }
     /// The far router a bridged message came from: its RouterId[source-router]
@@ -675,6 +682,19 @@ mod tests {
         let mut b = Vec::new();
         Field::int(-2).meta(4).encode_into(&mut b);
         assert_eq!(b, [0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 4, 0xff, 0xff, 0xff, 0xfe]);
+    }
+
+    #[test]
+    fn long_field_wire_form() {
+        let mut b = Vec::new();
+        Field::long(5_000_000_001).meta(7).encode_into(&mut b);
+        assert_eq!(b, [0, 0, 0, 22, 0, 0, 0, 0, 0, 0, 0, 7, 0, 0, 0, 8,
+                       0, 0, 0, 1, 0x2a, 0x05, 0xf2, 0x01]);
+        let f = &decode_fields(&b)[0];
+        assert_eq!(f.as_long(), Some(5_000_000_001));
+        let mut c = Vec::new();
+        Field::long(i64::MIN).encode_into(&mut c);
+        assert_eq!(decode_fields(&c)[0].as_long(), Some(i64::MIN));
     }
 
     #[test]

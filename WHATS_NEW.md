@@ -12,6 +12,12 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- A Long type (22): a signed 64-bit integer, for whole numbers past an
+  Int's 32 bits, such as `Long 5000000001` in the send tool. The Python,
+  C, Rust and Ruby libraries read and write it, both routers match on it
+  (`=`, `!=`, `>`, `<`, `>=`, `<=`), and the console offers it in
+  subscriptions and forms. It is a type of its own rather than an 8-byte
+  Int, so an older agent skips it instead of misreading it.
 - Wrapper generator: `python -m umm.tools.wrap LIBRARY --mtype N` turns a
   Python library into a UMM Agent Library entry. Each function becomes a
   message, with its reply one subtype up and Failed (100) when a call cannot
