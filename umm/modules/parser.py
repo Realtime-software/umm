@@ -78,7 +78,7 @@ if sys.platform == 'win32':
 
 
 from ..agent import UMMAgent, UMMConnectionError
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH, MWORD_COPY
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH, MWORD_COPY, USER_TYPE_MIN, opaque_label, grouped_hex, printable_text
 from ..core.meta import meta_registry
 from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
@@ -576,14 +576,20 @@ class MessageFormatter:
             except Exception:
                 pass
 
+        head = f'{type_name}{meta_str}{mword_str}'
+        if handler is None:
+            # A type nothing here knows: its size, and its bytes in hex mode.
+            # Never read as text, unless it is below UMM's user range and is
+            # plain text (a field from a newer UMM, say).
+            label = opaque_label(tlv.type_id, len(tlv.value))
+            if show_hex:
+                return f'{head} {label} {grouped_hex(tlv.value)}'
+            s = None if tlv.type_id >= USER_TYPE_MIN else printable_text(tlv.value)
+            return f'{head} "{s}"' if s is not None else f'{head} {label}'
         if show_hex:
-            return f'{type_name}{meta_str}{mword_str} 0x{tlv.value.hex()}'
-        # Try UTF-8 text
-        try:
-            s = tlv.value.rstrip(b'\x00').decode('utf-8')
-            return f'{type_name}{meta_str}{mword_str} "{s}"'
-        except Exception:
-            return f'{type_name}{meta_str}{mword_str} ({len(tlv.value)}b)'
+            return f'{head} 0x{tlv.value.hex()}'
+        s = printable_text(tlv.value)
+        return f'{head} "{s}"' if s is not None else f'{head} ({len(tlv.value)}b)'
 
 
 # ── log file format ───────────────────────────────────────────────────────────

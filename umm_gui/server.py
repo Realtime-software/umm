@@ -45,6 +45,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from umm.agent import UMMAgent
 from umm.core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, TLV_SUBSPEC
+from umm.core.tlv import USER_TYPE_MIN, opaque_label, grouped_hex, printable_text
 from umm.core.meta import meta_registry
 from umm.core.messages import MType, Channel, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 SVC = int(Channel.SERVICE)     # the console's own queries and their answers
@@ -302,10 +303,17 @@ def format_tlv(tlv: TLV) -> Dict[str, Any]:
             except Exception:
                 value_text = tlv.value.hex()
         else:
-            try:
-                value_text = tlv.value.rstrip(b'\x00').decode('utf-8')
-            except Exception:
-                value_text = tlv.value.hex()
+            # A type nothing here knows: its size, with its bytes for the
+            # tooltip.  Never read as text from UMM's user range up; below
+            # it, only when it is plain text.
+            s = None if tlv.type_id >= USER_TYPE_MIN else printable_text(tlv.value)
+            if s is not None:
+                value_text = s
+            else:
+                value_text = opaque_label(tlv.type_id, len(tlv.value))
+                return {"type_id":tlv.type_id,"type_name":type_name,"match":tlv.match,"meta":meta_val,
+                        "meta_name":meta_name,"op":op_text,"value":value_text,"children":[],
+                        "hex":grouped_hex(tlv.value, RAW_SHOWN)}
     return {"type_id":tlv.type_id,"type_name":type_name,"match":tlv.match,"meta":meta_val,"meta_name":meta_name,
             "op":op_text,"value":value_text,"children":[]}
 

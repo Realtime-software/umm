@@ -75,6 +75,41 @@ TLV_BITS      = 20   # Bits: 32-bit unsigned set of flags (NBO); matched with AN
 TLV_SEALED    = 21   # Sealed: fields encrypted with a named key (security stage 4, umm.core.seal)
 TLV_LONG      = 22   # Long: signed 64-bit integer (NBO); the Int for numbers past 32 bits
 
+# Type ids below 50 are UMM's own; 50-99 the manufacturing pack; the type
+# directory hands out 100 upward.  A type of 50 or more that this process
+# has no class for is one that the sender and receiver agreed between
+# themselves: shown as user-defined, its bytes never guessed at as text.
+USER_TYPE_MIN = 50
+
+
+def is_user_defined(type_id: int, known: bool) -> bool:
+    """True for a type outside UMM's own range that nothing here knows."""
+    return not known and type_id >= USER_TYPE_MIN
+
+
+def opaque_label(type_id: int, length: int) -> str:
+    """How a type with no class here is shown: (user-defined, 48 bytes)."""
+    kind = 'user-defined' if type_id >= USER_TYPE_MIN else 'unknown type'
+    return f'({kind}, {length:,} byte{"" if length == 1 else "s"})'
+
+
+def grouped_hex(value: bytes, limit: int = 0) -> str:
+    """0x00000007 00000003 626f6c74 ...: in words of four bytes, as UMM's
+    fields are; *limit* bytes at most (0 = all), with ... after."""
+    v = value[:limit] if limit else value
+    words = ' '.join(v[i:i + 4].hex() for i in range(0, len(v), 4))
+    return '0x' + words + (' ...' if limit and len(value) > limit else '')
+
+
+def printable_text(value: bytes):
+    """*value* as text if it is plain UTF-8 text (trailing NULs allowed),
+    else None: so bytes that merely happen to decode are not printed."""
+    try:
+        s = value.rstrip(b'\x00').decode('utf-8')
+    except UnicodeDecodeError:
+        return None
+    return s if all(c.isprintable() or c in '\t\n\r' for c in s) else None
+
 # Default match-word (no operator) and meta-word (absent) values
 MWORD_NONE         = 0
 META_NONE          = 0            # meta absent — always matches

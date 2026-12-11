@@ -18,6 +18,12 @@ UMM Manager Guide, section 1.4, has the details.
   (`=`, `!=`, `>`, `<`, `>=`, `<=`), and the console offers it in
   subscriptions and forms. It is a type of its own rather than an 8-byte
   Int, so an older agent skips it instead of misreading it.
+- A field of a type nothing here knows, such as a structure two agents
+  share as a type of their own (50 and up), is shown as
+  `Type117 (user-defined, 48 bytes)` in the parser and console, instead
+  of its bytes being guessed at as text. Its bytes show in the parser's
+  --hex mode and in the console's tooltip. The routers pass such fields
+  on untouched, as before.
 - Wrapper generator: `python -m umm.tools.wrap LIBRARY --mtype N` turns a
   Python library into a UMM Agent Library entry. Each function becomes a
   message, with its reply one subtype up and Failed (100) when a call cannot

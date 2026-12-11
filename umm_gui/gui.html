@@ -656,7 +656,7 @@ function tlvTree(tlvs){
     const metaBadge=metaName?`<span style="font-size:10px;padding:0 4px;border-radius:3px;background:var(--surface2);color:var(--accent);margin-left:3px" title="meta=${t.meta}">${metaName}</span>`:(t.meta?`<span style="font-size:10px;color:var(--text3);margin-left:3px">meta=${t.meta}</span>`:'');
     const mwVal=t.match||0;
     const opDisp=t.op?t.op:(mwVal?'{'+mwVal+'}':'')
-    let h=`<div class="tn"><span class="nty">${n?n.n:(t.type_name||`Type${t.type_id}`)}</span>${metaBadge}<span class="nop">${opDisp}</span><span class="nv">${t.value||''}</span><span style="color:var(--text3);font-size:10px;margin-left:4px">id=${t.type_id}</span></div>`;
+    let h=`<div class="tn"><span class="nty">${n?n.n:(t.type_name||`Type${t.type_id}`)}</span>${metaBadge}<span class="nop">${opDisp}</span><span class="nv"${t.hex?` title="${t.hex}"`:''}>${t.value||''}</span><span style="color:var(--text3);font-size:10px;margin-left:4px">id=${t.type_id}</span></div>`;
     if(t.children&&t.children.length)h+=`<div class="nc">${tlvTree(t.children)}</div>`;
     return h;
   }).join('');
