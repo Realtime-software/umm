@@ -4035,6 +4035,89 @@ def cmd_wrap(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _u_programs(root: Path) -> List[str]:
+    return sorted(p.stem for p in (root / 'examples' / 'u').glob('*.u'))
+
+
+def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
+    """runumm u PROGRAM [--trace] [--timeout S]: run a program in U, the
+    language prototype, through its interpreter (examples/u/u.py), starting
+    the u group's agents first if they are not running and the user agrees.
+    PROGRAM is a file, or the name of one of the examples (hello, sums)."""
+    root = Path(__file__).resolve().parent
+    interpreter = root / 'examples' / 'u' / 'u.py'
+    if not interpreter.exists():
+        err("examples/u/u.py is missing: U is not in this copy of UMM")
+        return 2
+    examples = ', '.join(_u_programs(root))
+    if not target or target.startswith('-'):
+        err("Usage: runumm u PROGRAM [--trace]   e.g. runumm u hello, or runumm u my_program.u")
+        info(f"The examples in examples/u: {examples}")
+        return 2
+    prog = Path(target)
+    if not prog.is_file():
+        for cand in (Path(target + '.u'), root / 'examples' / 'u' / target,
+                     root / 'examples' / 'u' / (target + '.u')):
+            if cand.is_file():
+                prog = cand
+                break
+        else:
+            err(f"No U program called {target}")
+            info(f"The examples in examples/u: {examples}")
+            return 2
+    yes = '--yes' in extra
+    extra = [x for x in extra if x != '--yes']
+    import threading
+    u_agents = [a for a in cfg.agents.values() if 'u' in a.groups]
+    # background agents (Arith, Text): the u group starts them
+    stopped = [a for a in u_agents if not a.foreground and a.status() != 'running']
+    if stopped:
+        warn("U's agents are not running: " + ', '.join(a.display_name for a in stopped))
+        if _ask("Start them now (runumm start u)?", True, yes):
+            subprocess.call([sys.executable, str(Path(__file__).resolve()),
+                             '--config', str(cfg.config_files[0]), 'start', 'u'],
+                            stdout=subprocess.DEVNULL)
+            time.sleep(2)                    # the agents attach to the router
+    # terminal agents (Display): run here, for this program, unless one is
+    # already running in a terminal of its own, so what it shows appears here
+    here = []
+    for a in u_agents:
+        if a.foreground and a.status() != 'running' and a.module:
+            script = root / (a.module.replace('.', '/') + '.py')
+            p = subprocess.Popen([cfg.python, str(script), '--router', cfg.router,
+                                  '--port', str(cfg.port), '--name', a.display_name,
+                                  *(['--type', str(a.agent_type)] if a.agent_type else [])],
+                                 cwd=str(root), stdout=subprocess.PIPE, text=True, bufsize=1)
+            ready = threading.Event()
+
+            def copy(p=p, ready=ready):
+                for line in p.stdout:
+                    if line.startswith('[') and line.rstrip().endswith('ready'):
+                        ready.set()          # its own start-up line, not the program's
+                        continue
+                    print(line, end='', flush=True)
+                ready.set()
+            t = threading.Thread(target=copy, daemon=True)
+            t.start()
+            ready.wait(10)
+            here.append((p, t))
+    cmd = [cfg.python, str(interpreter), str(prog),
+           '--router', cfg.router, '--port', str(cfg.port)] + extra
+    try:
+        return subprocess.call(cmd, cwd=str(root))
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        time.sleep(0.3)                      # the last Show arrives
+        for p, t in here:
+            p.terminate()
+            try:
+                p.wait(5)
+            except subprocess.TimeoutExpired:
+                p.kill()
+            t.join(2)
+
+
 def _entry_dict(rep: dict) -> dict:
     e = dict(rep['entry'] or {})
     return e
@@ -4954,7 +5037,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap']
+            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -5521,6 +5604,10 @@ Commands:
                       Adds it as library add does; asks for what is not given
                       (--yes: without asking; --one-thread for libraries that
                       are not thread-safe)
+  u PROGRAM [--trace]  Run a program in U, the language prototype (examples/u):
+                      runumm u hello runs examples/u/hello.u. Offers to start
+                      the u group's agents first (--yes: without asking);
+                      --trace shows every message, its channel and the reply
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
@@ -5624,7 +5711,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','copy','nodes','needs',
-                            'library','wrap'],
+                            'library','wrap','u'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -5647,7 +5734,7 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
                                            'console-password', 'set', 'copy', 'needs',
-                                           'library', 'wrap'):
+                                           'library', 'wrap', 'u'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -5664,6 +5751,8 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_library(cfg, args.target, extra_args, args.json))
     if args.command == 'wrap':
         sys.exit(cmd_wrap(cfg, args.target, extra_args))
+    if args.command == 'u':
+        sys.exit(cmd_u(cfg, args.target, extra_args))
     if args.json:
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)

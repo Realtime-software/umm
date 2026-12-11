@@ -18,6 +18,9 @@ UMM Manager Guide, section 1.4, has the details.
   types it is given. Its agents are the u group (runumm start u), and its
   messages travel on channels of their own: 60 the interpreter, 61
   operators, 62 calls to U's own agents. See examples/u/README.md.
+- runumm u PROGRAM runs a U program (runumm u hello for an example),
+  starting U's agents first if you agree, with what the program shows in
+  the same terminal.
 - Wrapped libraries that open windows (tkinter.messagebox, turtle) work on
   macOS too: their calls run on the main thread, which macOS requires. A
   wrapped tkinter entry's README says where its windows appear and how to

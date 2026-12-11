@@ -7,29 +7,27 @@ does what it should, it can be made faster without changing the programs.
 
 ## Running it
 
-Start UMM, then the three agents the examples use. They are the `u` group
-in umm.conf, so one command starts them all; Display opens in a terminal
-of its own, and prints what programs show:
+With UMM running, from the project folder:
 
-    ./runumm start u
+    ./runumm u hello
+    ./runumm u sums --trace
 
-Or start each by hand, in its own terminal:
-
-    python3 examples/u/arith.py
-    python3 examples/u/text.py
-    python3 examples/u/display.py
-
-Then run a program:
-
-    python3 examples/u/u.py examples/u/hello.u
-    python3 examples/u/u.py examples/u/sums.u --trace
+`runumm u` takes a program file, or the name of one of the examples here.
+If Arith and Text are not running, it offers to start them (they are the
+`u` group in umm.conf; `--yes` starts them without asking). Display runs in
+the same terminal for as long as the program runs, so what the program
+shows appears there, unless a Display is already running in a terminal of
+its own. On Windows, type `runumm u hello`.
 
 `--trace` shows every message the program sends, the channel it goes on,
 and every reply. The parser shows them too, on U's channels:
 
     runumm start parser -- --project examples/u/names.conf --channel 60 --channel 61 --channel 62
 
-On Windows, type `python` for `python3` and `\` for `/`.
+The interpreter can also be run directly, with the router's address if it
+is not the usual one:
+
+    python3 examples/u/u.py examples/u/sums.u --trace
 
 ## The examples
 
