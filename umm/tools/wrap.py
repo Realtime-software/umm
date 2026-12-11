@@ -351,7 +351,8 @@ To share it in the UMM Agent Library, make it again with the block the
 library gives it, in 9000-9999 (`python -m umm.tools.wrap {library}
 --mtype 9xx0`, with the same options), and make your edits to `agent.py`
 again."""
-    where = 'It is part of Python' if not needs_of(library) else 'runumm installs it'
+    where = ('It is your own code, copied into this entry' if is_own(library) else
+             'It is part of Python' if not needs_of(library) else 'runumm installs it')
     about = f"""`{library}` {lib_version}. {where}. Its licence: {lib_licence}.
 This entry's LICENSE covers the agent around it; the library keeps its own."""
     ex = fns[0]
@@ -549,6 +550,8 @@ def umm_version() -> str:
 
 
 def needs_of(library: str) -> str:
+    if is_own(library):
+        return ''
     top = library.split('.')[0]
     if top in getattr(sys, 'stdlib_module_names', ()):
         return ''
@@ -567,6 +570,9 @@ def _dist_of(library: str) -> Optional[str]:
 def library_version(library: str, module=None) -> str:
     """The wrapped library's version; Python's for a standard library."""
     import platform
+    if is_own(library):
+        v = getattr(module, '__version__', '') if module is not None else ''
+        return str(v) if v else '1.0'
     if not needs_of(library):
         return platform.python_version()
     dist = _dist_of(library)
@@ -582,6 +588,8 @@ def library_version(library: str, module=None) -> str:
 
 def library_licence(library: str) -> str:
     """The wrapped library's licence, as its package states it."""
+    if is_own(library):
+        return 'your own: the code is yours, copied into this entry'
     if not needs_of(library):
         return 'the Python Software Foundation License'
     dist = _dist_of(library)
@@ -646,17 +654,68 @@ def check_mtype(mtype: int) -> None:
         raise SystemExit(f'wrapped libraries take blocks of ten: use {mtype - mtype % 10}')
 
 
+def load_source(source: Path):
+    """(module name, module) for a .py file or a package folder of your own,
+    loaded from where it is to read its functions; the entry gets a copy."""
+    import importlib.util
+    source = Path(source).expanduser().resolve()
+    if source.is_dir():
+        init, mod = source / '__init__.py', source.name
+        if not init.is_file():
+            raise SystemExit(f'{source} is a folder without __init__.py: give a .py file, '
+                             'or a package folder')
+        spec = importlib.util.spec_from_file_location(mod, init,
+                                                      submodule_search_locations=[str(source)])
+    elif source.is_file() and source.suffix == '.py':
+        mod = source.stem
+        spec = importlib.util.spec_from_file_location(mod, source)
+    else:
+        raise SystemExit(f'{source}: not a .py file or a package folder')
+    if not mod.isidentifier():
+        raise SystemExit(f'{mod!r} cannot be imported as a Python name: rename it')
+    if mod in ('agent', 'tests', 'names', 'entry'):
+        raise SystemExit(f'{mod!r} is a name the entry uses itself: rename your file')
+    if mod in sys.modules and getattr(sys.modules[mod], '__file__', '') != str(spec.origin):
+        raise SystemExit(f'{mod!r} is also the name of a library Python has: rename your file')
+    module = importlib.util.module_from_spec(spec)
+    old = list(sys.path)
+    sys.path.insert(0, str(source.parent))          # its own neighbours, while it loads
+    try:
+        spec.loader.exec_module(module)
+    except Exception as e:
+        raise SystemExit(f'cannot load {source}: {type(e).__name__}: {e}')
+    finally:
+        sys.path[:] = old
+    return mod, module
+
+
+def is_own(library: str) -> bool:
+    """A wrapped file or folder of your own, copied into its entry."""
+    return library.startswith('library.')
+
+
 def write_entry(library: str, mtype: Optional[int], out: Path, entry: Optional[str] = None,
                 what: Optional[str] = None, names: Optional[List[str]] = None,
                 author: str = '', category: str = 'Utilities',
-                force: bool = False, one_thread: bool = False) -> Path:
+                force: bool = False, one_thread: bool = False,
+                source: Optional[Path] = None) -> Path:
+    """source: a .py file or package folder of your own, wrapped in place
+    of LIBRARY (give library=''): it is copied into the entry, and the agent
+    imports it from there as library.ENTRY.NAME."""
     import importlib
-    try:
-        module = importlib.import_module(library)
-    except ImportError as e:
-        raise SystemExit(f'cannot import {library}: {e} (install it first)')
-    entry = entry or re.sub(r'[^a-z0-9_-]', '_', library.lower().replace('.', '_'))
+    if source is not None:
+        modname, module = load_source(source)
+        entry = entry or re.sub(r'[^a-z0-9_-]', '_', modname.lower())
+        library = f'library.{entry}.{modname}'
+    else:
+        try:
+            module = importlib.import_module(library)
+        except ImportError as e:
+            raise SystemExit(f'cannot import {library}: {e} (install it first)')
+        entry = entry or re.sub(r'[^a-z0-9_-]', '_', library.lower().replace('.', '_'))
     what = what or message_name(library.split('.')[-1])
+    # tkinter's windows must all be made in one thread
+    one_thread = one_thread or library.split('.')[0] in ('tkinter', 'turtle')
     if not re.match(r'^[a-z0-9_][a-z0-9_-]*$', entry):
         raise SystemExit(f'the entry name {entry!r} must be lower case letters, digits, - or _')
     if mtype is None:
@@ -672,6 +731,13 @@ def write_entry(library: str, mtype: Optional[int], out: Path, entry: Optional[s
     lib_version = library_version(library, module)
     lib_licence = library_licence(library)
     (folder / 'tests').mkdir(parents=True, exist_ok=True)
+    if source is not None:
+        src = Path(source).expanduser().resolve()
+        if src.is_dir():
+            shutil.copytree(src, folder / src.name, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('__pycache__', '*.pyc', '.*'))
+        else:
+            shutil.copy2(src, folder / src.name)
     files = {
         'agent.py': agent_source(entry, library, what, mtype, description, fns, metas, author,
                                  one_thread),
@@ -696,7 +762,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         prog='python -m umm.tools.wrap',
         description='Wrap a Python library as a UMM agent: writes a UMM Agent '
                     'Library entry with one message per function.')
-    ap.add_argument('library', help='the library to wrap, as you would import it (math, textwrap)')
+    ap.add_argument('library', help='the library to wrap, as you would import it (math, '
+                                    'textwrap), or a .py file or package folder of your own')
     ap.add_argument('--mtype', type=int, default=None,
                     help='its mtype, a block of ten: 9000-9999 to share it in the library '
                          '(the block the library gives it); default: the next free one in '
@@ -717,9 +784,11 @@ def main(argv: Optional[List[str]] = None) -> int:
                          'is not thread-safe, or keeps what it made in one thread (tkinter)')
     a = ap.parse_args(argv)
     names = [n.strip() for n in a.functions.split(',') if n.strip()] or None
-    folder = write_entry(a.library, a.mtype, Path(a.out).expanduser(), a.entry or None,
-                         a.name or None, names, a.author, a.category, a.force,
-                         a.one_thread)
+    src = Path(a.library).expanduser()
+    own = a.library.endswith('.py') or '/' in a.library or '\\' in a.library or src.is_dir()
+    folder = write_entry('' if own else a.library, a.mtype, Path(a.out).expanduser(),
+                         a.entry or None, a.name or None, names, a.author, a.category,
+                         a.force, a.one_thread, src if own else None)
     import importlib
     mod = importlib.import_module(f'{folder.parent.name}.{folder.name}.agent') \
         if folder.parent.resolve() == (ROOT / 'library').resolve() else None
@@ -729,7 +798,7 @@ def main(argv: Optional[List[str]] = None) -> int:
           + (', for your own use' if int(mt) in LOCAL_RANGE else ', to share') + ')')
     if fns:
         for fn in fns:
-            print(f'  {fn.subtype}  {fn.name:<22} {a.library}.{fn.call}')
+            print(f'  {fn.subtype}  {fn.name:<22} {fn.call}')
     print(f'\nTo try it: add the section in {folder.name}/agent.conf to umm.local.conf, then')
     print(f'    runumm start {folder.name}')
     print(f'    runumm start send -- --project library/{folder.name}/names.conf')

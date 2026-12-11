@@ -187,6 +187,51 @@ class WriteEntryTest(unittest.TestCase):
         wrap.write_entry('math', 9010, self.out, names=['sqrt'], force=True)
 
 
+class OwnSourceTest(unittest.TestCase):
+    """A .py file or package folder of your own, copied into its entry."""
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp(prefix='umm-wrap-own-'))
+        self.src = Path(tempfile.mkdtemp(prefix='umm-wrap-src-'))
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+        shutil.rmtree(self.src, ignore_errors=True)
+
+    def test_file(self):
+        f = self.src / 'greetings_xyz.py'
+        f.write_text('"""Greetings."""\ndef hello(name: str) -> str:\n'
+                     '    """Say hello."""\n    return "Hello, " + name\n')
+        folder = wrap.write_entry('', 10030, self.out, names=None, source=f)
+        self.assertTrue((folder / 'greetings_xyz.py').is_file())
+        agent = (folder / 'agent.py').read_text()
+        self.assertIn("LIBRARY     = 'library.greetings_xyz.greetings_xyz'", agent)
+        entry = (folder / 'entry.conf').read_text()
+        self.assertIn('needs       = \n', entry)
+        self.assertIn('your own code', (folder / 'README.md').read_text())
+        self.assertIn('10030 101  Hello', (folder / 'names.conf').read_text())
+
+    def test_package_and_refusals(self):
+        pkg = self.src / 'mypkg_xyz'
+        pkg.mkdir()
+        (pkg / '__init__.py').write_text('def double(x: int) -> int:\n    return 2 * x\n')
+        folder = wrap.write_entry('', 10040, self.out, source=pkg)
+        self.assertTrue((folder / 'mypkg_xyz' / '__init__.py').is_file())
+        bad = self.src / 'agent.py'
+        bad.write_text('def f():\n    pass\n')
+        with self.assertRaises(SystemExit):
+            wrap.write_entry('', 10050, self.out, source=bad)        # would overwrite agent.py
+        with self.assertRaises(SystemExit):
+            wrap.write_entry('', 10050, self.out, source=self.src / 'nosuch.py')
+
+    def test_tkinter_one_thread(self):
+        try:
+            import tkinter.messagebox  # noqa: F401
+        except ImportError:
+            self.skipTest('no tkinter')
+        folder = wrap.write_entry('tkinter.messagebox', 10060, self.out, names=['showinfo'])
+        self.assertIn('ONE_THREAD  = True', (folder / 'agent.py').read_text())
+
+
 class LibraryRulesTest(unittest.TestCase):
     """runumm library add's rules (umm/library.py) for wrapped entries."""
     def setUp(self):

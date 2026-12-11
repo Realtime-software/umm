@@ -12,6 +12,11 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- runumm wrap: makes an agent of a Python library (math,
+  tkinter.messagebox) or a .py file or package folder of your own, and adds
+  it, asking what to wrap, which functions and its name, then offering to
+  start it. Its mtype is the next free block in 10000-10999. runumm
+  Reference, section 4.5.
 - UMM Manager: when the web console is not running though UMM is, an
   agent's panel says why, from the console's log, instead of staying blank;
   if the websockets package is missing it has a Setup button. Own window and

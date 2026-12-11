@@ -3633,7 +3633,23 @@ def _library_report(cfg: Config, zip_path: Path, work: Path):
            'mac_leftovers': 0, 'permissions': None}
     try:
         folder, rep['mac_leftovers'] = L.unpack(zip_path, work)
-        e = L.read_entry(folder)
+    except L.LibraryError as exc:
+        rep['problems'] = exc.problems
+        return rep, None, None
+    return _library_report_folder(cfg, folder, rep)
+
+
+def _library_report_folder(cfg: Config, folder: Path, rep: Optional[dict] = None,
+                           local_ok: bool = False):
+    """_library_report for an entry already in FOLDER (runumm wrap's, with
+    local_ok for a wrapped library of one's own, mtype 10000-10999)."""
+    from umm import library as L
+    if rep is None:
+        rep = {'zip': '', 'ok': False, 'problems': [], 'warnings': [], 'entry': None,
+               'agents': [], 'groups': [], 'startups': [], 'replaces': None,
+               'mac_leftovers': 0, 'permissions': None}
+    try:
+        e = L.read_entry(folder, local_ok=local_ok)
         es = L.entry_sections(folder, e)
     except L.LibraryError as exc:
         rep['problems'] = exc.problems
@@ -3654,7 +3670,8 @@ def _library_report(cfg: Config, zip_path: Path, work: Path):
     text = local.read_text(encoding='utf-8') if local.exists() else ''
     if old.is_dir() or name in L.installed_blocks(text):
         try:
-            rep['replaces'] = L.read_entry(old).get('version', '?') if old.is_dir() else '?'
+            rep['replaces'] = L.read_entry(old, local_ok=True).get('version', '?') \
+                if old.is_dir() else '?'
         except L.LibraryError:
             rep['replaces'] = '?'
     # clashes with what is there
@@ -3821,6 +3838,20 @@ def cmd_library(cfg: Config, sub: Optional[str], extra: List[str], as_json: bool
                     "but read it first if unsure.", True, yes):
             info("Not added")
             return 1
+        return _library_install(cfg, rep, folder, es, flags, 'from the Agent Library')
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def _library_install(cfg: Config, rep: dict, folder: Path, es, flags: set,
+                     source: str, hint: bool = True) -> int:
+    """Move the checked entry in FOLDER to library/NAME and add its sections
+    to umm.local.conf (runumm library add and runumm wrap)."""
+    from umm import library as L
+    root = _project_root(cfg)
+    lib = L.library_dir(root)
+    local = _local_path(cfg)
+    if True:
         e = _entry_dict(rep)
         name = e['name']
         text = local.read_text(encoding='utf-8') if local.exists() else ''
@@ -3836,7 +3867,7 @@ def cmd_library(cfg: Config, sub: Optional[str], extra: List[str], as_json: bool
         if dest.exists():
             aside = _move_aside(dest, rep['replaces'] or '')
         shutil.move(str(folder), str(dest))
-        r = _write_local_checked(cfg, text, f"Added {name} {e['version']} from the Agent Library")
+        r = _write_local_checked(cfg, text, f"Added {name} {e['version']} {source}")
         if r:
             shutil.rmtree(dest, ignore_errors=True)
             if aside is not None:
@@ -3854,7 +3885,142 @@ def cmd_library(cfg: Config, sub: Optional[str], extra: List[str], as_json: bool
                 info(f"runumm needs {' '.join(a['name'] for a in rep['agents'])} --install installs it")
         except Exception:
             pass
-        info(f"Start it with: runumm start {rep['agents'][0]['name']}")
+        if hint:
+            info(f"Start it with: runumm start {rep['agents'][0]['name']}")
+        return 0
+
+
+def cmd_wrap(cfg: Config, target: Optional[str], extra: List[str]) -> int:
+    """runumm wrap [LIBRARY | FILE.py | FOLDER] [--functions A,B] [--name N]
+    [--one-thread] [--start] [--yes]: make an agent of a Python library, or of
+    a file or package of your own, and add it here (library/NAME and
+    umm.local.conf), asking for what is not given."""
+    import argparse
+    import tempfile
+    from umm import library as L
+    from umm.tools import wrap as W
+    ap = argparse.ArgumentParser(prog='runumm wrap', add_help=False)
+    ap.add_argument('what', nargs='?', default=None)
+    ap.add_argument('--functions', default='')
+    ap.add_argument('--name', default='')
+    ap.add_argument('--entry', default='')
+    ap.add_argument('--one-thread', action='store_true')
+    ap.add_argument('--start', action='store_true')
+    ap.add_argument('--yes', action='store_true')
+    ap.add_argument('--open-permissions', action='store_true')
+    a, rest = ap.parse_known_args(([target] if target else []) + list(extra))
+    if rest:
+        err(f"runumm wrap: {' '.join(rest)}? (runumm help wrap)")
+        return 2
+    asking = sys.stdin.isatty() and not a.yes
+
+    def ask(q: str, default: str = '') -> str:
+        try:
+            got = input(f"  {q}{f' [{default}]' if default else ''}: ").strip()
+        except EOFError:
+            got = ''
+        return got or default
+
+    what = a.what
+    if not what:
+        if not asking:
+            err("runumm wrap LIBRARY | FILE.py | FOLDER   (what to make an agent of)")
+            return 2
+        head("Make an agent of a Python library")
+        print("  A library as you would import it (math, textwrap, tkinter.messagebox),")
+        print("  or a .py file or package folder of your own.")
+        what = ask("What should it wrap?")
+        if not what:
+            info("Nothing made")
+            return 1
+    src = Path(what).expanduser()
+    own = what.endswith('.py') or '/' in what or '\\' in what or src.is_dir()
+    if own and not src.exists():
+        err(f"No file or folder {src}")
+        return 1
+    root = _project_root(cfg)
+    try:
+        if own:
+            modname, module = W.load_source(src)
+            library = modname
+        else:
+            import importlib
+            library = what
+            try:
+                module = importlib.import_module(what)
+            except ImportError as exc:
+                err(f"Cannot import {what}: {exc}")
+                top = what.split('.')[0]
+                info(f"If it is a package from PyPI, install it first:  "
+                     f"{sys.executable} -m pip install {top}")
+                return 1
+        found = W.callables_of(module, [n.strip() for n in a.functions.split(',') if n.strip()]
+                               or None)
+    except SystemExit as exc:
+        err(str(exc))
+        return 1
+    names = [n.strip() for n in a.functions.split(',') if n.strip()] or None
+    if not names:
+        if not found:
+            err(f"{library} has no public functions of its own: name them with --functions "
+                "(a class's as Class.method)")
+            return 1
+        head(f"{library}: {len(found)} function{'s' if len(found) != 1 else ''}")
+        for n, obj in found:
+            print(f"    {n:<24} {W.summary_of(obj)[:52]}")
+        if asking:
+            print()
+            pick = ask(f"Wrap all {len(found)}? Press Return, or type the ones you want, "
+                       "separated by commas")
+            if pick:
+                names = [n.strip() for n in pick.split(',') if n.strip()]
+        if not names and len(found) > W.MAX_FUNCTIONS:
+            err(f"{len(found)} functions is more than {W.MAX_FUNCTIONS}: choose some "
+                "(--functions A,B,...)")
+            return 1
+    entry = a.entry or re.sub(r'[^a-z0-9_-]', '_', library.replace('.', '_').lower())
+    name = a.name or W.message_name(library.split('.')[-1])
+    if asking and not a.name:
+        name = ask("Its name", name)
+    if not re.match(r'^[A-Za-z][A-Za-z0-9_-]*$', name):
+        err(f"{name!r}: a name is letters, digits, - and _, starting with a letter")
+        return 1
+    # made again: it keeps its mtype
+    mtype = None
+    old = L.library_dir(root) / entry / 'entry.conf'
+    if old.is_file():
+        m = re.search(r'^\s*mtype\s*=\s*(\d+)', old.read_text('utf-8', errors='replace'), re.M)
+        if m and int(m.group(1)) in W.LOCAL_RANGE:
+            mtype = int(m.group(1))
+    work = Path(tempfile.mkdtemp(prefix='.umm-wrap-', dir=str(root)))
+    try:
+        try:
+            folder = W.write_entry('' if own else library, mtype, work, entry, name, names,
+                                   one_thread=a.one_thread, source=src if own else None)
+        except SystemExit as exc:
+            err(str(exc))
+            return 1
+        rep, folder, es = _library_report_folder(cfg, folder, local_ok=True)
+        print()
+        _print_library_report(rep)
+        if not rep['ok']:
+            err("Not added")
+            return 1
+        if not _ask("Add it?", True, a.yes):
+            info("Not added")
+            return 1
+        flags = {'--open-permissions'} if a.open_permissions else set()
+        r = _library_install(cfg, rep, folder, es, flags, '(made by runumm wrap)',
+                             hint=False)
+        if r:
+            return r
+        agent = rep['agents'][0]['name']
+        info(f"Its messages: library/{entry}/README.md; in the console and the Manager, "
+             f"its panel has a form for each")
+        if a.start or _ask(f"Start {agent} now?", True, False):
+            umm = Path(__file__).resolve()
+            cmd = [sys.executable, str(umm), '--config', str(cfg.config_files[0]), 'start', agent]
+            return subprocess.call(cmd)
         return 0
     finally:
         shutil.rmtree(work, ignore_errors=True)
@@ -4779,7 +4945,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library']
+            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -5339,6 +5505,13 @@ Commands:
                       --json for the UMM Manager; --yes: without asking).
                       library list; library remove NAME (stops it, takes its
                       sections out, moves its folder to library/.removed/)
+  wrap [LIBRARY | FILE.py | FOLDER] [--functions A,B] [--name N] [--start]
+                      Make an agent of a Python library (math, tkinter.messagebox)
+                      or a .py file or package of your own: one message per
+                      function, its mtype the next free block in 10000-10999.
+                      Adds it as library add does; asks for what is not given
+                      (--yes: without asking; --one-thread for libraries that
+                      are not thread-safe)
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
@@ -5442,7 +5615,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','copy','nodes','needs',
-                            'library'],
+                            'library','wrap'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -5465,7 +5638,7 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
                                            'console-password', 'set', 'copy', 'needs',
-                                           'library'):
+                                           'library', 'wrap'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -5480,6 +5653,8 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_needs(cfg, args.target, extra_args, args.json))
     if args.command == 'library':
         sys.exit(cmd_library(cfg, args.target, extra_args, args.json))
+    if args.command == 'wrap':
+        sys.exit(cmd_wrap(cfg, args.target, extra_args))
     if args.json:
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)
