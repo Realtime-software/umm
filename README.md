@@ -282,6 +282,28 @@ runumm start send -- 20,1 Float 25.3             # publish one message, then exi
 runumm start send                                 # interactive REPL
 ```
 
+### An agent from a Python library
+
+`runumm wrap` makes an agent of a Python library, or of a `.py` file or
+package folder of your own: each function becomes a message, and its result
+comes back as the reply. It asks what to wrap, which functions and the
+agent's name, adds it and offers to start it:
+
+```bash
+runumm wrap                                       # asks
+runumm wrap statistics --functions mean,median    # or say
+```
+
+**Libraries that open windows** (`tkinter.messagebox`, `turtle`) work on
+Windows, macOS and Linux, and show their windows on the desktop of the
+machine the agent runs on, so start it there, not over SSH. On macOS the
+calls run on the main thread, as macOS requires. tkinter comes with Python
+from python.org (Windows, macOS) and with Raspberry Pi OS. Homebrew's Python
+on a Mac leaves it out: `brew install python-tk@3.X` for your Python's
+version, or use python.org's. Other Linux: `sudo apt install python3-tk`.
+
+See the runumm Reference, section 4.5, and the Developer Guide, chapter 13.
+
 ---
 
 ## Running the demos

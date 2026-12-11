@@ -355,6 +355,17 @@ again."""
              'It is part of Python' if not needs_of(library) else 'runumm installs it')
     about = f"""`{library}` {lib_version}. {where}. Its licence: {lib_licence}.
 This entry's LICENSE covers the agent around it; the library keeps its own."""
+    if library.split('.')[0] in ('tkinter', 'turtle'):
+        about += """
+
+**Windows, macOS and Linux.** Its windows open on the desktop of the
+machine the agent runs on, so start it there (from the Manager, or a
+terminal on that desktop), not over SSH. Every call runs in one thread,
+one after another; on macOS that is the main thread, as macOS requires.
+tkinter comes with Python from python.org on Windows and macOS, and with
+Raspberry Pi OS. Homebrew's Python on a Mac leaves it out: install it with
+`brew install python-tk@3.X` (your Python's version), or use python.org's
+Python. Elsewhere on Linux, `sudo apt install python3-tk`."""
     ex = fns[0]
     example = f'{what},{ex.name}'
     for p in ex.params:

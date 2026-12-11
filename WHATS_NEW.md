@@ -12,6 +12,11 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- Wrapped libraries that open windows (tkinter.messagebox, turtle) work on
+  macOS too: their calls run on the main thread, which macOS requires. A
+  wrapped tkinter entry's README says where its windows appear and how to
+  get tkinter (Homebrew's Python leaves it out). README: "An agent from a
+  Python library".
 - runumm runs agents with the UMM folder's own .venv when umm.local.conf
   does not name a Python, so UMM started from a terminal uses the packages
   Setup and the Manager installed there. Before, it used the system Python,

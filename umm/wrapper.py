@@ -27,7 +27,9 @@ the reply still has its answer.
 Each call runs in a thread of its own, so a slow function does not stop the
 agent answering others; with one_thread, every call runs in the same thread,
 one after another, for a library that is not thread-safe or that keeps
-things made in one thread (tkinter's windows).
+things made in one thread (tkinter's windows).  On macOS that thread is the
+main one, which macOS requires for windows: the agent's connection runs in its
+background thread as always, and the calls wait for the main thread.
 """
 
 from __future__ import annotations
@@ -283,6 +285,38 @@ def resolve(library, call: str):
     return obj
 
 
+class MainThreadExecutor:
+    """An executor whose calls run on the thread that calls work(): the main
+    thread, which macOS requires for anything that makes windows (tkinter)."""
+    def __init__(self) -> None:
+        import queue
+        self._q = queue.Queue()
+
+    def submit(self, fn, *a, **kw):
+        from concurrent.futures import Future
+        f = Future()
+        self._q.put((f, fn, a, kw))
+        return f
+
+    def work(self, stop_event) -> None:
+        """Run the calls as they come, until stop_event is set."""
+        import queue
+        while not stop_event.is_set():
+            try:
+                f, fn, a, kw = self._q.get(timeout=0.25)
+            except queue.Empty:
+                continue
+            if not f.set_running_or_notify_cancel():
+                continue
+            try:
+                f.set_result(fn(*a, **kw))
+            except BaseException as e:                 # noqa: B902 (passed back)
+                f.set_exception(e)
+
+    def shutdown(self, wait: bool = True) -> None:
+        pass
+
+
 def serve(what: str, library_name: str, mtype: int, functions: List[Function],
           description: str = '', result_meta: int = 0, call_meta: int = 0,
           author: str = '', args=None, one_thread: bool = False) -> None:
@@ -312,7 +346,10 @@ def serve(what: str, library_name: str, mtype: int, functions: List[Function],
     Char = StringType()
     tag = f'[{what.upper()}]'
     pool = None
-    if one_thread:
+    main = one_thread and sys.platform == 'darwin'
+    if main:
+        pool = MainThreadExecutor()
+    elif one_thread:
         from concurrent.futures import ThreadPoolExecutor
         pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=what)
 
@@ -359,6 +396,9 @@ def serve(what: str, library_name: str, mtype: int, functions: List[Function],
     print(f'{tag} {args.name} (mtype {args.type}): {len(calls)} function(s) of '
           f'{library_name}, ready', flush=True)
     try:
-        agent.run()
+        if main and agent._stop_event is not None:
+            pool.work(agent._stop_event)         # calls on the main thread (macOS)
+        else:
+            agent.run()
     except KeyboardInterrupt:
-        pass
+        agent.disconnect()

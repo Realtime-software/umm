@@ -187,6 +187,32 @@ class WriteEntryTest(unittest.TestCase):
         wrap.write_entry('math', 9010, self.out, names=['sqrt'], force=True)
 
 
+class MainThreadTest(unittest.TestCase):
+    """The executor macOS needs: calls submitted from elsewhere run on the
+    thread that works them (the main thread)."""
+    def test_calls_run_on_the_working_thread(self):
+        import threading
+        from umm.wrapper import MainThreadExecutor
+        ex, stop, seen = MainThreadExecutor(), threading.Event(), []
+
+        def client():
+            f = ex.submit(lambda x: (threading.current_thread(), x * 2), 21)
+            seen.append(f.result(5))
+            g = ex.submit(lambda: 1 / 0)
+            try:
+                g.result(5)
+            except ZeroDivisionError:
+                seen.append('raised')
+            stop.set()
+        t = threading.Thread(target=client)
+        t.start()
+        ex.work(stop)
+        t.join(5)
+        self.assertIs(seen[0][0], threading.main_thread())
+        self.assertEqual(seen[0][1], 42)
+        self.assertEqual(seen[1], 'raised')
+
+
 class OwnSourceTest(unittest.TestCase):
     """A .py file or package folder of your own, copied into its entry."""
     def setUp(self):
