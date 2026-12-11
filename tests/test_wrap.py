@@ -2,6 +2,7 @@
 (umm/wrapper.py): types from signatures, fields to arguments, results to
 fields, and the entry it writes."""
 import importlib
+import re
 import shutil
 import sys
 import tempfile
@@ -24,6 +25,7 @@ class ConvertTest(unittest.TestCase):
     def test_numbers(self):
         self.assertEqual(convert(3, 'Int', 'Float', 'x'), 3.0)
         self.assertEqual(convert(4.0, 'Float', 'Int', 'n'), 4)
+        self.assertEqual(convert(2 ** 40, 'Long', 'Long', 'n'), 2 ** 40)
         self.assertEqual(convert('2.5', 'Char', 'Float', 'x'), 2.5)
         with self.assertRaises(Refused):
             convert(4.5, 'Float', 'Int', 'n')
@@ -79,7 +81,8 @@ class ResultTest(unittest.TestCase):
     def test_types(self):
         self.assertEqual([t.type_id for t in to_tlvs(True)], [7])
         self.assertEqual([t.type_id for t in to_tlvs(5)], [2])
-        self.assertEqual([t.type_id for t in to_tlvs(2 ** 40)], [18])     # too big: JSON
+        self.assertEqual([t.type_id for t in to_tlvs(2 ** 40)], [22])     # past Int: Long
+        self.assertEqual([t.type_id for t in to_tlvs(2 ** 70)], [18])     # past Long: JSON
         self.assertEqual([t.type_id for t in to_tlvs(1.5)], [6])
         self.assertEqual([t.type_id for t in to_tlvs('hi')], [8])
         self.assertEqual([t.type_id for t in to_tlvs(b'\x00')], [1])
@@ -115,7 +118,7 @@ class WriteEntryTest(unittest.TestCase):
         shutil.rmtree(self.out, ignore_errors=True)
 
     def test_math_entry(self):
-        folder = wrap.write_entry('math', 8010, self.out,
+        folder = wrap.write_entry('math', 9010, self.out,
                                   names=['hypot', 'sqrt', 'isclose'], author='Test')
         for f in ('agent.py', 'entry.conf', 'agent.conf', 'names.conf', 'README.md',
                   'LICENSE', 'tests/test_math.py'):
@@ -123,13 +126,18 @@ class WriteEntryTest(unittest.TestCase):
         for f in ('entry.conf', 'agent.conf', 'names.conf', 'README.md', 'LICENSE'):
             (folder / f).read_text().encode('ascii')          # the data files are ASCII
         self.assertIn('module    = library.math.agent', (folder / 'agent.conf').read_text())
-        self.assertIn('needs       = \n', (folder / 'entry.conf').read_text())   # stdlib
+        entry = (folder / 'entry.conf').read_text()
+        self.assertIn('needs       = \n', entry)                # stdlib
+        self.assertRegex(entry, r'(?m)^wrapped     = math \d+\.\d+')
         names = (folder / 'names.conf').read_text()
-        for line in ('8010 101  Hypot', '8010 102  HypotResult', '8010 105  Isclose',
-                     '8010 100  Failed'):
+        for line in ('9010 101  Hypot', '9010 102  HypotResult', '9010 105  Isclose',
+                     '9010 100  Failed'):
             self.assertIn(line, names)
-        self.assertIn('Float  801007  rel_tol', names)
-        self.assertIn('| Hypot | 101 | anyone |', (folder / 'README.md').read_text())
+        self.assertIn('Float  901007  rel_tol', names)
+        readme = (folder / 'README.md').read_text()
+        self.assertIn('| Hypot | 101 | anyone |', readme)
+        self.assertIn('Python Software Foundation License', readme)
+        self.assertIn('runumm library add', readme)               # shared: from the library
         self.assertIn('Licensed Work:        Math (math)', (folder / 'LICENSE').read_text())
 
         sys.path.insert(0, str(folder))
@@ -147,19 +155,74 @@ class WriteEntryTest(unittest.TestCase):
             sys.path.remove(str(folder))
             sys.modules.pop('agent', None)
 
+    def test_local_block_by_default(self):
+        folder = wrap.write_entry('math', None, self.out, names=['sqrt'])
+        entry = (folder / 'entry.conf').read_text()
+        mt = int(re.search(r'(?m)^mtype\s*=\s*(\d+)', entry).group(1))
+        self.assertIn(mt, range(10000, 11000))
+        self.assertEqual(mt % 10, 0)
+        self.assertIn('for your own use', (folder / 'README.md').read_text())
+        # written again, it keeps its block; another entry takes the next one
+        again = wrap.write_entry('math', None, self.out, names=['sqrt'], force=True)
+        self.assertIn(f'mtype       = {mt}', (again / 'entry.conf').read_text())
+        other = wrap.write_entry('textwrap', None, self.out, names=['dedent'])
+        mt2 = int(re.search(r'(?m)^mtype\s*=\s*(\d+)',
+                            (other / 'entry.conf').read_text()).group(1))
+        self.assertNotEqual(mt2, mt)
+        self.assertIn(mt2, range(10000, 11000))
+
     def test_refusals(self):
+        for bad in (8010, 9011, 5000, 11000):                      # hand-written range,
+            with self.assertRaises(SystemExit):                    # not a block, outside
+                wrap.write_entry('math', bad, self.out, names=['sqrt'])
         with self.assertRaises(SystemExit):
-            wrap.write_entry('math', 8011, self.out, names=['sqrt'])        # not a block of 10
+            wrap.write_entry('math', 9010, self.out)                        # too many functions
         with self.assertRaises(SystemExit):
-            wrap.write_entry('math', 8010, self.out)                        # too many functions
+            wrap.write_entry('math', 9010, self.out, names=['nosuch'])
         with self.assertRaises(SystemExit):
-            wrap.write_entry('math', 8010, self.out, names=['nosuch'])
+            wrap.write_entry('no_such_library_xyz', 9010, self.out)
+        wrap.write_entry('math', 9010, self.out, names=['sqrt'])
         with self.assertRaises(SystemExit):
-            wrap.write_entry('no_such_library_xyz', 8010, self.out)
-        wrap.write_entry('math', 8010, self.out, names=['sqrt'])
-        with self.assertRaises(SystemExit):
-            wrap.write_entry('math', 8010, self.out, names=['sqrt'])        # already there
-        wrap.write_entry('math', 8010, self.out, names=['sqrt'], force=True)
+            wrap.write_entry('math', 9010, self.out, names=['sqrt'])        # already there
+        wrap.write_entry('math', 9010, self.out, names=['sqrt'], force=True)
+
+
+class LibraryRulesTest(unittest.TestCase):
+    """runumm library add's rules (umm/library.py) for wrapped entries."""
+    def setUp(self):
+        self.out = Path(tempfile.mkdtemp(prefix='umm-wrap-lib-'))
+
+    def tearDown(self):
+        shutil.rmtree(self.out, ignore_errors=True)
+
+    def test_wrapped_block_and_metas(self):
+        from umm import library as L
+        folder = wrap.write_entry('math', 9010, self.out, names=['hypot', 'isclose'])
+        e = L.read_entry(folder)
+        self.assertEqual(e['mtype'], 9010)
+        text, dropped = L.filtered_names(folder / 'names.conf', L.block_of(e),
+                                         L.meta_block_of(e))
+        self.assertEqual(dropped, [])
+        self.assertIn('901007', text)
+
+    def test_9000s_need_wrapped_and_10000s_refused(self):
+        from umm import library as L
+        folder = wrap.write_entry('math', 9010, self.out, names=['sqrt'])
+        ec = folder / 'entry.conf'
+        ec.write_text(re.sub(r'(?m)^wrapped.*\n', '', ec.read_text()))
+        with self.assertRaisesRegex(L.LibraryError, 'for wrapped libraries'):
+            L.read_entry(folder)
+        local = wrap.write_entry('textwrap', 10020, self.out, names=['dedent'])
+        with self.assertRaisesRegex(L.LibraryError, 'of your own'):
+            L.read_entry(local)                       # runumm library add refuses it
+        self.assertEqual(L.read_entry(local, local_ok=True)['mtype'], 10020)
+
+    def test_local_entry_names_load(self):
+        from umm import library as L
+        root = self.out
+        wrap.write_entry('textwrap', 10020, root / 'library', names=['dedent', 'shorten'])
+        self.assertEqual([e['name'] for _, e in L.installed_entries(root)], ['textwrap'])
+        self.assertEqual(L.load_library_names(root), [])          # nothing left out
 
 
 if __name__ == '__main__':

@@ -47,8 +47,11 @@ MAX_TOTAL = 20 * 1024 * 1024            # unpacked
 MAX_RATIO = 100                         # unpacked / packed, per file
 
 LIBRARY_RANGE = range(8000, 9000)       # library entries' mtypes, blocks of 10
+WRAPPED_RANGE = range(9000, 10000)      # wrapped libraries shared in the library (wrapped = ...)
+LOCAL_WRAPPED_RANGE = range(10000, 11000)   # wrapped libraries for one's own use: never shared
 TEACHING_RANGE = range(3000, 3080)      # Teaching Projects keep theirs
 BLOCK = 10
+META_BLOCK = 100                        # an entry also owns meta words mtype x 100 + 0..99
 
 NAME_RE = re.compile(r'^[a-z][a-z0-9_-]{0,40}$')
 VERSION_RE = re.compile(r'^\d+(\.\d+){0,3}$')
@@ -153,9 +156,11 @@ def _conf(path: Path) -> configparser.ConfigParser:
     return cp
 
 
-def read_entry(root: Path) -> dict:
+def read_entry(root: Path, local_ok: bool = False) -> dict:
     """entry.conf's [entry] keys, checked: name (the folder's), version,
-    mtype (a block of 10 in 8000-8999, or a Teaching Projects one), umm."""
+    mtype (a block of 10 in 8000-8999, or 9000-9999 for a wrapped library,
+    or a Teaching Projects one), umm.  local_ok: also a wrapped library of
+    one's own (10000-10999), which is in library/ but is never added from a zip."""
     p = root / 'entry.conf'
     if not p.is_file():
         raise LibraryError([f'{root.name}/entry.conf is missing: this is not a library entry'])
@@ -177,8 +182,20 @@ def read_entry(root: Path) -> dict:
         bad.append(f'entry.conf: version = {e.get("version")!r} is not a version (1.0)')
     try:
         mt = int(e.get('mtype', ''))
-        if not ((mt in LIBRARY_RANGE and mt % BLOCK == 0) or mt in TEACHING_RANGE):
-            bad.append(f'entry.conf: mtype = {mt} is not a library block (8000, 8010, ... 8990)')
+        wrapped = bool(e.get('wrapped'))
+        if mt in LOCAL_WRAPPED_RANGE and local_ok and wrapped and mt % BLOCK == 0:
+            pass
+        elif mt in LOCAL_WRAPPED_RANGE:
+            bad.append(f'entry.conf: mtype = {mt} is for wrapped libraries of your own: '
+                       'add its agent.conf section to umm.local.conf yourself, or give it '
+                       'a block in 9000-9999 to share it')
+        elif mt in WRAPPED_RANGE and not wrapped:
+            bad.append(f'entry.conf: mtype = {mt} is for wrapped libraries (a wrapped = '
+                       'line); other entries take a block in 8000-8999')
+        elif not (((mt in LIBRARY_RANGE or mt in WRAPPED_RANGE) and mt % BLOCK == 0)
+                  or mt in TEACHING_RANGE):
+            bad.append(f'entry.conf: mtype = {mt} is not a library block (8000, 8010, ... 8990; '
+                       f'9000 ... 9990 for a wrapped library)')
         e['mtype'] = mt
     except ValueError:
         bad.append(f'entry.conf: mtype = {e.get("mtype")!r} is not a number')
@@ -194,6 +211,13 @@ def block_of(entry: dict) -> range:
     """The mtypes (and meta words) an entry owns."""
     mt = int(entry['mtype'])
     return range(mt, mt + BLOCK)
+
+
+def meta_block_of(entry: dict) -> range:
+    """The further meta words an entry owns: mtype x 100 + 0..99, for an
+    entry with more fields than its block of ten (a wrapped library)."""
+    mt = int(entry['mtype'])
+    return range(mt * META_BLOCK, mt * META_BLOCK + META_BLOCK)
 
 
 def version_tuple(v: str) -> tuple:
@@ -461,9 +485,11 @@ def installed_blocks(text: str) -> List[str]:
 
 # ── names ────────────────────────────────────────────────────────────────────
 
-def filtered_names(path: Path, block: range) -> Tuple[str, List[str]]:
+def filtered_names(path: Path, block: range,
+                   metas: range = range(0)) -> Tuple[str, List[str]]:
     """names.conf with only the lines inside BLOCK: [names] mtypes, [meta]
-    words and [colors] mtype lines.  Returns (text, what was left out)."""
+    words (in BLOCK or METAS) and [colors] mtype lines.  Returns (text, what
+    was left out)."""
     out, dropped, section = [], [], 'names'
     for raw in path.read_text(encoding='utf-8', errors='replace').splitlines():
         line = raw.split('#')[0].strip()
@@ -478,7 +504,7 @@ def filtered_names(path: Path, block: range) -> Tuple[str, List[str]]:
             if section == 'names':
                 keep = int(parts[0]) in block
             elif section == 'meta':
-                keep = len(parts) >= 3 and int(parts[1]) in block
+                keep = len(parts) >= 3 and (int(parts[1]) in block or int(parts[1]) in metas)
             elif section == 'colors':
                 keep = parts[0].lower() == 'mtype' and len(parts) >= 2 and int(parts[1]) in block
             else:
@@ -506,7 +532,7 @@ def installed_entries(project_root: Path) -> List[Tuple[Path, dict]]:
         if not d.is_dir() or d.name.startswith(('.', '_')):
             continue
         try:
-            found.append((d, read_entry(d)))
+            found.append((d, read_entry(d, local_ok=True)))
         except LibraryError:
             continue
     return found
@@ -522,9 +548,11 @@ def load_library_names(project_root: Path, names=None, color_rules=None) -> List
         nc = d / 'names.conf'
         if not nc.is_file():
             continue
-        text, dropped = filtered_names(nc, block_of(e))
+        mb = meta_block_of(e)
+        text, dropped = filtered_names(nc, block_of(e), mb)
         warns += [f'library/{d.name}/names.conf: left out {x} (outside its mtypes '
-                  f'{e["mtype"]}-{e["mtype"] + BLOCK - 1})' for x in dropped]
+                  f'{e["mtype"]}-{e["mtype"] + BLOCK - 1} and meta words '
+                  f'{mb.start}-{mb.stop - 1})' for x in dropped]
         fd, tmp = tempfile.mkstemp(suffix='.conf', prefix=f'umm-lib-{d.name}-')
         try:
             with os.fdopen(fd, 'w', encoding='utf-8') as f:

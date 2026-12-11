@@ -24,13 +24,23 @@ UMM Manager Guide, section 1.4, has the details.
   of its bytes being guessed at as text. Its bytes show in the parser's
   --hex mode and in the console's tooltip. The routers pass such fields
   on untouched, as before.
-- Wrapper generator: `python -m umm.tools.wrap LIBRARY --mtype N` turns a
+- Wrapper generator: `python -m umm.tools.wrap LIBRARY` turns a
   Python library into a UMM Agent Library entry. Each function becomes a
   message, with its reply one subtype up and Failed (100) when a call cannot
   be made. It writes the agent, its capability, names.conf, a README, the
   licence and tests from the functions' signatures and docstrings. The
   receiving agent decides the types: it converts what it can and refuses the
-  rest. Developer Guide, chapter 13.
+  rest. A whole number past an Int comes back as a Long. With --one-thread
+  every call runs in one thread, for a library such as tkinter whose
+  windows must all be made in the same thread. Developer Guide, chapter 13.
+- mtypes for wrapped libraries: 10000-10999 for your own (the generator
+  takes the next free block of ten when --mtype is left out), and 9000-9999
+  for those shared in the Agent Library, which runumm library add now
+  accepts for an entry with a wrapped = line. Every library entry also owns
+  the meta words mtype x 100 to mtype x 100 + 99, so an entry with more than
+  ten fields keeps their names when added. The library's check script lists
+  the functions a wrapped entry exposes and flags code the generator did not
+  write. Volume 2, Appendix A.
 
 ## 1.4.0 - 11 December 2026
 

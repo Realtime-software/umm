@@ -19,13 +19,15 @@ and refused with Failed where it cannot.  A parameter of no known type
 takes a field as it comes; a JSON field, or text that starts with [ or {,
 is read as JSON ("[1, 2]" is a list), and other text stays text.
 
-The result goes back as one field: Bool, Int, Float, Char, Raw, or JSON
-for anything else (a list, a tuple, a dict, an int too
-big for Int).  None gives a reply with no fields, so a caller waiting for
+The result goes back as one field: Bool, Int, Long (a whole number past
+Int's 32 bits), Float, Char, Raw, or JSON for anything else (a list, a
+tuple, a dict, a whole number past 64 bits).  None gives a reply with no fields, so a caller waiting for
 the reply still has its answer.
 
 Each call runs in a thread of its own, so a slow function does not stop the
-agent answering others.
+agent answering others; with one_thread, every call runs in the same thread,
+one after another, for a library that is not thread-safe or that keeps
+things made in one thread (tkinter's windows).
 """
 
 from __future__ import annotations
@@ -41,8 +43,9 @@ from typing import Any, List, Optional, Tuple
 
 ST_FAILED = 100
 
-TYPE_IDS = {'Raw': 1, 'Int': 2, 'Float': 6, 'Bool': 7, 'Char': 8, 'JSON': 18}
+TYPE_IDS = {'Raw': 1, 'Int': 2, 'Float': 6, 'Bool': 7, 'Char': 8, 'JSON': 18, 'Long': 22}
 INT_MIN, INT_MAX = -2 ** 31, 2 ** 31 - 1
+LONG_MIN, LONG_MAX = -2 ** 63, 2 ** 63 - 1
 CHAR_META_TEXT = 11          # the built-in Char[text]
 
 
@@ -111,7 +114,7 @@ def convert(value: Any, tname: str, want: str, pname: str) -> Any:
                 except ValueError:
                     return value
             return value
-        if want == 'Int':
+        if want in ('Int', 'Long'):
             if isinstance(value, bool):
                 return int(value)
             if isinstance(value, float):
@@ -158,7 +161,8 @@ def convert(value: Any, tname: str, want: str, pname: str) -> Any:
 
 def _a(t: str) -> str:
     return {'Int': 'a whole number', 'Float': 'a number', 'Bool': 'true or false',
-            'Char': 'text', 'Raw': 'bytes', 'JSON': 'JSON'}.get(t, 'a value')
+            'Char': 'text', 'Raw': 'bytes', 'JSON': 'JSON',
+            'Long': 'a whole number'}.get(t, 'a value')
 
 
 def arguments(fn: Function, fields: List[Tuple[str, int, Any]]) -> Tuple[list, dict]:
@@ -210,13 +214,15 @@ def arguments(fn: Function, fields: List[Tuple[str, int, Any]]) -> Tuple[list, d
 def to_tlvs(value: Any, meta: int = 0) -> list:
     """*value* as the reply's fields (one, or none for None)."""
     from umm.types.builtin import (BoolType, FloatType, IntType, JsonType,
-                                   RawType, StringType)
+                                   LongType, RawType, StringType)
     if value is None:
         return []
     if isinstance(value, bool):
         return [BoolType().make_tlv(value, meta=meta)]
     if isinstance(value, int) and INT_MIN <= value <= INT_MAX:
         return [IntType().make_tlv(value, meta=meta)]
+    if isinstance(value, int) and LONG_MIN <= value <= LONG_MAX:
+        return [LongType().make_tlv(value, meta=meta)]
     if isinstance(value, float):
         return [FloatType().make_tlv(value, meta=meta)]
     if isinstance(value, str):
@@ -279,7 +285,7 @@ def resolve(library, call: str):
 
 def serve(what: str, library_name: str, mtype: int, functions: List[Function],
           description: str = '', result_meta: int = 0, call_meta: int = 0,
-          author: str = '', args=None) -> None:
+          author: str = '', args=None, one_thread: bool = False) -> None:
     """Run the agent: import the library, answer each function's message.
     *args* are the standard options, parsed (standard_parser); None reads
     them from the command line."""
@@ -305,6 +311,10 @@ def serve(what: str, library_name: str, mtype: int, functions: List[Function],
     apply_permanent(agent, args)
     Char = StringType()
     tag = f'[{what.upper()}]'
+    pool = None
+    if one_thread:
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix=what)
 
     async def failed(msg, fn: Function, why: str):
         print(f'{tag} {fn.name}: {why}', flush=True)
@@ -324,7 +334,7 @@ def serve(what: str, library_name: str, mtype: int, functions: List[Function],
                 return
             loop = asyncio.get_running_loop()
             try:
-                result = await loop.run_in_executor(None, lambda: func(*a, **kw))
+                result = await loop.run_in_executor(pool, lambda: func(*a, **kw))
             except Exception as e:                       # the library's own error
                 await failed(msg, fn, f'{type(e).__name__}: {e}')
                 return

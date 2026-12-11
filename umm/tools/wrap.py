@@ -5,15 +5,18 @@ Wrap a Python library as a UMM agent: writes a UMM Agent Library entry
 whose agent answers one message per function, with its capability, names,
 README and tests written from the functions' signatures and docstrings.
 
-    python -m umm.tools.wrap math --mtype 8010
-    python -m umm.tools.wrap math --mtype 8010 --functions hypot,sqrt,isclose
-    python -m umm.tools.wrap textwrap --mtype 8020 --name TextWrap --out library
+    python -m umm.tools.wrap math --functions hypot,sqrt,isclose
+    python -m umm.tools.wrap textwrap --name TextWrap
+    python -m umm.tools.wrap math --mtype 9010 --author "Your Name"    (to share)
 
+Its mtype is a block of ten: left out, the next free one in 10000-10999,
+the range for wrapped libraries of your own; to share it in the UMM Agent
+Library, give it the block the library assigns, in 9000-9999.
 
 It writes library/<entry>/ (the entry is the library's name, or --entry):
 
     agent.py       the agent: which function each message calls (umm/wrapper.py runs it)
-    entry.conf     what the entry is, for the library
+    entry.conf     what the entry is, for the library, with wrapped = LIBRARY VERSION
     agent.conf     the [agent.<entry>] section to add to umm.local.conf
     names.conf     the message and field names, for the parser and send tool
     README.md      what it does, how to install it, its messages
@@ -55,7 +58,9 @@ from umm.wrapper import Function, Param, ST_FAILED, TYPE_IDS   # noqa: E402
 
 FIRST_SUBTYPE = 101
 MAX_FUNCTIONS = 40
-LIBRARY_RANGE = range(8000, 9000)
+HAND_RANGE = range(8000, 9000)          # library entries written by hand
+SHARED_RANGE = range(9000, 10000)       # wrapped libraries shared in the library
+LOCAL_RANGE = range(10000, 11000)       # wrapped libraries of one's own
 
 _ANNOT = [
     (r'^(builtins\.)?bool$', 'Bool'), (r'^(builtins\.)?int$', 'Int'),
@@ -208,7 +213,8 @@ def _py(v) -> str:
 
 
 def agent_source(entry: str, library: str, what: str, mtype: int, description: str,
-                 fns: List[Function], metas: dict, author: str) -> str:
+                 fns: List[Function], metas: dict, author: str,
+                 one_thread: bool = False) -> str:
     lines = [
         '"""',
         f'library/{entry}/agent.py',
@@ -217,7 +223,7 @@ def agent_source(entry: str, library: str, what: str, mtype: int, description: s
         '',
         f'Written by python -m umm.tools.wrap {library}.  Each entry in FUNCTIONS is one',
         'message: which function it calls, and its parameters (the fields).  Edit',
-        'them freely: a description, a type (Int Float Char Bool Raw JSON Any), a',
+        'them freely: a description, a type (Int Long Float Char Bool Raw JSON Any), a',
         'function left out.  umm/wrapper.py does the rest.',
         '',
         f'    runumm start {entry}',
@@ -237,6 +243,7 @@ def agent_source(entry: str, library: str, what: str, mtype: int, description: s
         f'AUTHOR      = {_py(author)}',
         f'RESULT_META = {metas["result"]}     # Any[result]: what a function returned',
         f'CALL_META   = {metas["call"]}     # Char[call]: the message that failed',
+        f'ONE_THREAD  = {one_thread}     # True: every call in one thread, one at a time',
         '',
         'FUNCTIONS = [',
     ]
@@ -270,7 +277,8 @@ def agent_source(entry: str, library: str, what: str, mtype: int, description: s
         "    args = parse_standard(standard_parser(f'{WHAT}: the {LIBRARY} library as a UMM agent',",
         '                                          default_type=MTYPE, default_name=WHAT))',
         '    serve(WHAT, LIBRARY, MTYPE, FUNCTIONS, description=DESCRIPTION,',
-        '          result_meta=RESULT_META, call_meta=CALL_META, author=AUTHOR, args=args)',
+        '          result_meta=RESULT_META, call_meta=CALL_META, author=AUTHOR, args=args,',
+        '          one_thread=ONE_THREAD)',
         '',
         '',
         "if __name__ == '__main__':",
@@ -295,7 +303,7 @@ def names_conf(entry: str, what: str, mtype: int, fns: List[Function], metas: di
     for fn in fns:
         for p in fn.params:
             types_of.setdefault(p.name, set()).add(p.type)
-    all_types = 'Int,Float,Char,Bool,Raw,JSON'
+    all_types = 'Int,Long,Float,Char,Bool,Raw,JSON'
     out.append(f'{all_types}  {metas["result"]}  result')
     out.append(f'Char  {metas["call"]}  call')
     for name, meta in metas.items():
@@ -319,7 +327,33 @@ def _field_text(p: Param) -> str:
 
 
 def readme(entry: str, library: str, what: str, mtype: int, description: str,
-           fns: List[Function], umm_version: str, author: str) -> str:
+           fns: List[Function], umm_version: str, author: str,
+           lib_version: str = '', lib_licence: str = '') -> str:
+    shared = mtype in SHARED_RANGE
+    if shared:
+        install = f"""1. Download the entry's zip.
+2. In the UMM Manager, press **Add from library...** on the Agents page and
+   choose the zip.
+3. Press **Start** on {entry}.
+
+From a terminal:
+
+    runumm library add ~/Downloads/{entry}-1.0.zip
+    runumm start {entry}"""
+    else:
+        install = f"""This entry is for your own use: its mtype, {mtype}, is in 10000-10999,
+the range for wrapped libraries you make yourself. Add the section in
+`agent.conf` to `umm.local.conf` (the Manager's Files page), then:
+
+    runumm start {entry}
+
+To share it in the UMM Agent Library, make it again with the block the
+library gives it, in 9000-9999 (`python -m umm.tools.wrap {library}
+--mtype 9xx0`, with the same options), and make your edits to `agent.py`
+again."""
+    where = 'It is part of Python' if not needs_of(library) else 'runumm installs it'
+    about = f"""`{library}` {lib_version}. {where}. Its licence: {lib_licence}.
+This entry's LICENSE covers the agent around it; the library keeps its own."""
     ex = fns[0]
     example = f'{what},{ex.name}'
     for p in ex.params:
@@ -354,15 +388,12 @@ Version 1.0{', by ' + author if author else ''}. Written by UMM's wrapper genera
 
 ## Install it
 
-1. Download the entry's zip.
-2. In the UMM Manager, press **Add from library...** on the Agents page and
-   choose the zip.
-3. Press **Start** on {entry}.
+{install}
 
-From a terminal:
 
-    runumm library add ~/Downloads/{entry}-1.0.zip
-    runumm start {entry}
+## The wrapped library
+
+{about}
 
 
 ## Try it
@@ -382,7 +413,7 @@ The parser shows the reply, {what},{ex.reply_name}, with the result.
 ## Its messages
 
 mtype {mtype}, {what}. Move it with `type =` in its section if {mtype} is
-taken.
+taken. Its field names are meta words {mtype * 100 + 1} upward (`names.conf`).
 
 | Message | Subtype | From | Fields |
 |---|---|---|---|
@@ -398,8 +429,9 @@ that reads as a number. A field marked "any value" is passed as it comes,
 so send a number as `Int` or `Float`; a `JSON` field, or text that starts
 with `[` or `{{` such as `"[1, 2, 3]"`, is read as JSON.
 
-**The result** comes back as one field: `Bool`, `Int`, `Float`, `Char`,
-`Raw`, or `JSON` for a list, a dictionary or a very large whole number.
+**The result** comes back as one field: `Bool`, `Int`, `Long` for a whole
+number past `Int`'s 32 bits, `Float`, `Char`, `Raw`, or `JSON` for a list
+or a dictionary.
 A function that returns nothing gives a reply with no fields.
 
 **Failed** (100) is the answer when a message cannot be turned into a
@@ -410,11 +442,12 @@ call, or the function raises an error: `Char[call]` names the message and
 
 
 def entry_conf(entry: str, library: str, what: str, mtype: int, description: str,
-               umm_version: str, author: str, category: str, needs: str) -> str:
+               umm_version: str, author: str, category: str, needs: str,
+               lib_version: str = '') -> str:
     title = what
     summary = ascii_text(description) or f'The {library} library as a UMM agent.'
-    if len(summary) > 160:
-        summary = summary[:157].rstrip() + '...'
+    if len(summary) > 120:
+        summary = summary[:117].rstrip() + '...'
     return f"""# entry.conf - what this library entry is (UMM Agent Library)
 [entry]
 name        = {entry}
@@ -428,6 +461,8 @@ mtype       = {mtype}
 needs       = {needs}
 visibility  = public
 category    = {category}
+# Made by UMM's wrapper generator: the library it wraps, and its version
+wrapped     = {library} {lib_version or '?'}
 """
 
 
@@ -520,10 +555,101 @@ def needs_of(library: str) -> str:
     return f'python:{top}'
 
 
-def write_entry(library: str, mtype: int, out: Path, entry: Optional[str] = None,
+def _dist_of(library: str) -> Optional[str]:
+    try:
+        from importlib.metadata import packages_distributions
+        d = packages_distributions().get(library.split('.')[0])
+        return d[0] if d else None
+    except Exception:
+        return None
+
+
+def library_version(library: str, module=None) -> str:
+    """The wrapped library's version; Python's for a standard library."""
+    import platform
+    if not needs_of(library):
+        return platform.python_version()
+    dist = _dist_of(library)
+    if dist:
+        try:
+            from importlib.metadata import version
+            return version(dist)
+        except Exception:
+            pass
+    v = getattr(module, '__version__', '') if module is not None else ''
+    return str(v) if v else '?'
+
+
+def library_licence(library: str) -> str:
+    """The wrapped library's licence, as its package states it."""
+    if not needs_of(library):
+        return 'the Python Software Foundation License'
+    dist = _dist_of(library)
+    if dist:
+        try:
+            from importlib.metadata import metadata
+            md = metadata(dist)
+            for key in ('License-Expression', 'License'):
+                v = (md.get(key) or '').strip()
+                if v and len(v) <= 80 and '\n' not in v and v.upper() != 'UNKNOWN':
+                    return ascii_text(v)
+            for c in md.get_all('Classifier') or []:
+                if c.startswith('License ::'):
+                    return ascii_text(c.split('::')[-1].strip())
+        except Exception:
+            pass
+    return 'not stated in its package: check it before sharing this entry'
+
+
+def used_mtypes(out: Path) -> set:
+    """mtypes this UMM uses: agents' type = lines, and library entries'."""
+    used = set()
+    for conf in (ROOT / 'umm.conf', ROOT / 'umm.local.conf'):
+        try:
+            used |= {int(m) for m in re.findall(r'^\s*type\s*=\s*(\d+)',
+                                                conf.read_text('utf-8', errors='replace'), re.M)}
+        except OSError:
+            pass
+    for lib in {ROOT / 'library', out}:
+        for ec in Path(lib).glob('*/entry.conf'):
+            m = re.search(r'^\s*mtype\s*=\s*(\d+)', ec.read_text('utf-8', errors='replace'), re.M)
+            if m:
+                used.add(int(m.group(1)))
+    return used
+
+
+def free_local_block(out: Path, entry: str = '') -> int:
+    """The next block of ten in 10000-10999 that nothing here uses (an entry
+    of the same name being written again keeps its own)."""
+    ec = out / entry / 'entry.conf' if entry else None
+    if ec is not None and ec.is_file():
+        m = re.search(r'^\s*mtype\s*=\s*(\d+)', ec.read_text('utf-8', errors='replace'), re.M)
+        if m and int(m.group(1)) in LOCAL_RANGE:
+            return int(m.group(1))
+    used = used_mtypes(out)
+    for b in range(LOCAL_RANGE.start, LOCAL_RANGE.stop, 10):
+        if not used & set(range(b, b + 10)):
+            return b
+    raise SystemExit('no free block left in 10000-10999: give one with --mtype')
+
+
+def check_mtype(mtype: int) -> None:
+    if mtype in HAND_RANGE:
+        raise SystemExit(f'{mtype} is in 8000-8999, for library entries written by hand. A '
+                         'wrapped library takes a block in 9000-9999 to share it, or in '
+                         '10000-10999 for your own (leave --mtype out for the next free one)')
+    if mtype not in SHARED_RANGE and mtype not in LOCAL_RANGE:
+        raise SystemExit(f'{mtype} is outside the wrapped ranges: 9000-9999 to share it in the '
+                         'library, 10000-10999 for your own (leave --mtype out for the next '
+                         'free one)')
+    if mtype % 10:
+        raise SystemExit(f'wrapped libraries take blocks of ten: use {mtype - mtype % 10}')
+
+
+def write_entry(library: str, mtype: Optional[int], out: Path, entry: Optional[str] = None,
                 what: Optional[str] = None, names: Optional[List[str]] = None,
                 author: str = '', category: str = 'Utilities',
-                force: bool = False) -> Path:
+                force: bool = False, one_thread: bool = False) -> Path:
     import importlib
     try:
         module = importlib.import_module(library)
@@ -533,8 +659,9 @@ def write_entry(library: str, mtype: int, out: Path, entry: Optional[str] = None
     what = what or message_name(library.split('.')[-1])
     if not re.match(r'^[a-z0-9_][a-z0-9_-]*$', entry):
         raise SystemExit(f'the entry name {entry!r} must be lower case letters, digits, - or _')
-    if mtype in LIBRARY_RANGE and mtype % 10:
-        raise SystemExit(f'library entries take blocks of ten: use {mtype - mtype % 10}')
+    if mtype is None:
+        mtype = free_local_block(out, entry)
+    check_mtype(mtype)
     folder = out / entry
     if folder.exists() and any(folder.iterdir()) and not force:
         raise SystemExit(f'{folder} already exists: add --force to write over it')
@@ -542,15 +669,19 @@ def write_entry(library: str, mtype: int, out: Path, entry: Optional[str] = None
     description = summary_of(module) or f'The {library} library.'
     needs = needs_of(library)
     version = umm_version()
+    lib_version = library_version(library, module)
+    lib_licence = library_licence(library)
     (folder / 'tests').mkdir(parents=True, exist_ok=True)
     files = {
-        'agent.py': agent_source(entry, library, what, mtype, description, fns, metas, author),
+        'agent.py': agent_source(entry, library, what, mtype, description, fns, metas, author,
+                                 one_thread),
         '__init__.py': '',
         'entry.conf': entry_conf(entry, library, what, mtype, description, version,
-                                 author, category, needs),
+                                 author, category, needs, lib_version),
         'agent.conf': agent_conf(entry, what, mtype, needs),
         'names.conf': names_conf(entry, what, mtype, fns, metas),
-        'README.md': readme(entry, library, what, mtype, description, fns, version, author),
+        'README.md': readme(entry, library, what, mtype, description, fns, version, author,
+                            lib_version, lib_licence),
         'LICENSE': licence(entry, what, library, author),
         'tests/__init__.py': '',
         f'tests/test_{entry}.py': test_source(entry),
@@ -566,8 +697,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         description='Wrap a Python library as a UMM agent: writes a UMM Agent '
                     'Library entry with one message per function.')
     ap.add_argument('library', help='the library to wrap, as you would import it (math, textwrap)')
-    ap.add_argument('--mtype', type=int, required=True,
-                    help='its mtype: a free block of ten in 8000-8999 for the library')
+    ap.add_argument('--mtype', type=int, default=None,
+                    help='its mtype, a block of ten: 9000-9999 to share it in the library '
+                         '(the block the library gives it); default: the next free one in '
+                         '10000-10999, for your own use')
     ap.add_argument('--functions', default='',
                     help='the functions to wrap, comma-separated (Path.home for a '
                          "class's); default: the library's public functions")
@@ -579,15 +712,21 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument('--out', default=str(ROOT / 'library'),
                     help='where to write the entry (default: UMMProject/library)')
     ap.add_argument('--force', action='store_true', help='write over an entry already there')
+    ap.add_argument('--one-thread', action='store_true',
+                    help='run every call in one thread, one at a time: for a library that '
+                         'is not thread-safe, or keeps what it made in one thread (tkinter)')
     a = ap.parse_args(argv)
     names = [n.strip() for n in a.functions.split(',') if n.strip()] or None
     folder = write_entry(a.library, a.mtype, Path(a.out).expanduser(), a.entry or None,
-                         a.name or None, names, a.author, a.category, a.force)
+                         a.name or None, names, a.author, a.category, a.force,
+                         a.one_thread)
     import importlib
     mod = importlib.import_module(f'{folder.parent.name}.{folder.name}.agent') \
         if folder.parent.resolve() == (ROOT / 'library').resolve() else None
     fns = mod.FUNCTIONS if mod else []
-    print(f'Wrote {folder}')
+    mt = re.search(r'^mtype\s*=\s*(\d+)', (folder / 'entry.conf').read_text(), re.M).group(1)
+    print(f'Wrote {folder}  (mtype {mt}'
+          + (', for your own use' if int(mt) in LOCAL_RANGE else ', to share') + ')')
     if fns:
         for fn in fns:
             print(f'  {fn.subtype}  {fn.name:<22} {a.library}.{fn.call}')
