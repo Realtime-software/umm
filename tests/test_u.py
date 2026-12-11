@@ -11,10 +11,10 @@ sys.path.insert(0, str(LANG))
 
 import arith                                            # noqa: E402
 import text as textagent                                # noqa: E402
-from u import Interpreter, LangError, Lexer, Parser, load_operators, strip_comment  # noqa: E402
+from u import Interpreter, LangError, Lexer, Parser, find_program, load_operators, strip_comment  # noqa: E402
 from opbase import META_TEXT, META_WANT, Refused, make, text_of, value_of  # noqa: E402
 
-OPS, CONVERT = load_operators(LANG / 'operators.conf')
+OPS, CONVERT = load_operators(LANG / 'u.conf')
 AGENTS = {'Arith': arith.HANDLERS, 'Text': {101: ('Join', textagent.join)}}
 
 
@@ -168,6 +168,163 @@ class ChannelTest(unittest.TestCase):
         self.assertEqual((u.CHANNELS['interpreter'], u.CHANNELS['operators'],
                           u.CHANNELS['internal'], u.CHANNELS['external']), (60, 61, 62, 1))
         self.assertIn('display', u.INTERNAL)
+
+
+class DirectoriesTest(unittest.TestCase):
+    ROOT = LANG.parents[1]
+
+    def test_bare_name_found_in_a_listed_folder(self):
+        self.assertEqual(find_program('sums', self.ROOT), (LANG / 'sums.u').resolve())
+        self.assertEqual(find_program('hello.u', self.ROOT), (LANG / 'hello.u').resolve())
+
+    def test_path_inside_is_allowed(self):
+        self.assertEqual(find_program(str(LANG / 'refused.u'), self.ROOT),
+                         (LANG / 'refused.u').resolve())
+
+    def test_outside_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'evil.u'
+            f.write_text('send Display,Show "x"')
+            with self.assertRaisesRegex(LangError, 'not in a folder U may run'):
+                find_program(str(f), self.ROOT)
+        with self.assertRaisesRegex(LangError, 'not in a folder U may run'):
+            find_program('examples/u/../../README.md', self.ROOT)
+
+    def test_missing(self):
+        with self.assertRaisesRegex(LangError, 'no program called nosuch'):
+            find_program('nosuch', self.ROOT)
+
+    def test_settings_read(self):
+        import u
+        self.assertEqual(u.SETTINGS['timeout'], 3.0)
+        self.assertIn('examples/u', u.DIRECTORIES)
+
+    def test_each_run_starts_afresh(self):
+        i = run('Int[n] = 1')
+        with self.assertRaisesRegex(LangError, 'is new'):
+            i.run('n = 2')
+
+
+class FakeMsg:
+    def __init__(self, mtype, subtype, channel, fields):
+        self.mtype, self.subtype, self.channel = mtype, subtype, channel
+        self.tdata = type('T', (), {'value': b''.join(t.encode() for t in fields)})()
+
+
+class Watcher(Local):
+    """Local, with on handlers' subscriptions kept here, and their messages
+    delivered by deliver(); replies are kept in self.replied."""
+
+    def __init__(self):
+        super().__init__()
+        self.subs, self.replied = [], []
+        outer = self
+
+        class Agent:
+            def send(self, mtype, subtype, tlvs=None, channel=1):
+                outer.replied.append((mtype, subtype, channel, tlvs or []))
+        self.agent = Agent()
+
+    def resolve(self, name):
+        mt, st = name.split(',')
+        return int(mt), int(st)
+
+    def listen(self, mt, st, ch, fn):
+        self.subs.append((mt, st, ch, fn))
+        return (mt, st, ch), fn
+
+    def unlisten(self, token):
+        self.subs = [x for x in self.subs if x[3] is not token[1]]
+
+    def deliver(self, msg):
+        for mt, st, ch, fn in list(self.subs):
+            if mt == msg.mtype and st in (0, msg.subtype) and ch in (0, msg.channel):
+                fn(msg)
+
+
+def settle(cond, secs=2.0):
+    import time
+    end = time.time() + secs
+    while time.time() < end and not cond():
+        time.sleep(0.01)
+    return cond()
+
+
+class FlowTest(unittest.TestCase):
+    def test_elif(self):
+        src = 'Int[n] = {}\nif n > 10\n  send Display,Show "big"\nelif n > 5\n  send Display,Show "middle"\nelse\n  send Display,Show "small"\nend'
+        self.assertEqual(run(src.format(20)).shown, ['big'])
+        self.assertEqual(run(src.format(7)).shown, ['middle'])
+        self.assertEqual(run(src.format(1)).shown, ['small'])
+
+    def test_else_must_be_last(self):
+        with self.assertRaisesRegex(LangError, 'else must come last'):
+            run('if true\nelse\nelif true\nend')
+
+    def test_stop_ends_the_program(self):
+        i = run('send Display,Show "a"\nstop\nsend Display,Show "b"')
+        self.assertEqual(i.shown, ['a'])
+
+    def test_wait(self):
+        import time
+        t = time.time()
+        run('wait 0.2')
+        self.assertGreaterEqual(time.time() - t, 0.19)
+
+    def test_on_handler_gets_fields_and_shares_variables(self):
+        w = Watcher()
+        w.run('Int[seen] = 0\non 7000,101 channel 8\n  seen = seen + 1\n'
+              '  send Display,Show "got " & field1 & " " & seen\nend')
+        self.assertTrue(w.resident())
+        self.assertEqual(len(w.subs), 1)
+        w.deliver(FakeMsg(7000, 101, 8, [make('Char', 'Timer')]))
+        w.deliver(FakeMsg(7000, 101, 3, [make('Char', 'other channel')]))
+        w.deliver(FakeMsg(7000, 101, 8, [make('Char', 'Relay')]))
+        self.assertTrue(settle(lambda: len(w.shown) == 2))
+        self.assertEqual(w.shown, ['got Timer 1', 'got Relay 2'])
+        w.halt()
+        self.assertEqual(w.subs, [])
+        self.assertFalse(w.resident())
+
+    def test_reply(self):
+        w = Watcher()
+        w.run('on 7000,111\n  reply Bool true\nend')
+        w.deliver(FakeMsg(7000, 111, 5, []))
+        self.assertTrue(settle(lambda: w.replied))
+        mt, st, ch, fields = w.replied[0]
+        self.assertEqual((mt, st, ch, value_of(fields[0])), (7000, 112, 5, ('Bool', True)))
+        w.halt()
+
+    def test_reply_outside_on(self):
+        with self.assertRaisesRegex(LangError, 'only for an on block'):
+            run('reply Bool true')
+
+    def test_start_runs_beside_the_main_body(self):
+        w = Watcher()
+        w.run('start\n  wait 0.2\n  send Display,Show "later"\nend\nsend Display,Show "now"')
+        self.assertEqual(w.shown, ['now'])
+        self.assertTrue(w.resident())
+        w.wait_done()
+        self.assertEqual(w.shown, ['now', 'later'])
+        self.assertIsNone(w.error)
+
+    def test_error_in_a_handler_ends_the_program(self):
+        w = Watcher()
+        w.run('on 7000,101\n  Int[x] = "text"\nend')
+        w.deliver(FakeMsg(7000, 101, 1, []))
+        w.wait_done()
+        self.assertIsNotNone(w.error)
+        self.assertEqual(w.error.line, 2)
+
+    def test_stop_from_a_handler(self):
+        import threading
+        w = Watcher()
+        threading.Timer(0.3, lambda: w.deliver(FakeMsg(7000, 101, 1, []))).start()
+        w.run('on 7000,101\n  stop\nend\nwhile true\n  wait 0.05\nend')
+        # the main body loops until the handler stops the program
+        self.assertFalse(w.resident())
+
 
 
 if __name__ == '__main__':

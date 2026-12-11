@@ -18,9 +18,18 @@ UMM Manager Guide, section 1.4, has the details.
   types it is given. Its agents are the u group (runumm start u), and its
   messages travel on channels of their own: 60 the interpreter, 61
   operators, 62 calls to U's own agents. See examples/u/README.md.
-- runumm u PROGRAM runs a U program (runumm u hello for an example),
-  starting U's agents first if you agree, with what the program shows in
+- runumm u PROGRAM... runs U programs (runumm u hello for an example),
+  starting U's agents first if you agree, with what the programs show in
   the same terminal.
+- U's interpreter is an agent in the u group. It runs the programs sent
+  to it with U,Run, queued one after another, from the folders listed in
+  its own settings file, examples/u/u.conf (which replaces
+  operators.conf); a file anywhere else is refused.
+- U can watch for messages: on blocks run when a message arrives, with its
+  fields as variables; start blocks run in threads of their own; wait,
+  stop, reply and elif are new. A watching program goes on beside the
+  queue until halted (Ctrl-C in runumm u, or runumm u --halt NAME);
+  runumm u --status lists them. examples/u/monitor.u is an example.
 - Wrapped libraries that open windows (tkinter.messagebox, turtle) work on
   macOS too: their calls run on the main thread, which macOS requires. A
   wrapped tkinter entry's README says where its windows appear and how to

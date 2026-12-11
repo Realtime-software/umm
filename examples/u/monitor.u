@@ -1,0 +1,28 @@
+# monitor.u: watch for agents that stop answering, and say so.
+# The supervisor sends AgentLost and AgentBack for the agents it watches.
+# This program goes on after its last line, until it is halted: Ctrl-C in
+# runumm u, or runumm u --halt monitor.
+
+Int[lost] = 0
+
+on Supervisor,AgentLost
+  lost = lost + 1
+  send Display,Show "Lost " & identifier & ": " & lost & " lost so far"
+  if lost >= 3
+    send Display,Show "Three or more agents lost: is the network down?"
+  end
+end
+
+on Supervisor,AgentBack
+  send Display,Show identifier & " is back"
+end
+
+# a report every ten minutes, in a thread of its own
+start
+  while true
+    wait 600
+    send Display,Show "Still watching: " & lost & " lost so far"
+  end
+end
+
+send Display,Show "Watching for agents that stop answering"

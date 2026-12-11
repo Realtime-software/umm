@@ -4040,31 +4040,27 @@ def _u_programs(root: Path) -> List[str]:
 
 
 def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
-    """runumm u PROGRAM [--trace] [--timeout S]: run a program in U, the
-    language prototype, through its interpreter (examples/u/u.py), starting
-    the u group's agents first if they are not running and the user agrees.
-    PROGRAM is a file, or the name of one of the examples (hello, sums)."""
+    """runumm u PROGRAM... [--trace]: run programs in U, the language
+    prototype, by sending them to its interpreter (the u group's U agent),
+    starting the u group first if it is not running and the user agrees.
+    A program is a file, or the name of one in a folder u.conf lists."""
     root = Path(__file__).resolve().parent
-    interpreter = root / 'examples' / 'u' / 'u.py'
-    if not interpreter.exists():
-        err("examples/u/u.py is missing: U is not in this copy of UMM")
+    client = root / 'examples' / 'u' / 'run.py'
+    if not client.exists():
+        err("examples/u/run.py is missing: U is not in this copy of UMM")
         return 2
     examples = ', '.join(_u_programs(root))
-    if not target or target.startswith('-'):
-        err("Usage: runumm u PROGRAM [--trace]   e.g. runumm u hello, or runumm u my_program.u")
+    if target in ('--halt', '--status') or '--halt' in extra or '--status' in extra:
+        return _u_control(cfg, target, extra)
+    programs = [target] + [x for x in extra if not x.startswith('-')] if target else []
+    extra = [x for x in extra if x.startswith('-')]
+    if not programs or programs[0].startswith('-'):
+        err("Usage: runumm u PROGRAM... [--trace]   e.g. runumm u hello, or runumm u hello sums")
         info(f"The examples in examples/u: {examples}")
         return 2
-    prog = Path(target)
-    if not prog.is_file():
-        for cand in (Path(target + '.u'), root / 'examples' / 'u' / target,
-                     root / 'examples' / 'u' / (target + '.u')):
-            if cand.is_file():
-                prog = cand
-                break
-        else:
-            err(f"No U program called {target}")
-            info(f"The examples in examples/u: {examples}")
-            return 2
+    # a file given by its path here is sent as a full path
+    programs = [str(Path(p).expanduser().resolve()) if Path(p).expanduser().is_file() else p
+                for p in programs]
     yes = '--yes' in extra
     extra = [x for x in extra if x != '--yes']
     import threading
@@ -4101,7 +4097,7 @@ def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             t.start()
             ready.wait(10)
             here.append((p, t))
-    cmd = [cfg.python, str(interpreter), str(prog),
+    cmd = [cfg.python, str(client), *programs,
            '--router', cfg.router, '--port', str(cfg.port)] + extra
     try:
         return subprocess.call(cmd, cwd=str(root))
@@ -4116,6 +4112,15 @@ def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             except subprocess.TimeoutExpired:
                 p.kill()
             t.join(2)
+
+
+def _u_control(cfg: Config, target: Optional[str], extra: List[str]) -> int:
+    """runumm u --status, and runumm u --halt PROGRAM...: by message to U."""
+    words = ([target] if target else []) + list(extra)
+    root = Path(__file__).resolve().parent
+    cmd = [cfg.python, str(root / 'examples' / 'u' / 'run.py'), *words,
+           '--router', cfg.router, '--port', str(cfg.port)]
+    return subprocess.call(cmd, cwd=str(root))
 
 
 def _entry_dict(rep: dict) -> dict:
@@ -5604,10 +5609,15 @@ Commands:
                       Adds it as library add does; asks for what is not given
                       (--yes: without asking; --one-thread for libraries that
                       are not thread-safe)
-  u PROGRAM [--trace]  Run a program in U, the language prototype (examples/u):
-                      runumm u hello runs examples/u/hello.u. Offers to start
-                      the u group's agents first (--yes: without asking);
-                      --trace shows every message, its channel and the reply
+  u PROGRAM... [--trace]
+                      Run programs in U, the language prototype (examples/u):
+                      runumm u hello runs examples/u/hello.u. Sends them to
+                      U's interpreter, which queues them; offers to start the
+                      u group first (--yes: without asking); --trace shows
+                      every message, its channel and the reply. A program
+                      that watches for messages runs until Ctrl-C (--leave:
+                      it goes on); runumm u --status lists them, and
+                      runumm u --halt PROGRAM ends one
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
