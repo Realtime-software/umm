@@ -711,7 +711,7 @@ def _project_with_name(mtype: int, name: str) -> Optional[str]:
     for conf in sorted((here / 'examples').glob('*/*.conf')):
         try:
             if want.search(conf.read_text(encoding='utf-8', errors='replace')):
-                return str(conf.relative_to(here))
+                return conf.relative_to(here).as_posix()   # forward slashes work on Windows too
         except OSError:
             continue
     return None

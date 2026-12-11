@@ -979,7 +979,13 @@ def agent_options(text: str, system: str = sys.platform) -> List[str]:
     # a Mac types typographic quotes; they mean plain ones here
     text = text.translate(str.maketrans({'\u201c': '"', '\u201d': '"', '\u2018': "'", '\u2019': "'"}))
     try:
-        words = shlex.split(text)
+        if system == 'win32':
+            # a backslash is part of a path there (examples\tank\tank.conf),
+            # not an escape: split as cmd does, then take the quotes off
+            words = [w[1:-1] if len(w) > 1 and w[0] == w[-1] and w[0] in '"\'' else w
+                     for w in shlex.split(text, posix=False)]
+        else:
+            words = shlex.split(text)
     except ValueError as exc:
         raise ValueError(f"cannot read the options: {exc}") from None
     if system == 'win32' and any(c in CMD_SPECIAL for w in words for c in w):

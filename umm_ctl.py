@@ -2865,7 +2865,7 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
         if not m:
             continue
         try:
-            words = shlex.split(m.group(2))
+            words = split_options(m.group(2))     # Windows paths keep their backslashes
         except ValueError:
             continue
         if '-m' not in words:

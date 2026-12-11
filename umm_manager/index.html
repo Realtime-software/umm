@@ -1141,13 +1141,22 @@ function sidePanel() {
   // what was typed in the box is kept only for the agent it was typed for:
   // check the old box's agent, before it is replaced by this one's
   const old = $('topts');
-  const typed = old && old.dataset.agent === a.name ? old.value : null;
+  const same = old && old.dataset.agent === a.name;
+  const typed = same ? old.value : null;
+  // and where the cursor was, and the options text if it was open: the panel
+  // is redrawn while you type (its state, its time running), and that must
+  // not move the cursor or close the text
+  const caret = same && had ? [old.selectionStart, old.selectionEnd, old.selectionDirection, old.scrollLeft] : null;
+  const oldHelp = same ? $('thelptext') : null;
+  const help = oldHelp && oldHelp.style.display !== 'none' ? [oldHelp.textContent, oldHelp.scrollTop] : null;
   lastSide = html; side.innerHTML = html;
   $('sclose').onclick = () => { sel = null; render(); };
   const opts = $('topts');
   if (opts) {
     opts.value = typed !== null ? typed : termOptions(a.name);
     if (had) opts.focus();
+    if (caret) { try { opts.setSelectionRange(caret[0], caret[1], caret[2]); } catch (e) {} opts.scrollLeft = caret[3]; }
+    if (help) { const pre = $('thelptext'); pre.style.display = ''; pre.textContent = help[0]; pre.scrollTop = help[1]; }
     opts.onkeydown = e => { if (e.key === 'Enter' && upHere() && a.state !== 'running') openTerminal(a.name); };
     $('thelp').onclick = async () => {
       const pre = $('thelptext');
@@ -1348,12 +1357,15 @@ function render() {
     if (html !== lastMain) {
       // what is typed in the page's fields survives the redraw
       const typed = {}, focus = document.activeElement && document.activeElement.id;
+      const fe = focus && $(focus), caret = fe && 'selectionStart' in fe && fe.selectionStart !== null
+        ? [fe.selectionStart, fe.selectionEnd, fe.selectionDirection] : null;
       document.querySelectorAll('#main input[id]').forEach(i => { if (i.value !== (i.dataset.was ?? i.defaultValue)) typed[i.id] = i.value; });
       lastMain = html; $('main').innerHTML = html;
       if (page === 'settings') fillSettings();
       if (page === 'files') fillFile();
       for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
-      if (focus && $(focus)) $(focus).focus();
+      if (focus && $(focus)) { $(focus).focus();
+        if (caret) try { $(focus).setSelectionRange(caret[0], caret[1], caret[2]); } catch (e) {} }
     } else { sidePanel(); agentPanel(); return; }
     $('main').scrollTop = keepScroll;
     if (page === 'home') loadIssues();
