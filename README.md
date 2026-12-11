@@ -480,7 +480,8 @@ UMMProject/
 |   |-- modules/              Services: timer, fsm, typedir, watchdog, parser,
 |   |                         supervisor, database, feed, bridge
 |   |-- plugins/              External match plugins: string_match, coord_match
-|   `-- tools/                send (publish/REPL/replay)
+|   |-- wrapper.py            Runs a wrapped library as an agent (umm.tools.wrap writes them)
+|   `-- tools/                send (publish/REPL/replay); wrap (a Python library as an agent)
 |-- umm_gui/                  Web console + demo GUIs (server.py + *.html)
 |-- examples/
 |   |-- sorting/              Parcel-sorting demo
