@@ -468,8 +468,12 @@ def inner_message(mtype: int, subtype: int, tlvs: List[TLV], channel: int = 1) -
 
 def send_message(agent: UMMAgent, mtype: int, subtype: int,
                  tlv_args: List[str], flags: int = 0,
-                 extra_tlvs: list = None, channel: int = 1) -> None:
-    """Parse tlv_args and send a message, on channel (default 1, the app bus)."""
+                 extra_tlvs: list = None, channel: int = 1) -> bool:
+    """Parse tlv_args and send a message, on channel (default 1, the app bus).
+
+    Returns False, having said why, when the router refused it (a SysDenied,
+    such as a message that needs an identity): a refused message is not sent.
+    """
     print(f"  Sending mtype={mtype} subtype={subtype}"
           + (f" on channel {channel}" if channel != 1 else ""))
     tlvs = parse_tlv_args(tlv_args) if tlv_args else []
@@ -484,16 +488,22 @@ def send_message(agent: UMMAgent, mtype: int, subtype: int,
         tlvs = [agent.seal(seal, mtype, subtype, tlvs)] + token
         print(f"  (sealed with key '{seal}'" + (f", token for field {token_of}" if token else '')
               + ")")
+    denials = getattr(agent, 'denials', None)
+    before = len(denials) if denials is not None else 0
     agent.send(mtype=mtype, subtype=subtype,
                tlvs=tlvs if tlvs else None,
                flags=flags, channel=channel)
     # Give the router time to receive, match and deliver the message
-    # before we disconnect or send the next one
+    # before we disconnect or send the next one (and to refuse it, if it does)
     time.sleep(0.5)
+    if denials is not None and len(denials) > before:
+        print(f"  REFUSED by the router: {list(denials)[-1]}")
+        return False
+    return True
 
 
 def send_counted(agent: UMMAgent, mtype: int, subtype: int, tlv_args: List[str],
-                 channel: int = 1) -> None:
+                 channel: int = 1) -> bool:
     """--count: send with SEND_RCVS and print who received it, by kind."""
     import threading
     from umm.core.messages import MsgFlag
@@ -506,8 +516,9 @@ def send_counted(agent: UMMAgent, mtype: int, subtype: int, tlv_args: List[str],
         done.set()
     agent.register(int(MType.UMM), int(UMMSubType.RECEIVER_COUNT), on_count)
     time.sleep(0.2)
-    send_message(agent, mtype, subtype, tlv_args, flags=int(MsgFlag.SEND_RCVS),
-                 channel=channel)
+    if not send_message(agent, mtype, subtype, tlv_args, flags=int(MsgFlag.SEND_RCVS),
+                        channel=channel):
+        return False
     if done.wait(3.0) and len(got[0]) >= 3:
         crit, non, obs = got[0][:3]
         print(f"  Received by: {crit} critical, {non} non-critical, {obs} observer(s)")
@@ -516,6 +527,7 @@ def send_counted(agent: UMMAgent, mtype: int, subtype: int, tlv_args: List[str],
                   else "  (nobody is subscribed)")
     else:
         print("  No receiver count from the router (an older router?)")
+    return True
 
 
 # ── timer request builder ─────────────────────────────────────────────────────
@@ -681,9 +693,28 @@ def _resolve_subtype(mtype: int, text: str) -> int:
         if attempt == 0 and _LEARN:
             _LEARN()
     known = _NAMES.known_subtypes(mtype) if _NAMES else {}
-    hint = (f" — {_NAMES.mtype_name(mtype)} has: " +
-            ', '.join(f"{n} ({s})" for s, n in sorted(known.items()) if s > 3)) if known else ''
+    named = [f"{n} ({s})" for s, n in sorted(known.items()) if s > 3]
+    hint = (f" — {_NAMES.mtype_name(mtype)} has: " + ', '.join(named)) if named else \
+        " — no names are known for its subtypes: use the number"
+    found = _project_with_name(mtype, t)
+    if found:
+        hint += f"\n  The name is in {found}: add --project {found}"
     raise ValueError(f"mtype {mtype} has no subtype called '{t}'{hint}")
+
+
+def _project_with_name(mtype: int, name: str) -> Optional[str]:
+    """The example project file (examples/*/*.conf) whose [names] give
+    mtype's subtype this name, for the hint when a name is not known."""
+    import re
+    want = re.compile(rf'^\s*{mtype}\s+\d+\s+{re.escape(name)}\s*(#.*)?$', re.I | re.M)
+    here = Path(__file__).resolve().parent.parent.parent
+    for conf in sorted((here / 'examples').glob('*/*.conf')):
+        try:
+            if want.search(conf.read_text(encoding='utf-8', errors='replace')):
+                return str(conf.relative_to(here))
+        except OSError:
+            continue
+    return None
 
 
 def _split_channel(token: str) -> Tuple[str, int]:
@@ -1102,8 +1133,8 @@ def _handle_line(agent: UMMAgent, line: str) -> bool:
             print("  Or enter: mtype,subtype [TLVs]")
             return True
         tlv_args = tokens[2:] if consumed else tokens[1:]
-        send_message(agent, mtype, subtype, tlv_args, channel=channel)
-        print("  Sent ✓")
+        if send_message(agent, mtype, subtype, tlv_args, channel=channel):
+            print("  Sent ✓")
 
     return True
 
@@ -1366,9 +1397,11 @@ Examples:
                     sys.exit(2)
                 tlv_args = positional[2:] if consumed else positional[1:]
             if args.count:
-                send_counted(agent, mtype, subtype, tlv_args, channel=channel)
+                ok = send_counted(agent, mtype, subtype, tlv_args, channel=channel)
             else:
-                send_message(agent, mtype, subtype, tlv_args, channel=channel)
+                ok = send_message(agent, mtype, subtype, tlv_args, channel=channel)
+            if not ok:
+                sys.exit(1)
             print("  Sent ✓")
 
         else:

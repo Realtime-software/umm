@@ -771,6 +771,7 @@ class ParserModule:
         self._msg_count = 0
         # Live subscription map: attach_id → {reg_id → (mtype, subtype, channel, name)}
         self._sub_map: dict = {}
+        self._subs_fresh = threading.Event()   # set when a ListSubs reply arrives
         # Agent name map: attach_id → name (shared with formatter for display)
         # id=0 is always the router itself
         self._agent_names: dict = {0: 'Router'}
@@ -854,6 +855,16 @@ class ParserModule:
         # on SERVICE (8), not the app bus: the parser asks again whenever an
         # agent attaches, and its own question is not shown, only the answer
         self._client.send(mtype=1, subtype=int(UMMSubType.LIST_AGENTS), channel=8)
+        # The subscription table, for the subs and who commands: asked of the
+        # router when a command needs it, so it includes every agent, also
+        # those that subscribed before the parser started.
+        self._client.register(
+            mtype          = 1,   # MType.UMM
+            subtype        = int(UMMSubType.LIST_SUBS_RESPONSE),
+            callback       = self._on_list_subs,
+            dont_send_self = True,
+            channel        = 8,
+        )
 
         # Broadcast: no payload = all agents respond.
         # We track this send so the startup capability responses are not shown
@@ -1062,6 +1073,39 @@ class ParserModule:
         except Exception as exc:
             logger.debug("_on_control_msg error: %s", exc)
 
+    def _on_list_subs(self, msg: UMMMsg) -> None:
+        """Replace the subscription map with the router's ListSubs table."""
+        if msg.origin.id != 0 or not msg.tdata.value:
+            return
+        try:
+            tlv = decode_all(msg.tdata.value)[0]
+            doc = json.loads(tlv.value.rstrip(b'\x00').decode('utf-8', errors='replace'))
+        except Exception as exc:
+            logger.debug("Parser: ListSubs reply not understood: %s", exc)
+            return
+        fresh: dict = {}
+        for sub in doc.get('subscriptions', []):
+            aid = sub.get('attach_id')
+            if aid is None:
+                continue
+            mt, st, ch = sub.get('mtype', 0), sub.get('subtype', 0), sub.get('channel', 0)
+            fresh.setdefault(aid, {})[sub.get('reg_id', 0)] = (
+                mt, st, ch, self._formatter.names.full_name(mt, st))
+            if sub.get('agent_name'):
+                self._agent_names.setdefault(aid, sub['agent_name'])
+        self._sub_map = fresh
+        self._subs_fresh.set()
+
+    def refresh_subs(self, timeout: float = 2.0) -> bool:
+        """Ask the router for its subscription table; True when it answered."""
+        self._subs_fresh.clear()
+        try:
+            self._client.send(mtype=1, subtype=int(UMMSubType.LIST_SUBS), channel=8)
+        except Exception as exc:
+            logger.debug("Parser: ListSubs not sent: %s", exc)
+            return False
+        return self._subs_fresh.wait(timeout)
+
     def _on_list_agents_names(self, msg: UMMMsg) -> None:
         """Populate attach_id → name from the router's ListAgents response.
 
@@ -1235,11 +1279,13 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
         # subs <mtype>  — who subscribes to this mtype
         filter_mtype = int(parts[1]) if len(parts) > 1 else None
         names = parser._formatter.names
+        asked = parser.refresh_subs()
         print()
         print("  ── Subscriptions ──────────────────────────────────────")
+        if not asked:
+            print("  (the router did not answer: this shows only what the parser has seen)")
         if not parser._sub_map and not parser._agent_names:
-            print("  No subscription data yet.")
-            print("  Tip: use --show-control to track REGISTER messages.")
+            print("  No subscriptions.")
         else:
             for aid in sorted(set(list(parser._sub_map.keys()) +
                                   list(parser._agent_names.keys()))):
@@ -1253,9 +1299,7 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
                 print(f"  {aid:3d}  {agent_name}")
                 if subs:
                     for reg_id, (mt, st, ch, full) in sorted(subs.items()):
-                        _CH_NAMES = {0: 'ALL', 1: 'APP', 2: 'Confirm',
-                                     3: 'Debug', 4: 'Meta', 128: 'Sim'}
-                        ch_str = f'  ch={ch}({_CH_NAMES.get(ch, str(ch))})'
+                        ch_str = f'  ch={ch}({CHANNEL_NAMES.get(ch, "all" if ch == 0 else str(ch))})'
                         print(f"       reg={reg_id:3d}  {full}{ch_str}")
                 else:
                     print(f"       (no subscriptions" +
@@ -1276,8 +1320,11 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
             return
         names  = parser._formatter.names
         full   = names.full_name(mt, st)
+        asked  = parser.refresh_subs()
         print()
         print(f"  ── Who receives {full} ────────────────────────────")
+        if not asked:
+            print("  (the router did not answer: this shows only what the parser has seen)")
         receivers = []
         for aid, subs in parser._sub_map.items():
             for reg_id, (reg_mt, reg_st, reg_ch, _) in subs.items():
@@ -1296,14 +1343,13 @@ def _handle_parser_cmd(parser: 'ParserModule', cmd: str) -> None:
                       f"(subscribed as {sub_desc}{ch_desc})")
         else:
             print(f"  Nobody — no agent has subscribed to {full}")
-            print("  (data may be incomplete without --show-control)")
         print()
 
     elif parts[0] == 'agents':
         print()
         print("  ── Known agents ──────────────────────────────────────")
         if not parser._agent_names:
-            print("  No agent data yet. Use --show-control to see ATTACH messages.")
+            print("  No agents known yet.")
         for aid, name in sorted(parser._agent_names.items()):
             nsubs = len(parser._sub_map.get(aid, {}))
             print(f"  {aid:3d}  {name:<20}  {nsubs} subscriptions")

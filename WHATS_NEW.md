@@ -12,6 +12,15 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released yet
 
+- The parser's subs and who commands ask the router for its subscriptions,
+  so they include agents that subscribed before the parser started.
+- The send tool says when the router refuses a message, instead of "Sent",
+  and an unknown subtype name lists the names it knows, or which --project
+  file has it.
+- The counter agent and panel of Worked Examples 6.2 ship in
+  examples/counter.
+- UMM Manager: the Setup page checks again when Set up finishes; the Files
+  editor no longer shrinks beside a side panel.
 - **Send can send on any channel.** A third number after mtype,subtype
   gives the channel: `20,1,3 Char "hello"` goes on channel 3, on the
   command line, at the `umm>` prompt and in script files. Without it,

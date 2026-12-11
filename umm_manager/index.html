@@ -140,13 +140,13 @@ a.link{color:var(--info);cursor:pointer}
 .node-h h2{font-size:17px}
 .node.off .card{opacity:.55}
 .warns div{color:var(--warn);font-size:13px;margin:3px 0}
-.files{display:flex;gap:14px;align-items:flex-start}
+.files{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
 .flist{width:230px;flex:none}
 .fitem{display:block;padding:7px 10px;border-radius:6px;cursor:pointer;margin-bottom:2px;color:var(--text)}
 .fitem:hover{background:var(--surface)}
 .fitem.on{background:var(--accent-bg)}
 .fitem .hint{font-size:12px}
-.fedit{flex:1;min-width:0}
+.fedit{flex:1 1 420px;min-width:0}   /* too narrow beside the list (a side panel open): below it */
 #ftext{display:block;width:100%;box-sizing:border-box;height:62vh;margin-top:8px;font:12.5px/1.45 var(--mono);
   white-space:pre;overflow:auto;resize:vertical;tab-size:8}
 #ftext.changed{border-color:var(--accent)}
@@ -347,6 +347,7 @@ async function pollJob() {
   if (busy()) setTimeout(pollJob, 400);
   else if (afterJob) { const f = afterJob; afterJob = null; f(); }
   else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes();
+    if (page === 'setup') loadSetup(true);      // what Set up has just installed
     framePost({umm: 'refresh'}); }
 }
 function showJob() {
@@ -485,7 +486,7 @@ function home() {
     <p class="hint">${S.mode.windows ? 'On Windows UMM works only in Open mode.' : `Set by ${esc(S.mode.variable)} (OPEN or RESTRICTED) when UMM starts.`}</p></div>
   <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>
   ${M && !M.window && !M.webview && M.display ? `<div class="card"><h2>A window of its own</h2>
-    <p class="hint">The Manager is in your browser. It can have a window of its own: <a class="link" data-go="setup">Setup</a>, Install the app window.</p></div>` : ''}`;
+    <p class="hint">The Manager is in your browser. It can have a window of its own: on the <a class="link" data-go="setup">Setup</a> page, press <b>Install the app window</b>.</p></div>` : ''}`;
 }
 
 function nodesCard() {
@@ -892,7 +893,7 @@ async function libRemove(name) {
 }
 
 // ── setup ──────────────────────────────────────────────────────────────────
-let M = null, setupCache = null;
+let M = null, setupCache = null, setupAsked = 0;
 function loadManager() { api('/api/manager').then(d => { M = d; render(); offerWindow(); }).catch(() => {}); }
 function setupPage() {
   const b = busy() ? 'disabled' : '';
@@ -929,7 +930,11 @@ function loadSetup(force) {
     e.textContent = v.lines.length ? v.lines.join('\n') : '(nothing)'; };
   if (setupCache && !force) { show(setupCache); return; }
   const e = $('scheck'); if (e && force) e.textContent = 'Checking...';
-  api('/api/setup').then(v => { setupCache = v; show(v); }).catch(err => toast(err.message));
+  // only the latest question counts: a check begun before Set up finished
+  // must not answer after it with what was missing then
+  const n = ++setupAsked;
+  api('/api/setup').then(v => { if (n !== setupAsked) return; setupCache = v; show(v); })
+    .catch(err => { if (n === setupAsked) toast(err.message); });
 }
 
 // The cards for one machine's agents: core, then each group, then the rest.
