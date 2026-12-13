@@ -60,6 +60,61 @@ SUDO_ASKS = 'sudo needs a password'
 MANAGER_JOBS = {'install-window': '--install-window', 'install-desktop': '--install-desktop'}
 # under pythonw (UMM Manager.cmd) every console program would flash a window
 NO_WINDOW = {'creationflags': 0x08000000} if sys.platform == 'win32' else {}   # CREATE_NO_WINDOW
+# web browsers to look for on Linux when the desktop names no default one
+LINUX_BROWSERS = ('firefox', 'google-chrome', 'google-chrome-stable', 'chromium',
+                  'chromium-browser', 'brave-browser', 'microsoft-edge', 'vivaldi',
+                  'opera', 'epiphany', 'falkon', 'konqueror')
+
+
+def desktop_file(name: str) -> Optional[Path]:
+    """Where the desktop entry NAME (firefox_firefox.desktop, say) is."""
+    homes = [os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')]
+    homes += (os.environ.get('XDG_DATA_DIRS') or '/usr/local/share:/usr/share').split(':')
+    homes += ['/var/lib/snapd/desktop', '/var/lib/flatpak/exports/share',
+              str(Path.home() / '.local' / 'share' / 'flatpak' / 'exports' / 'share')]
+    for h in homes:
+        p = Path(h) / 'applications' / name
+        if h and p.is_file():
+            return p
+    return None
+
+
+def linux_browser(which=shutil.which) -> Optional[List[str]]:
+    """The command that opens an address in a web browser on Linux, without
+    the address: the desktop's default browser, else the first one found.
+    Not xdg-open or gio open: they go by what the address serves, and an
+    HTML page can land in the desktop's HTML editor (LibreOffice Writer)."""
+    try:
+        r = subprocess.run(['xdg-settings', 'get', 'default-web-browser'],
+                           capture_output=True, text=True, timeout=5)
+        name = r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        name = ''
+    if name.endswith('.desktop'):
+        if which('gtk-launch'):
+            return ['gtk-launch', name]
+        path = desktop_file(name)
+        if path and which('gio'):
+            return ['gio', 'launch', str(path)]
+    for b in LINUX_BROWSERS:
+        if which(b):
+            return [b]
+    return None
+
+
+def open_in_browser(url: str) -> None:
+    """URL in the user's web browser."""
+    if sys.platform.startswith('linux'):
+        cmd = linux_browser()
+        if cmd:
+            try:
+                subprocess.Popen(cmd + [url], stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                 start_new_session=True)
+                return
+            except OSError:
+                pass
+    webbrowser.open(url)
 MODE_VAR = 'UMM_RESTRICTED_MODE'
 # set where the Manager was started: then that wins, and the Manager does not
 # offer to change it (design section 5)
@@ -88,7 +143,7 @@ def save_prefs(**changes) -> dict:
     return d
 
 
-LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1'
+LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1 python3-venv'
 # the Files page: these files in the UMM folder (identities.conf has its own
 # commands, runumm identity), at most this big
 FILE_SUFFIXES = ('.conf', '.allow')
@@ -708,7 +763,7 @@ class Runumm:
             'python': self.python,
             'window_python': python,
             'webview': window_ready(python),
-            'webkit': has_webkit(python) if linux else None,
+            'webkit': linux_window_ready(self.folder) if linux else None,
             'display': has_display(),
             'linux_packages': LINUX_WINDOW_PACKAGES if linux else None,
             'desktop_entry': str(desktop_entry_path()) if linux else None,
@@ -1181,6 +1236,16 @@ def has_display(env=os.environ) -> bool:
     return True
 
 
+def linux_window_ready(folder: Path) -> bool:
+    """Linux: whether the system has what the window needs before pip:
+    GTK's WebKit, and venv support (a .venv with pip, or ensurepip, which
+    Debian and Ubuntu leave out until python3-venv is installed)."""
+    vpy = venv_python(folder)
+    has_venv = vpy.exists() and has_module(str(vpy), 'pip')
+    python = str(vpy) if has_venv else sys.executable
+    return has_webkit(python) and (has_venv or has_module(sys.executable, 'ensurepip'))
+
+
 def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     """pywebview into FOLDER/.venv (made with the system's packages visible,
     as runumm setup makes it), so the Manager can open in a window.  On
@@ -1189,27 +1254,32 @@ def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     if ask is None:
         ask = sys.stdin.isatty()
     vpy = venv_python(folder)
-    if not vpy.exists():
-        print(f"Making a virtual environment in {folder / '.venv'}", flush=True)
-        r = subprocess.run([sys.executable, '-m', 'venv', '--system-site-packages',
-                            str(folder / '.venv')])
-        if r.returncode != 0 or not vpy.exists():
-            print("Could not make the virtual environment.", flush=True)
-            if sys.platform.startswith('linux'):
-                print("Install venv support with:  sudo apt-get install -y python3-venv", flush=True)
-            return 1
-    if sys.platform.startswith('linux') and not has_webkit(str(vpy)):
-        print("On Linux the window needs GTK's WebKit, system packages that only an "
-              "administrator can install:", flush=True)
+    if sys.platform.startswith('linux') and not linux_window_ready(folder):
+        print("On Linux the window needs GTK's WebKit and Python's venv support, "
+              "system packages that only an administrator can install:", flush=True)
         print(f"  {LINUX_WINDOW_PACKAGES}", flush=True)
         if not (ask and shutil.which('apt-get')):
             print("Type that in a terminal, then install the app window again "
                   "(or press Install in a terminal in the Manager).", flush=True)
             return 1
         r = subprocess.run(shlex.split(LINUX_WINDOW_PACKAGES))
-        if r.returncode != 0 or not has_webkit(str(vpy)):
+        if r.returncode != 0 or not linux_window_ready(folder):
             print("They were not installed: the Manager keeps opening in the browser.",
                   flush=True)
+            return 1
+    fresh = not vpy.exists()
+    # one left without pip (venv support was missing when it was made) is
+    # made again over itself
+    if fresh or not has_module(str(vpy), 'pip'):
+        print(f"Making a virtual environment in {folder / '.venv'}", flush=True)
+        r = subprocess.run([sys.executable, '-m', 'venv', '--system-site-packages',
+                            str(folder / '.venv')])
+        if r.returncode != 0 or not vpy.exists() or not has_module(str(vpy), 'pip'):
+            print("Could not make the virtual environment.", flush=True)
+            if fresh:           # not left half made: the launcher would use it
+                shutil.rmtree(folder / '.venv', ignore_errors=True)
+            if sys.platform.startswith('linux'):
+                print("Install venv support with:  sudo apt-get install -y python3-venv", flush=True)
             return 1
     print(f"{vpy} -m pip install pywebview", flush=True)
     r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'pywebview'])
@@ -1491,7 +1561,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Cache-Control', 'no-store')
         self.send_header('X-Frame-Options', 'DENY')
         self.end_headers()
-        self.wfile.write(body)
+        if self.command != 'HEAD':
+            self.wfile.write(body)
 
     def _json(self, code: int, data) -> None:
         self._send(code, json.dumps(data, default=str).encode('utf-8'),
@@ -1507,6 +1578,16 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     # ── routes ───────────────────────────────────────────────────────────────
+
+    def do_HEAD(self) -> None:
+        """The page's headers without the page.  Ubuntu opens a link with
+        gio, which asks with HEAD first and opens nothing if that fails."""
+        if not self._host_ok():
+            self._json(403, {'error': 'wrong host'})
+        elif urlsplit(self.path).path == '/':
+            self._send(200, PAGE.read_bytes(), 'text/html; charset=utf-8')
+        else:
+            self._json(404, {'error': 'not found'})
 
     def do_GET(self) -> None:
         if not self._guard():
@@ -1779,7 +1860,7 @@ def main() -> None:
     if other:
         print(f"UMM Manager is already open for {folder}:\n  {other}", flush=True)
         if not args.no_browser:
-            webbrowser.open(other)
+            open_in_browser(other)
         return
     srv, token = make_server(folder, args.port, config=args.config)
     url = f"http://127.0.0.1:{srv.server_address[1]}/#token={token}"
@@ -1797,10 +1878,10 @@ def main() -> None:
                 windowed = WINDOW['open'] = False
             if windowed:
                 return
-            webbrowser.open(url)
+            open_in_browser(url)
             threading.Event().wait()           # the server thread does the work
         if args.browser:
-            threading.Timer(0.5, webbrowser.open, args=(url,)).start()
+            threading.Timer(0.5, open_in_browser, args=(url,)).start()
         srv.serve_forever()
     except KeyboardInterrupt:
         print("\nUMM Manager stopped (UMM itself is left as it was).")

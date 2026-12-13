@@ -119,6 +119,42 @@ class ManagerTest(unittest.TestCase):
         st = self.req('GET', '/api/status')[1]
         self.assertEqual(st['gui_host'], 'localhost')
 
+    def test_head_answers_for_the_page(self):
+        # Ubuntu opens the address with gio, which asks with HEAD first
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+        c.request('HEAD', '/#token=x', headers={'Host': f'127.0.0.1:{self.port}'})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertTrue(r.getheader('Content-Type').startswith('text/html'))
+        self.assertGreater(int(r.getheader('Content-Length')), 0)
+        self.assertEqual(r.read(), b'')
+        c.close()
+        for path, host, want in (('/api/status', None, 404), ('/', 'evil.example', 403)):
+            c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=60)
+            c.request('HEAD', path, headers={'Host': f'{host or "127.0.0.1"}:{self.port}'})
+            r = c.getresponse()
+            self.assertEqual((path, r.status), (path, want))
+            self.assertEqual(r.read(), b'')
+            c.close()
+
+    def test_linux_opens_a_web_browser_not_the_html_app(self):
+        from unittest import mock
+
+        def run_says(name):
+            return mock.patch.object(umm_manager.subprocess, 'run', return_value=mock.Mock(stdout=name + '\n'))
+        have = lambda *names: (lambda b: f'/usr/bin/{b}' if b in names else None)
+        # the desktop's default browser, by its desktop entry
+        with run_says('firefox_firefox.desktop'):
+            self.assertEqual(umm_manager.linux_browser(have('gtk-launch', 'chromium')),
+                             ['gtk-launch', 'firefox_firefox.desktop'])
+        # no default named (a fresh Ubuntu): the first browser found, never xdg-open
+        with run_says(''):
+            self.assertEqual(umm_manager.linux_browser(have('xdg-open', 'gio', 'chromium')),
+                             ['chromium'])
+            self.assertIsNone(umm_manager.linux_browser(have('xdg-open', 'gio')))
+        with mock.patch.object(umm_manager.subprocess, 'run', side_effect=OSError):
+            self.assertEqual(umm_manager.linux_browser(have('firefox')), ['firefox'])
+
     def test_api_needs_the_token(self):
         self.assertEqual(self.req('GET', '/api/status', token=False)[0], 403)
         self.assertEqual(self.req('GET', '/api/status', token='guess')[0], 403)
@@ -874,8 +910,42 @@ foreground = true
                     mock.patch.object(umm_manager.subprocess, 'run') as run, \
                     redirect_stdout(out):
                 self.assertEqual(umm_manager.install_window(folder, ask=False), 1)
-            run.assert_not_called()                       # nobody to type the password
+            # nobody to type the password: no sudo (python -c 'import pip' is fine)
+            self.assertFalse([c for c in run.call_args_list if c.args[0][0] == 'sudo'])
             self.assertIn('gir1.2-webkit2-4.1', out.getvalue())
+        finally:
+            shutil.rmtree(folder, ignore_errors=True)
+
+    def test_linux_window_needs_venv_support(self):
+        # a fresh Ubuntu: WebKit there, but no ensurepip (python3-venv)
+        from unittest import mock
+        folder = Path(tempfile.mkdtemp(prefix='ummwin'))
+        try:
+            out = io.StringIO()
+            with mock.patch.object(umm_manager.sys, 'platform', 'linux'), \
+                    mock.patch.object(umm_manager, 'has_webkit', return_value=True), \
+                    mock.patch.object(umm_manager, 'has_module', return_value=False), \
+                    mock.patch.object(umm_manager.subprocess, 'run') as run, \
+                    redirect_stdout(out):
+                self.assertFalse(umm_manager.linux_window_ready(folder))
+                self.assertEqual(umm_manager.install_window(folder, ask=False), 1)
+            run.assert_not_called()                       # nobody to type the password
+            self.assertIn('python3-venv', out.getvalue())
+            self.assertFalse((folder / '.venv').exists())
+            # a venv it could not finish is not left for the launcher to use
+            vpy = folder / '.venv' / 'bin' / 'python3'
+
+            def half_made(cmd, **kw):
+                vpy.parent.mkdir(parents=True, exist_ok=True)
+                vpy.write_text('')
+                return mock.Mock(returncode=1)
+            with mock.patch.object(umm_manager.sys, 'platform', 'linux'), \
+                    mock.patch.object(umm_manager, 'linux_window_ready', return_value=True), \
+                    mock.patch.object(umm_manager, 'has_module', return_value=False), \
+                    mock.patch.object(umm_manager.subprocess, 'run', side_effect=half_made), \
+                    redirect_stdout(io.StringIO()):
+                self.assertEqual(umm_manager.install_window(folder, ask=False), 1)
+            self.assertFalse((folder / '.venv').exists())
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 

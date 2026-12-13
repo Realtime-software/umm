@@ -73,5 +73,66 @@ class TestSetupCheck(unittest.TestCase):
         self.assertEqual(before, {p: p.stat().st_mtime for p in ROOT.glob('umm*.conf')})
 
 
+class TestHalfMadeVenv(unittest.TestCase):
+    """A system-managed Python and no venv support (a fresh Ubuntu): the
+    .venv Setup could not finish is not left behind, and one left without
+    pip is made again."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.root = Path(self.dir.name)
+        self.vpy = self.root / '.venv' / 'bin' / 'python3'
+        self.calls = []
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def run_with(self, venv_ok, has_pip):
+        from unittest import mock
+
+        def fake_run(cmd, **kw):
+            self.calls.append(cmd)
+            if cmd[1:3] == ['-m', 'venv']:
+                self.vpy.parent.mkdir(parents=True, exist_ok=True)
+                self.vpy.write_text('')                     # made, but maybe without pip
+                return subprocess.CompletedProcess(cmd, 0 if venv_ok else 1, b'')
+            if cmd[0] == 'python3':                         # the system's pip refuses
+                return subprocess.CompletedProcess(cmd, 1, b'error: externally-managed-environment')
+            return subprocess.CompletedProcess(cmd, 0, b'')
+        with mock.patch.object(umm_ctl, 'UMM_ROOT', self.root), \
+                mock.patch.object(umm_ctl.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(umm_ctl, '_has_module', return_value=has_pip), \
+                mock.patch.object(umm_ctl, '_set_local_python', return_value=self.root / 'umm.local.conf'), \
+                mock.patch('sys.stdout'):
+            return umm_ctl._pip_install(None, 'python3', ['websockets'], True, [])
+
+    def test_failed_venv_is_removed(self):
+        self.assertEqual(self.run_with(venv_ok=False, has_pip=False), '')
+        self.assertFalse((self.root / '.venv').exists())
+
+    def test_linux_python_without_pip_goes_to_the_venv(self):
+        from unittest import mock
+        out = []
+
+        def fake_run(cmd, **kw):
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 1, b'/usr/bin/python3: No module named pip')
+        with mock.patch.object(umm_ctl, 'UMM_ROOT', self.root), \
+                mock.patch.object(umm_ctl.sys, 'platform', 'linux'), \
+                mock.patch.object(umm_ctl.subprocess, 'run', side_effect=fake_run), \
+                mock.patch.object(umm_ctl, '_venv_support', side_effect=lambda py, ask: out.append(py) or False), \
+                mock.patch('sys.stdout'):
+            self.assertEqual(umm_ctl._pip_install(None, 'python3', ['websockets'], True, []), '')
+        self.assertEqual(out, ['python3'])          # it asked for venv support, not python3-pip
+        self.assertFalse((self.root / '.venv').exists())
+
+    def test_venv_without_pip_is_made_again(self):
+        self.vpy.parent.mkdir(parents=True)
+        self.vpy.write_text('')
+        self.assertEqual(self.run_with(venv_ok=True, has_pip=False), '')   # still no pip
+        self.assertTrue(any(c[1:3] == ['-m', 'venv'] for c in self.calls))
+        self.assertTrue(self.vpy.exists())          # not ours to remove: it was there before
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -918,7 +918,7 @@ function setupPage() {
     : !M.display ? '<p class="hint">No desktop here (no DISPLAY): the Manager can only be a page, opened from another machine\'s browser through an SSH tunnel.</p>'
     : `<p>The Manager is in your browser. Installed, it opens in a window of its own, with menus.
          It installs pywebview into <span class="mono">.venv</span> in the UMM folder.</p>
-       ${linux && M.webkit === false ? `<p class="hint">On Linux the window first needs GTK's WebKit, system packages that only an administrator can install:
+       ${linux && M.webkit === false ? `<p class="hint">On Linux the window first needs GTK's WebKit and Python's venv support, system packages that only an administrator can install:
          <span class="mono">${esc(M.linux_packages)}</span>. <b>Install in a terminal</b> installs them (sudo asks for your password) and then the window.</p>` : ''}
        <div class="row">${linux && M.webkit === false ? `<button class="btn p" id="winterm" ${b}>Install in a terminal</button>`
          : `<button class="btn p" data-run="install-window" ${b}>Install the app window</button>`}</div>`;

@@ -4128,6 +4128,36 @@ def _entry_dict(rep: dict) -> dict:
     return e
 
 
+VENV_PACKAGES = ['python3-venv']        # Debian, Ubuntu: venv's pip (ensurepip)
+
+
+def _venv_support(python: str, ask: bool) -> bool:
+    """Whether PYTHON can make a virtual environment with pip in it.
+    Debian and Ubuntu leave that out (python3-venv): with someone at the
+    terminal (ask) it is installed with sudo, which asks for the password;
+    without, the command is given, in the words the Manager looks for to
+    offer Finish in a terminal."""
+    if not sys.platform.startswith('linux') or _has_module(python, 'ensurepip'):
+        return True
+    if not _which('apt-get'):
+        err(f"{python} cannot make a virtual environment with pip in it")
+        info("Install your system's venv package for Python (Fedora: sudo dnf install python3-pip)")
+        return False
+    cmd = ['sudo', 'apt-get', 'install', '-y', *VENV_PACKAGES]
+    if not ask:
+        err("Python's venv support is missing, and sudo needs a password to install it: "
+            "there is nobody to type it here, so run this once in a terminal")
+        info('  ' + ' '.join(cmd))
+        return False
+    warn("Python's venv support is missing: installing it")
+    info(' '.join(cmd))
+    sys.stdout.flush()
+    if subprocess.run(cmd).returncode != 0 or not _has_module(python, 'ensurepip'):
+        err("The installer failed")
+        return False
+    return True
+
+
 def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
                  have: List[str]) -> str:
     """Install pkgs into python; returns the Python they ended up in ('' if
@@ -4139,33 +4169,43 @@ def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
     text = r.stdout.decode('utf-8', errors='replace')
     if r.returncode == 0:
         return python
-    if 'No module named pip' in text:
+    no_pip = 'No module named pip' in text
+    if no_pip and not sys.platform.startswith('linux'):
         err(f"{python} has no pip")
-        if sys.platform.startswith('linux'):
-            info("Install it with:  sudo apt-get install python3-pip python3-venv"
-                 "   (Fedora: sudo dnf install python3-pip)")
-        else:
-            info(f"Install it with:  {python} -m ensurepip --upgrade")
+        info(f"Install it with:  {python} -m ensurepip --upgrade")
         return ''
-    if 'externally-managed-environment' not in text:
+    if not no_pip and 'externally-managed-environment' not in text:
         print(text.rstrip()[-2000:])
         err("pip failed")
         return ''
     # This Python is managed by the system (Homebrew, Debian, ...), which
-    # refuses pip.  A virtual environment in the project is the usual answer.
-    warn(f"{python} is managed by the system and will not take packages from pip")
+    # refuses pip, or (Linux) has none: Ubuntu would refuse it anyway.  A
+    # virtual environment in the project is the usual answer.
+    if no_pip:
+        warn(f"{python} has no pip: UMM's packages go in a virtual environment")
+    else:
+        warn(f"{python} is managed by the system and will not take packages from pip")
     venv = UMM_ROOT / '.venv'
     vpy = venv / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
-    if not vpy.exists():
-        if not _ask(f"Make a virtual environment in {venv.name}/ for UMM?", True, yes):
+    fresh = not vpy.exists()
+    # one left without pip (venv support was missing when it was made) is
+    # made again over itself, now that it may be there
+    if fresh or not _has_module(str(vpy), 'pip'):
+        if fresh and not _ask(f"Make a virtual environment in {venv.name}/ for UMM?", True, yes):
+            return ''
+        if not _venv_support(python, sys.stdin.isatty()):
             return ''
         # --system-site-packages: packages installed by the system's package
         # manager (gpiozero on a Raspberry Pi, python3-chess, ...) stay usable
         r = subprocess.run([python, '-m', 'venv', '--system-site-packages', str(venv)])
-        if r.returncode != 0 or not vpy.exists():
+        if r.returncode != 0 or not vpy.exists() or not _has_module(str(vpy), 'pip'):
             err("Could not make the virtual environment")
+            # not left half made: runumm and the Manager would run with it
+            if fresh:
+                shutil.rmtree(venv, ignore_errors=True)
             if sys.platform.startswith('linux'):
-                info("Install venv support with:  sudo apt-get install python3-venv")
+                info("Install venv support with:  sudo apt-get install python3-venv"
+                     "   then run Setup again")
             return ''
     r = subprocess.run([str(vpy), '-m', 'pip', 'install', *have, *pkgs])
     if r.returncode != 0:
@@ -4257,11 +4297,18 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     if not _ask(f"Make {venv} with Python {'.'.join(map(str, v))} and install "
                 f"faster-whisper into it (about 100 MB)?", True, yes):
         return WHISPER_DECLINED
-    if not vpy.exists():
+    fresh = not vpy.exists()
+    if fresh or not _has_module(str(vpy), 'pip'):
+        if not _venv_support(path, sys.stdin.isatty()):
+            return 1
         venv.parent.mkdir(parents=True, exist_ok=True)
         r = subprocess.run([path, '-m', 'venv', str(venv)])
-        if r.returncode != 0 or not vpy.exists():
+        if r.returncode != 0 or not vpy.exists() or not _has_module(str(vpy), 'pip'):
             err("Could not make the virtual environment")
+            if fresh:
+                shutil.rmtree(venv, ignore_errors=True)
+            if sys.platform.startswith('linux'):
+                info("Install venv support with:  sudo apt-get install python3-venv")
             return 1
     r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'faster-whisper'])
     if r.returncode != 0 or not _has_module(str(vpy), 'faster_whisper'):

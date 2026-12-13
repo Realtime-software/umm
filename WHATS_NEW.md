@@ -77,6 +77,16 @@ UMM Manager Guide, section 1.4, has the details.
   ten fields keeps their names when added. The library's check script lists
   the functions a wrapped entry exposes and flags code the generator did not
   write. Volume 2, Appendix A.
+- Ubuntu: the UMM Manager opens in your web browser. It used to open
+  nothing, leaving Firefox on an old Manager tab ("NetworkError when
+  attempting to fetch resource"), or open the page in LibreOffice Writer.
+  On Linux it now uses the desktop's default browser, or the first one
+  installed.
+- Ubuntu and Debian: Set up, and Install the app window, find that
+  Python's venv support (python3-venv) is missing and offer to install it
+  in a terminal, where sudo asks for your password. A Python with no pip
+  goes straight to UMM's own .venv. A .venv that could not be finished is
+  no longer left behind, and one without pip is made again.
 
 ## 1.4.0 - 11 December 2026
 
