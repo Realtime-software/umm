@@ -134,6 +134,25 @@ class TestHalfMadeVenv(unittest.TestCase):
         self.assertTrue(self.vpy.exists())          # not ours to remove: it was there before
 
 
+class TestOlderPythonForWhisper(unittest.TestCase):
+    """A system Python too new for faster-whisper (Fedora 45: 3.15 only):
+    the package that adds an older one beside it, per installer."""
+    def name(self, inst, apt_has=True):
+        from unittest import mock
+        from umm.tools.needs import Installer
+        i = Installer(inst, [inst, 'install'], sudo=True)
+        with mock.patch('umm.tools.needs.installer', return_value=i), \
+             mock.patch('subprocess.run', return_value=subprocess.CompletedProcess([], 0 if apt_has else 100)):
+            return umm_ctl._older_python_package((3, 14))
+
+    def test_each_installer(self):
+        self.assertEqual(self.name('dnf'), 'python3.14')
+        self.assertEqual(self.name('zypper'), 'python314')
+        self.assertEqual(self.name('apt'), 'python3.14-venv')
+        self.assertIsNone(self.name('apt', apt_has=False))
+        self.assertIsNone(self.name('pacman'))
+
+
 class TestSystemPackagesInOneGo(unittest.TestCase):
     """runumm setup on a fresh Ubuntu: venv support and the window's
     packages in one command, so sudo asks for the password once."""

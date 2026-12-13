@@ -101,6 +101,17 @@ UMM Manager Guide, section 1.4, has the details.
   window's and the agents' packages under their own names; Fedora and
   openSUSE play sounds with mpg123, as their ffmpeg is in extra
   repositories. Tested on Ubuntu only so far.
+- UMM Manager: before Setup has run, it says so when it starts ("Set up
+  UMM first", with Set up now), and the Console and Own window buttons
+  say the same, where the console used to fail to open. Once set up but
+  not started, they say to press Start UMM. The output panel at the
+  bottom has Expand. Finish in a terminal finds Fedora's Ptyxis and GNOME
+  Console (and tilix, kitty, alacritty, foot); with no terminal program it
+  says so, not "no DISPLAY". Checked on Fedora 45.
+- Whisper on a Linux whose Python is too new for faster-whisper (Fedora 45
+  has only 3.15): Setup offers to install Python 3.14 beside it
+  (python3.14 on Fedora, python314 on openSUSE, python3.14-venv on Debian
+  and Ubuntu where the archive has it), in the same one sudo step.
 - Linux and macOS: closing the terminal that started UMM (or the Manager
   that started it) no longer ends the router and the supervisor while
   their services run on. Background agents now run in a session of their

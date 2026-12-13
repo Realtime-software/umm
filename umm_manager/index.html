@@ -131,6 +131,7 @@ pre.log{background:var(--surface2);border-radius:8px;padding:10px;font:12px/1.4 
 #job{border-top:1px solid var(--border);background:var(--surface);padding:8px 18px;display:none}
 #job.show{display:block}
 #job pre{max-height:150px;margin:6px 0 2px}
+#job.big pre{max-height:calc(100vh - 160px)}
 #job .t{font-weight:600}
 .toast{position:fixed;bottom:16px;right:16px;background:var(--danger);color:#fff;padding:9px 14px;border-radius:8px;display:none;max-width:420px}
 a.link{color:var(--info);cursor:pointer}
@@ -192,6 +193,7 @@ a.link{color:var(--info);cursor:pointer}
 <div id="job"><div class="row"><span class="t" id="jtitle"></span><span id="jstate" class="hint"></span>
   <div class="grow"></div><button class="btn sm p" id="jterm" title="sudo asks for your password there">Finish in a terminal</button>
   <button class="btn sm d" id="jstop" title="Stops runumm; agents it started keep running">Stop</button>
+  <button class="btn sm" id="jbig" title="Show more of the output">Expand</button>
   <button class="btn sm" id="jhide">Hide</button></div><pre class="log" id="jout"></pre></div>
 <div class="toast" id="toast"></div>
 
@@ -373,6 +375,8 @@ function showJob() {
   render();
 }
 $('jhide').onclick = () => $('job').classList.remove('show');
+$('jbig').onclick = () => { const big = $('job').classList.toggle('big');
+  $('jbig').textContent = big ? 'Shrink' : 'Expand'; const o = $('jout'); o.scrollTop = o.scrollHeight; };
 // dragging a card by its handle to another place among its machine's cards
 // (mouse events, not the browser's drag and drop, which a window may not have)
 var cardDrag = null;           // var: render() may run before this line
@@ -917,7 +921,7 @@ async function libRemove(name) {
 
 // ── setup ──────────────────────────────────────────────────────────────────
 let M = null, setupCache = null, setupAsked = 0;
-function loadManager() { api('/api/manager').then(d => { M = d; render(); offerWindow(); }).catch(() => {}); }
+function loadManager() { api('/api/manager').then(d => { M = d; render(); if (M.needs_setup) setupFirst(); else offerWindow(); }).catch(() => {}); }
 function setupPage() {
   const b = busy() ? 'disabled' : '';
   const linux = M && M.system.startsWith('linux');
@@ -1306,6 +1310,29 @@ async function saveFile() {
 }
 window.addEventListener('beforeunload', e => { if (fileDirty()) { e.preventDefault(); e.returnValue = ''; } });
 
+// ── not set up yet: say so, and offer Setup ─────────────────────────────────
+// At start (once a session), and when the console cannot open for want of it.
+function setupFirst(why, force) {
+  if (!force && SESSION.getItem('ummSetupAsked')) return;
+  SESSION.setItem('ummSetupAsked', '1');
+  const d = $('dlg');
+  if (d.open) return;
+  const linux = M && M.system && M.system.startsWith('linux');
+  d.innerHTML = `<h2>Set up UMM first</h2>
+    <p>${why ? esc(why) : 'UMM is not set up yet: it needs some Python packages before it can run, websockets for its web console among them.'}</p>
+    <p class="hint">Set up installs them into <span class="mono">.venv</span> in the UMM folder, then builds the parts not yet built.
+      ${linux ? 'On Linux it may stop once for your password: press Finish in a terminal, and type it there.' : ''}</p>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="s_later">Not now</button>
+      <button class="btn p" id="s_ok" autofocus>Set up now</button></div>`;
+  $('s_later').onclick = () => d.close();
+  $('s_ok').onclick = () => {
+    d.close(); go('setup');
+    afterJob = () => { jobDone(); if (job && job.code === 0) { loadManager(); offerWindowNow(); } };
+    run('setup');
+  };
+  d.showModal();
+}
+
 // ── a window of its own ──────────────────────────────────────────────────────
 // Started in the browser without the window installed: offer it, once a session.
 function offerWindow() {
@@ -1425,6 +1452,7 @@ function go(p) {
 // tab already showing the page belongs to UMM's own address, so reading its
 // address fails; a new one is blank, and is then pointed at the page.
 async function openWeb(path) {
+  if (M && M.needs_setup) { setupFirst(null, true); return; }
   if (!S || !upHere()) { toast('Start UMM first: the web pages are part of it'); return; }
   let tab = null;
   if (!(M && M.window)) {
@@ -1437,7 +1465,11 @@ async function openWeb(path) {
     const r = await api('/api/open-web', {path});
     if (r.window) { if (tab) tab.close(); return; }
     if (tab) tab.location = r.url; else window.open(r.url, '_blank');
-  } catch (e) { if (tab) tab.close(); toast(e.message); }
+  } catch (e) {
+    if (tab) tab.close();
+    const c = await api('/api/console').catch(() => null);
+    if (c && c.setup) setupFirst(c.why, true); else toast(e.message, 10000);
+  }
 }
 // The window is closing while UMM runs (UMM Manager app): ask first.
 window.ummAskClose = () => {

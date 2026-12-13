@@ -407,6 +407,9 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(argv('linux', sh, 'T', env={'WAYLAND_DISPLAY': 'w', 'TERMINAL': 'foot'},
                               which=has('foot', 'xterm')), ['foot', '-e', 'sh', str(sh)])
         self.assertIsNone(argv('linux', sh, 'T', env=x, which=has()))
+        # Fedora Workstation has only Ptyxis
+        self.assertEqual(argv('linux', sh, 'T', env={'WAYLAND_DISPLAY': 'w'}, which=has('ptyxis')),
+                         ['ptyxis', '--new-window', '-x', f'sh {sh}'])
         self.assertEqual(argv('win32', sh, 'UMM parser', which=has('wt'))[:2], ['wt', 'new-tab'])
         self.assertEqual(argv('win32', sh, 'UMM parser', which=has())[:4],
                          ['cmd', '/c', 'start', 'UMM parser'])
@@ -1044,11 +1047,14 @@ foreground = true
 class ConsoleStateTest(unittest.TestCase):
     """console_state: the web console's port answers or not, and why not."""
     class Fake:
-        def __init__(self, folder, port):
+        def __init__(self, folder, port, python=sys.executable, running=True):
             self.folder = folder
             self.port = port
+            self.python = python
+            self.running = running
         def status(self):
-            return {'gui_port': self.port, 'gui_host': 'localhost', 'log_dir': 'logs'}
+            return {'gui_port': self.port, 'gui_host': 'localhost', 'log_dir': 'logs',
+                    'router': {'running': self.running}}
 
     def setUp(self):
         import socket, tempfile
@@ -1082,6 +1088,21 @@ class ConsoleStateTest(unittest.TestCase):
         c = umm_manager.console_state(self.Fake(self.d, self.free))
         self.assertFalse(c['up'])
         self.assertIn(str(self.free), c['why'])
+
+    def test_not_set_up(self):
+        # a fresh copy: no .venv, and a Python without websockets
+        fake = self.Fake(self.d, self.free, python='/usr/bin/false', running=False)
+        c = umm_manager.console_state(fake)
+        self.assertFalse(c['up'])
+        self.assertTrue(c['setup'])
+        self.assertIn('not set up yet', c['why'])
+        self.assertTrue(umm_manager.needs_setup(fake))
+
+    def test_not_running(self):
+        c = umm_manager.console_state(self.Fake(self.d, self.free, running=False))
+        self.assertFalse(c['up'])
+        self.assertFalse(c.get('setup'))
+        self.assertIn('Start UMM', c['why'])
 
 
 class StubRunumm(umm_manager.Runumm):

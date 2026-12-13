@@ -803,6 +803,7 @@ class Runumm:
             'env_mode': ENV_MODE,
             'chosen_mode': load_prefs().get('mode'),
             'local_conf': str(self.local_conf()),
+            'needs_setup': needs_setup(self),
             # offer the window when the Manager starts in the browser
             'offer_window': (not WINDOW['open'] and not BROWSER_CHOSEN['yes'] and has_display()
                              and load_prefs().get('window_offer') != 'no'
@@ -865,7 +866,9 @@ class Runumm:
         argv = terminal_argv(system, script, f"UMM {target}", env=os.environ)
         if argv is None:
             return {'opened': False, 'command': typed,
-                    'why': 'no desktop to open a terminal on (no DISPLAY)'}
+                    'why': ('no terminal program found to open'
+                            if system.startswith('linux') and has_display()
+                            else 'no desktop to open a terminal on (no DISPLAY)')}
         try:
             launch(argv, cwd=str(self.folder), stdin=subprocess.DEVNULL,
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **NO_WINDOW)
@@ -1136,6 +1139,22 @@ def webview_storage() -> Path:
                 ).parent / 'webview'
 
 
+NEEDS_SETUP = ('UMM is not set up yet: the web console needs Python packages (websockets) '
+               'that Setup installs. Press Setup, then Set up, then Start UMM.')
+
+
+def umm_python(runumm: 'Runumm') -> str:
+    """The Python UMM's agents run with: the folder's .venv, else the Manager's."""
+    vpy = venv_python(runumm.folder)
+    return str(vpy) if vpy.exists() else runumm.python
+
+
+def needs_setup(runumm: 'Runumm') -> bool:
+    """Setup has not installed the packages UMM needs (the console's
+    websockets the sign of them)."""
+    return not has_module(umm_python(runumm), 'websockets')
+
+
 def console_state(runumm: 'Runumm') -> dict:
     """Whether the web console answers on its port; if not, why, from its
     log (the agents' panels and Own window are its pages)."""
@@ -1152,6 +1171,10 @@ def console_state(runumm: 'Runumm') -> dict:
             return {'up': True, 'why': ''}
     except OSError:
         pass
+    if needs_setup(runumm):
+        return {'up': False, 'why': NEEDS_SETUP, 'setup': True}
+    if not st.get('router', {}).get('running') and st.get('main') is not False:
+        return {'up': False, 'why': 'UMM is not running: press Start UMM (Home) first.'}
     log = Path(st.get('log_dir') or runumm.folder / 'logs')
     if not log.is_absolute():
         log = runumm.folder / log
@@ -1531,11 +1554,18 @@ def note_manager(folder: Path, port: int, token: str) -> Path:
 # Linux terminals, first found wins; each takes the command its own way.
 LINUX_TERMINALS = (
     ('gnome-terminal', lambda t, sh: ['--title', t, '--', 'sh', sh]),
+    # Fedora's and newer Ubuntu's own terminal, and GNOME Console
+    ('ptyxis', lambda t, sh: ['--new-window', '-x', f'sh {shlex.quote(sh)}']),
+    ('kgx', lambda t, sh: ['--title', t, '--', 'sh', sh]),
     ('konsole', lambda t, sh: ['-p', f'tabtitle={t}', '-e', 'sh', sh]),
     ('xfce4-terminal', lambda t, sh: ['--title', t, '-x', 'sh', sh]),
     ('lxterminal', lambda t, sh: ['--title', t, '-e', f'sh {shlex.quote(sh)}']),
     ('mate-terminal', lambda t, sh: ['--title', t, '-x', 'sh', sh]),
     ('x-terminal-emulator', lambda t, sh: ['-e', 'sh', sh]),
+    ('tilix', lambda t, sh: ['-t', t, '-e', f'sh {shlex.quote(sh)}']),
+    ('kitty', lambda t, sh: ['--title', t, 'sh', sh]),
+    ('alacritty', lambda t, sh: ['--title', t, '-e', 'sh', sh]),
+    ('foot', lambda t, sh: ['--title', t, 'sh', sh]),
     ('xterm', lambda t, sh: ['-T', t, '-e', 'sh', sh]),
 )
 

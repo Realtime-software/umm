@@ -4278,6 +4278,30 @@ def _use_whisper(cfg: Config, vpy: Path) -> None:
          f"./runumm start {WHISPER_AGENT}, or ./runumm start radio)")
 
 
+def _older_python_package(version) -> Optional[str]:
+    """Linux: the package that adds Python VERSION (major, minor) beside the
+    system's own, where the installer has one: Fedora and openSUSE carry
+    the older ones; Debian and Ubuntu only when the archive does."""
+    from umm.tools.needs import installer
+    inst = installer()
+    if inst is None:
+        return None
+    major, minor = version
+    if inst.name == 'dnf':
+        return f"python{major}.{minor}"
+    if inst.name == 'zypper':
+        return f"python{major}{minor}"
+    if inst.name == 'apt':
+        name = f"python{major}.{minor}-venv"
+        try:
+            r = subprocess.run(['apt-cache', 'show', name], stdout=subprocess.DEVNULL,
+                               stderr=subprocess.DEVNULL, timeout=30)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return name if r.returncode == 0 else None
+    return None
+
+
 def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     """runumm setup whisper (and setup all): faster-whisper for the radio
     transcriber, in a virtual environment of its own outside the project,
@@ -4314,11 +4338,27 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
         if v and lo <= tuple(v[:2]) <= hi:
             base = (path, v)
             break
+    pkg = None
+    if base is None and sys.platform.startswith('linux'):
+        # the system's Python is too new (Fedora 45 has 3.15 only): the
+        # installer may carry an older one beside it
+        pkg = _older_python_package(hi)
+        if pkg and _ask(f"faster-whisper needs Python {span}. Install {pkg} beside the "
+                        f"system's own Python?", True, yes):
+            if not _system_install([pkg], f"faster-whisper needs Python {hi[0]}.{hi[1]}",
+                                   sys.stdin.isatty()):
+                return 1
+            path = _which(f"python{hi[0]}.{hi[1]}")
+            v = _python_version(path) if path else None
+            if v and lo <= tuple(v[:2]) <= hi:
+                base = (path, v)
     if base is None:
         err(f"No Python {span} found: faster-whisper cannot be installed for "
             f"{'.'.join(map(str, _python_version(current) or ()))} yet")
         if sys.platform == 'darwin':
             info(f"Install one with:  brew install python@{hi[0]}.{hi[1]}   then run this again")
+        elif pkg:
+            info(f"Install it with your package manager ({pkg}), then run this again")
         else:
             info(f"Install Python {hi[0]}.{hi[1]} (or any from {span}), then run this again")
         return 1
