@@ -69,6 +69,34 @@ class InstallerTest(unittest.TestCase):
         self.assertEqual(ruby.package_for('apt'), 'ruby')
 
 
+class DistributionTest(unittest.TestCase):
+    """Fedora, Arch and openSUSE as well as Debian and Ubuntu: each
+    installer has the window's and venv's packages, in one command."""
+
+    def which(self, *have):
+        return lambda name: f'/usr/bin/{name}' if name in have else None
+
+    def test_each_linux_installer(self):
+        want = {'apt-get': ['sudo', 'apt-get', 'install', '-y'],
+                'dnf': ['sudo', 'dnf', 'install', '-y'],
+                'pacman': ['sudo', 'pacman', '-S', '--needed', '--noconfirm'],
+                'zypper': ['sudo', 'zypper', '--non-interactive', 'install']}
+        with mock.patch.object(needs.os, 'geteuid', return_value=1000, create=True):
+            for prog, argv in want.items():
+                inst = needs.installer('linux', self.which(prog))
+                self.assertIn(inst.name, needs.WINDOW_PACKAGES)
+                self.assertIn(inst.name, needs.VENV_PACKAGES)
+                pkgs = needs.WINDOW_PACKAGES[inst.name] + needs.VENV_PACKAGES[inst.name]
+                self.assertEqual(needs.system_command(pkgs, inst), argv + pkgs)
+        self.assertIsNone(needs.installer('linux', self.which()))     # none known: a message instead
+
+    def test_sound_player_without_extra_repositories(self):
+        self.assertEqual(needs.PLAYER.package_for('apt'), 'ffmpeg')
+        self.assertEqual(needs.PLAYER.package_for('dnf'), 'mpg123')
+        self.assertEqual(needs.PLAYER.package_for('zypper'), 'mpg123')
+        self.assertEqual(needs.SPEECH.package_for('pacman'), 'espeak-ng')
+
+
 class StartTest(unittest.TestCase):
     """runumm start, with a need that is missing: what each setting does."""
 

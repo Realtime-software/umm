@@ -134,5 +134,35 @@ class TestHalfMadeVenv(unittest.TestCase):
         self.assertTrue(self.vpy.exists())          # not ours to remove: it was there before
 
 
+class TestSystemPackagesInOneGo(unittest.TestCase):
+    """runumm setup on a fresh Ubuntu: venv support and the window's
+    packages in one command, so sudo asks for the password once."""
+
+    def test_one_command_and_the_words_the_manager_looks_for(self):
+        import io
+        from contextlib import redirect_stdout
+        from unittest import mock
+        from umm.tools.needs import Installer
+        import umm_manager
+        apt = Installer('apt', ['apt-get', 'install', '-y'], sudo=True)
+        cfg = mock.Mock(agents={})
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as d, \
+                mock.patch.object(umm_ctl, 'UMM_ROOT', Path(d)), \
+                mock.patch.object(umm_ctl.sys, 'platform', 'linux'), \
+                mock.patch('umm.tools.needs.installer', return_value=apt), \
+                mock.patch.object(umm_ctl, '_has_module', return_value=False), \
+                mock.patch.object(umm_manager, 'has_webkit', return_value=False), \
+                mock.patch.object(umm_ctl.sys.stdin, 'isatty', return_value=False), \
+                mock.patch.object(umm_ctl.subprocess, 'run') as run, \
+                redirect_stdout(out):
+            done = umm_ctl._setup_system(cfg, 'python3', False, True, False, lambda q, d: True)
+        self.assertEqual(done, umm_ctl.SYSTEM_WAITING)  # nobody to type the password
+        run.assert_not_called()
+        text = out.getvalue()
+        self.assertIn('sudo needs a password', text)    # the Manager offers Finish in a terminal
+        self.assertIn('sudo apt-get install -y python3-venv python3-gi gir1.2-webkit2-4.1', text)
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -66,6 +66,10 @@ Relay,RelayRequest Msg{{2000,103}} Msg{{5100,101 Int[index] 0 Bool true}}
 """
 
 
+from umm.tools.needs import Installer               # noqa: E402
+APT = Installer('apt', ['apt-get', 'install', '-y'], sudo=True)     # as on Ubuntu
+
+
 class ManagerTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -906,6 +910,7 @@ foreground = true
             (folder / '.venv' / 'bin' / 'python3').symlink_to(py)
             out = io.StringIO()
             with mock.patch.object(umm_manager.sys, 'platform', 'linux'), \
+                    mock.patch('umm.tools.needs.installer', return_value=APT), \
                     mock.patch.object(umm_manager, 'has_webkit', return_value=False), \
                     mock.patch.object(umm_manager.subprocess, 'run') as run, \
                     redirect_stdout(out):
@@ -916,6 +921,34 @@ foreground = true
         finally:
             shutil.rmtree(folder, ignore_errors=True)
 
+    def test_setup_brings_the_window_on_linux(self):
+        from unittest import mock
+        with mock.patch.object(umm_manager, 'has_display', return_value=True):
+            self.assertEqual(umm_manager.setup_args('setup', 'linux'), ['setup', '--defaults', '--window'])
+            self.assertEqual(umm_manager.setup_args('setup-all', 'linux'), ['setup', 'all', '--window'])
+            self.assertEqual(umm_manager.setup_args('setup', 'darwin'), ['setup', '--defaults'])
+            umm_manager.save_prefs(window_offer='no')            # declined: the browser it is
+            try:
+                self.assertEqual(umm_manager.setup_args('setup', 'linux'), ['setup', '--defaults'])
+            finally:
+                umm_manager.save_prefs(window_offer=None)
+        with mock.patch.object(umm_manager, 'has_display', return_value=False):
+            self.assertEqual(umm_manager.setup_args('setup', 'linux'), ['setup', '--defaults'])
+
+    def test_window_packages_follow_the_installer(self):
+        from unittest import mock
+        from umm.tools.needs import Installer
+        dnf = Installer('dnf', ['dnf', 'install', '-y'], sudo=True)
+        with mock.patch('umm.tools.needs.installer', return_value=dnf):
+            self.assertEqual(umm_manager.linux_window_command(ensurepip=True),
+                             ['sudo', 'dnf', 'install', '-y', 'python3-gobject', 'webkit2gtk4.1'])
+        with mock.patch('umm.tools.needs.installer', return_value=APT):
+            self.assertEqual(umm_manager.linux_window_command(ensurepip=False)[-3:],
+                             ['python3-gi', 'gir1.2-webkit2-4.1', 'python3-venv'])
+        with mock.patch('umm.tools.needs.installer', return_value=None):
+            self.assertIsNone(umm_manager.linux_window_command())
+            self.assertIn('package manager', umm_manager.linux_window_packages())
+
     def test_linux_window_needs_venv_support(self):
         # a fresh Ubuntu: WebKit there, but no ensurepip (python3-venv)
         from unittest import mock
@@ -923,6 +956,7 @@ foreground = true
         try:
             out = io.StringIO()
             with mock.patch.object(umm_manager.sys, 'platform', 'linux'), \
+                    mock.patch('umm.tools.needs.installer', return_value=APT), \
                     mock.patch.object(umm_manager, 'has_webkit', return_value=True), \
                     mock.patch.object(umm_manager, 'has_module', return_value=False), \
                     mock.patch.object(umm_manager.subprocess, 'run') as run, \

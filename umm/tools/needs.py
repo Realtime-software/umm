@@ -57,8 +57,11 @@ def _py(module: str, package: str = '', purpose: str = '') -> Need:
 
 SPEECH = Need('program', 'espeak-ng|espeak', 'espeak-ng', 'speaking text',
               systems=('linux',), url='https://github.com/espeak-ng/espeak-ng')
+# Fedora and openSUSE carry ffmpeg only in extra repositories: mpg123 plays
+# the sounds too
 PLAYER = Need('program', 'ffplay|mpv|mpg123|paplay|aplay', 'ffmpeg',
-              'playing sound files', systems=('linux',), url='https://ffmpeg.org')
+              'playing sound files', systems=('linux',), url='https://ffmpeg.org',
+              names=(('dnf', 'mpg123'), ('zypper', 'mpg123')))
 CHESS = _py('chess', 'python-chess', 'the chess rules and engines')
 WHISPER = Need('setup', 'whisper', 'faster-whisper', 'turning speech into text '
                '(runumm setup whisper)')
@@ -135,7 +138,33 @@ def installer(system: str = sys.platform, which=shutil.which) -> Optional[Instal
         return Installer('apt', ['apt-get', 'install', '-y'], sudo=not root)
     if which('dnf'):
         return Installer('dnf', ['dnf', 'install', '-y'], sudo=not root)
+    if which('pacman'):
+        return Installer('pacman', ['pacman', '-S', '--needed', '--noconfirm'], sudo=not root)
+    if which('zypper'):
+        return Installer('zypper', ['zypper', '--non-interactive', 'install'], sudo=not root)
     return None
+
+
+# System packages UMM itself may need on Linux, by installer: Python's venv
+# support (Debian and Ubuntu leave ensurepip out until python3-venv), and
+# what the Manager's own window needs (GTK's WebKit for pywebview)
+VENV_PACKAGES = {'apt': ['python3-venv'], 'dnf': ['python3-pip'],
+                 'pacman': ['python-pip'], 'zypper': ['python3-pip']}
+WINDOW_PACKAGES = {'apt': ['python3-gi', 'gir1.2-webkit2-4.1'],
+                   'dnf': ['python3-gobject', 'webkit2gtk4.1'],
+                   'pacman': ['python-gobject', 'webkit2gtk-4.1'],
+                   'zypper': ['python3-gobject', 'typelib-1_0-WebKit2-4_1']}
+
+
+def system_command(packages: List[str], inst: Optional[Installer] = None,
+                   ask: bool = True) -> Optional[List[str]]:
+    """The one command that installs PACKAGES with this machine's
+    installer (sudo where it needs it), or None where there is none."""
+    inst = inst or installer()
+    if inst is None or not packages:
+        return None
+    cmds = inst.commands(packages, ask=ask)
+    return cmds[0] if len(cmds) == 1 else None
 
 
 def by_hand(need: Need, system: str = sys.platform) -> str:

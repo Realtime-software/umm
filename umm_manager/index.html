@@ -346,9 +346,18 @@ async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
   if (busy()) setTimeout(pollJob, 400);
   else if (afterJob) { const f = afterJob; afterJob = null; f(); }
-  else { issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes();
-    if (page === 'setup') loadSetup(true);      // what Set up has just installed
-    framePost({umm: 'refresh'}); }
+  else jobDone();
+}
+function jobDone() {
+  issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes();
+  if (page === 'setup') loadSetup(true);      // what Set up has just installed
+  framePost({umm: 'refresh'});
+}
+// Set up on Linux brings the Manager's window too: once it is there, offer it
+async function offerWindowNow() {
+  let m; try { m = await api('/api/manager'); } catch (e) { return; }
+  if (m.window || !m.webview) return;
+  if (confirm('The Manager can now open in a window of its own. Move it there now?')) reopenInWindow();
 }
 function showJob() {
   if (!job) return;
@@ -914,7 +923,8 @@ function setupPage() {
   const linux = M && M.system.startsWith('linux');
   let win = '<span class="hint">Asking...</span>';
   if (M) win = M.window ? '<p>The Manager is in its own window.</p>'
-    : M.webview ? '<p>Installed. Close the Manager and open it again to get its window.</p>'
+    : M.webview ? `<p>Installed. Close the Manager and open it again to get its window.</p>
+       <div class="row"><button class="btn p" id="winnow" ${b}>Open in its window now</button></div>`
     : !M.display ? '<p class="hint">No desktop here (no DISPLAY): the Manager can only be a page, opened from another machine\'s browser through an SSH tunnel.</p>'
     : `<p>The Manager is in your browser. Installed, it opens in a window of its own, with menus.
          It installs pywebview into <span class="mono">.venv</span> in the UMM folder.</p>
@@ -931,7 +941,10 @@ function setupPage() {
     <div class="row"><button class="btn p" data-run="setup" ${b}>Set up</button>
       <button class="btn" data-run="setup-all" ${b}>Set up everything</button>
       <button class="btn" data-setup-check ${b}>Check again</button></div>
-    <p class="hint">Installing Python itself, or system packages, needs an administrator: setup then shows the command to type in a terminal.</p></div>
+    ${linux ? `<p class="hint">On Linux, Set up also brings the Manager's own window, and the system packages it needs
+      (venv support on Debian and Ubuntu, GTK's WebKit, and with Set up everything the programs agents run) go in together:
+      press <b>Finish in a terminal</b> when it asks, and type your password there once.</p>`
+    : `<p class="hint">Installing Python itself, or system packages, needs an administrator: setup then shows the command to type in a terminal.</p>`}</div>
   <div class="card"><h2>This copy of UMM</h2><p class="hint">What <span class="mono">runumm setup check</span> finds. It changes nothing.</p>
     <pre class="log" id="scheck">Checking...</pre></div>
   <div class="card"><h2>The app window</h2>${win}</div>
@@ -1502,6 +1515,7 @@ document.addEventListener('click', e => {
   const uc = e.target.closest('[data-uncopy]');
   if (uc && !uc.disabled) { uncopy(uc.dataset.uncopy); return; }
   if (e.target.closest('#winterm') && !e.target.closest('#winterm').disabled) { installWindowInTerminal(); return; }
+  if (e.target.closest('#winnow') && !e.target.closest('#winnow').disabled) { reopenInWindow(); return; }
   const sc = e.target.closest('[data-setup-check]');
   if (sc && !sc.disabled) { loadSetup(true); return; }
   const f = e.target.closest('[data-fold]');
@@ -1516,6 +1530,8 @@ document.addEventListener('click', e => {
     if (node) { if (r.dataset.run === 'stop' && a && !confirmStop(a)) return; run(r.dataset.run, target, node); return; }
     if (r.dataset.run === 'stop' && !target && !confirm('Stop UMM? Every agent stops.')) return;
     if (r.dataset.run === 'setup-all' && !confirm('Set up everything? It downloads the optional packages and Whisper (about 100 MB) and can take some minutes.')) return;
+    if (r.dataset.run === 'setup' || r.dataset.run === 'setup-all')
+      afterJob = () => { jobDone(); if (job && job.code === 0) offerWindowNow(); };
     if (r.dataset.run === 'stop' && a && !confirmStop(a)) return;
     if (r.dataset.run === 'start' || r.dataset.run === 'restart') { startChecked(r.dataset.run, target); return; }
     run(r.dataset.run, target); return;

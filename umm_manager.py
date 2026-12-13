@@ -66,6 +66,17 @@ LINUX_BROWSERS = ('firefox', 'google-chrome', 'google-chrome-stable', 'chromium'
                   'opera', 'epiphany', 'falkon', 'konqueror')
 
 
+def setup_args(action: str, system: str = sys.platform) -> List[str]:
+    """runumm's arguments for a Setup button.  On Linux with a desktop,
+    unless the window was declined, the Manager's own window comes in the
+    same run: its system packages then go with the rest, under one sudo."""
+    args = list(SETUP_JOBS[action])
+    if (system.startswith('linux') and has_display()
+            and load_prefs().get('window_offer') != 'no'):
+        args.append('--window')
+    return args
+
+
 def desktop_file(name: str) -> Optional[Path]:
     """Where the desktop entry NAME (firefox_firefox.desktop, say) is."""
     homes = [os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')]
@@ -143,7 +154,27 @@ def save_prefs(**changes) -> dict:
     return d
 
 
-LINUX_WINDOW_PACKAGES = 'sudo apt-get install -y python3-gi gir1.2-webkit2-4.1 python3-venv'
+
+
+def linux_window_command(ensurepip: Optional[bool] = None) -> Optional[List[str]]:
+    """Linux: the one command that installs what the window needs from the
+    system (GTK's WebKit, and venv support where it is missing), with this
+    machine's installer; None where UMM knows no installer here."""
+    from umm.tools.needs import installer, system_command, WINDOW_PACKAGES, VENV_PACKAGES
+    inst = installer()
+    if inst is None or inst.name not in WINDOW_PACKAGES:
+        return None
+    if ensurepip is None:
+        ensurepip = has_module(sys.executable, 'ensurepip')
+    pkgs = WINDOW_PACKAGES[inst.name] + ([] if ensurepip else VENV_PACKAGES.get(inst.name, []))
+    return system_command(pkgs, inst)
+
+
+def linux_window_packages() -> str:
+    """What to show for the window's system packages: the command."""
+    cmd = linux_window_command()
+    return ' '.join(cmd) if cmd else ("PyGObject (python3-gi) and WebKit2GTK 4.1, "
+                                      "with your package manager")
 # the Files page: these files in the UMM folder (identities.conf has its own
 # commands, runumm identity), at most this big
 FILE_SUFFIXES = ('.conf', '.allow')
@@ -650,8 +681,9 @@ class Runumm:
                 raise RuntimeError(f"busy: {self._job['title']} is still running")
             self._job_counter += 1
             if action in SETUP_JOBS:
-                argv = self.command(*SETUP_JOBS[action])
-                title = ' '.join(SETUP_JOBS[action])
+                args = setup_args(action)
+                argv = self.command(*args)
+                title = ' '.join(args)
             elif action in MANAGER_JOBS:
                 argv = [self.python, str(self.manager_script()), MANAGER_JOBS[action],
                         '--folder', str(self.folder)]
@@ -765,7 +797,7 @@ class Runumm:
             'webview': window_ready(python),
             'webkit': linux_window_ready(self.folder) if linux else None,
             'display': has_display(),
-            'linux_packages': LINUX_WINDOW_PACKAGES if linux else None,
+            'linux_packages': linux_window_packages() if linux else None,
             'desktop_entry': str(desktop_entry_path()) if linux else None,
             'desktop_installed': linux and desktop_entry_path().exists(),
             'env_mode': ENV_MODE,
@@ -774,7 +806,9 @@ class Runumm:
             # offer the window when the Manager starts in the browser
             'offer_window': (not WINDOW['open'] and not BROWSER_CHOSEN['yes'] and has_display()
                              and load_prefs().get('window_offer') != 'no'
-                             and not window_ready(python)),
+                             and not window_ready(python)
+                             # Linux: Setup brings its system packages, with the rest
+                             and (not linux or linux_window_ready(self.folder))),
         }
 
     # ── agents that run in a terminal ────────────────────────────────────────
@@ -807,7 +841,7 @@ class Runumm:
             # that the job had nobody to type
             if setup not in SETUP_JOBS:
                 raise ValueError(f"unknown setup '{setup}'")
-            args = list(SETUP_JOBS[setup])
+            args = setup_args(setup, system)
             script = self.terminal_script('setup', system, args=args)
             typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + ' '.join(args)
             target = 'setup'
@@ -1257,12 +1291,13 @@ def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     if sys.platform.startswith('linux') and not linux_window_ready(folder):
         print("On Linux the window needs GTK's WebKit and Python's venv support, "
               "system packages that only an administrator can install:", flush=True)
-        print(f"  {LINUX_WINDOW_PACKAGES}", flush=True)
-        if not (ask and shutil.which('apt-get')):
+        cmd = linux_window_command()
+        print(f"  {linux_window_packages()}", flush=True)
+        if not (ask and cmd):
             print("Type that in a terminal, then install the app window again "
                   "(or press Install in a terminal in the Manager).", flush=True)
             return 1
-        r = subprocess.run(shlex.split(LINUX_WINDOW_PACKAGES))
+        r = subprocess.run(cmd)
         if r.returncode != 0 or not linux_window_ready(folder):
             print("They were not installed: the Manager keeps opening in the browser.",
                   flush=True)

@@ -2102,10 +2102,16 @@ while True:
 
         # Detach the background agent from the console process group on Windows
         # so a later Ctrl-C in a foreground tool sharing the console does not
-        # take it down.  (POSIX detaches background agents elsewhere.)
+        # take it down.
         popen_kw = {}
         if sys.platform == 'win32':
             popen_kw['creationflags'] = subprocess.CREATE_NEW_PROCESS_GROUP
+        else:
+            # a session of its own, as the supervisor gives its services: else
+            # the router and the supervisor end with whatever started them (a
+            # terminal closing, the Manager that ran runumm start), leaving
+            # the services running with no router
+            popen_kw['start_new_session'] = True
 
         # Run every agent from the project folder.  Relative paths in the
         # config then mean the same thing whatever directory runumm was typed
@@ -2433,6 +2439,14 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
     # restart it: ask first (restart and cleanstart don't ask)
     if target is None and ask_if_running:
         ours, _ = _split_by_owner(cfg, _list_umm_processes())
+        if ours and not pm.check_router():
+            # no router: what is left (the supervisor's services, say, after
+            # the router and supervisor were ended) is no running UMM, and
+            # the start below clears it
+            n = len(ours)
+            info(f"Clearing {n} process{'es' if n != 1 else ''} left from an earlier run "
+                 f"(the router is not running)")
+            ours = []
         if ours:
             n = len(ours)
             info(f"UMM is already running here: {n} process{'es' if n != 1 else ''}, "
@@ -4128,34 +4142,49 @@ def _entry_dict(rep: dict) -> dict:
     return e
 
 
-VENV_PACKAGES = ['python3-venv']        # Debian, Ubuntu: venv's pip (ensurepip)
-
-
-def _venv_support(python: str, ask: bool) -> bool:
-    """Whether PYTHON can make a virtual environment with pip in it.
-    Debian and Ubuntu leave that out (python3-venv): with someone at the
-    terminal (ask) it is installed with sudo, which asks for the password;
-    without, the command is given, in the words the Manager looks for to
-    offer Finish in a terminal."""
-    if not sys.platform.startswith('linux') or _has_module(python, 'ensurepip'):
-        return True
-    if not _which('apt-get'):
-        err(f"{python} cannot make a virtual environment with pip in it")
-        info("Install your system's venv package for Python (Fedora: sudo dnf install python3-pip)")
+def _system_install(pkgs: List[str], why: str, ask: bool) -> bool:
+    """PKGS with the system's installer, in one command.  sudo asks for
+    the password when someone is at the terminal (ask); without, the
+    command is given, in the words the Manager looks for to offer Finish
+    in a terminal."""
+    from umm.tools.needs import installer, system_command
+    inst = installer()
+    cmd = system_command(pkgs, inst) if inst else None
+    if cmd is None:
+        err(f"{why}: install {' '.join(pkgs)} with your package manager, then run this again")
         return False
-    cmd = ['sudo', 'apt-get', 'install', '-y', *VENV_PACKAGES]
-    if not ask:
-        err("Python's venv support is missing, and sudo needs a password to install it: "
-            "there is nobody to type it here, so run this once in a terminal")
+    if inst.sudo and not ask:
+        err(f"{why}, and sudo needs a password: there is nobody to type it "
+            f"here, so run this once in a terminal")
         info('  ' + ' '.join(cmd))
         return False
-    warn("Python's venv support is missing: installing it")
     info(' '.join(cmd))
     sys.stdout.flush()
-    if subprocess.run(cmd).returncode != 0 or not _has_module(python, 'ensurepip'):
+    if subprocess.run(cmd).returncode != 0:
         err("The installer failed")
         return False
     return True
+
+
+def _needs_venv_support(python: str) -> bool:
+    """Linux: whether PYTHON lacks what a virtual environment with pip
+    needs (ensurepip: Debian and Ubuntu leave it out until python3-venv)."""
+    return sys.platform.startswith('linux') and not _has_module(python, 'ensurepip')
+
+
+def _venv_packages() -> List[str]:
+    from umm.tools.needs import installer, VENV_PACKAGES
+    inst = installer()
+    return VENV_PACKAGES.get(inst.name, []) if inst else ['python3-venv']
+
+
+def _venv_support(python: str, ask: bool) -> bool:
+    """Whether PYTHON can make a virtual environment with pip in it,
+    installing the system's venv package when it cannot."""
+    if not _needs_venv_support(python):
+        return True
+    return (_system_install(_venv_packages(), "Python's venv support is missing", ask)
+            and _has_module(python, 'ensurepip'))
 
 
 def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
@@ -4484,6 +4513,57 @@ def cmd_needs(cfg: Config, target: Optional[str], extra: List[str], as_json: boo
     return 0 if _install_gaps(cfg, gaps, ask=sys.stdin.isatty()) else 1
 
 
+SYSTEM_WAITING = 'waiting'          # _setup_system: for sudo's password
+
+
+def _setup_system(cfg: Config, python: str, programs: bool, window: bool,
+                  check: bool, ask):
+    """runumm setup on Linux: the system packages it is about to need, in
+    one install, so sudo asks for the password once.  programs: the
+    programs agents run go in too (setup all).  True when they are there,
+    False on a problem, SYSTEM_WAITING when only sudo's password (a
+    terminal) is missing."""
+    from umm.tools.needs import installer, have_program, WINDOW_PACKAGES
+    inst = installer()
+    wanted: Dict[str, str] = {}          # package -> what for
+    missing_py = [m for m, _p, _w, default in SETUP_PACKAGES if default and not _has_module(python, m)]
+    vpy = UMM_ROOT / '.venv' / 'bin' / 'python3'
+    venv_ok = vpy.exists() and _has_module(str(vpy), 'pip')
+    if (missing_py or window) and not venv_ok and _needs_venv_support(python):
+        for p in _venv_packages():
+            wanted[p] = "Python's venv support (UMM's packages go in .venv)"
+    if window:
+        import umm_manager as mgr
+        if not mgr.has_webkit(str(vpy) if venv_ok else python):
+            for p in (WINDOW_PACKAGES.get(inst.name, []) if inst else ['python3-gi', 'WebKit2GTK 4.1']):
+                wanted[p] = "the UMM Manager's own window (GTK's WebKit)"
+    if programs and inst is not None:
+        for a in cfg.agents.values():
+            for n in _agent_needs(a):
+                if n.kind == 'program' and not have_program(n):
+                    pkg = n.package_for(inst.name)
+                    if pkg:
+                        wanted.setdefault(pkg, f"{n.purpose} ({a.name})")
+    if not wanted:
+        return True
+    head("System packages")
+    for pkg, why in wanted.items():
+        print(f"  {pkg:<24} {YELLOW}{'missing':<14}{RESET}  for {why}")
+    if check:
+        return True
+    pkgs = list(wanted)
+    if not ask(f"Install {', '.join(pkgs)}? (sudo asks for your password)", True):
+        return False
+    from umm.tools.needs import installer as _inst
+    if not sys.stdin.isatty() and getattr(_inst(), 'sudo', False):
+        _system_install(pkgs, "System packages are missing", False)   # prints the command
+        return SYSTEM_WAITING
+    if not _system_install(pkgs, "System packages are missing", sys.stdin.isatty()):
+        return False
+    ok(f"Installed {', '.join(pkgs)}")
+    return True
+
+
 def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     yes   = '--yes' in extra or '-y' in extra
     check = '--check' in extra or target == 'check'
@@ -4583,6 +4663,18 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             else:
                 warn("Could not clear the quarantine mark from UMM Manager.app")
 
+    # 2b  System packages (Linux): all that needs sudo, so one password does
+    # it: venv support where Python packages have to go into a .venv, the
+    # Manager's window (--window), and the programs agents run (setup all)
+    window = '--window' in extra
+    waiting = False             # for sudo's password: the rest waits for it
+    if sys.platform.startswith('linux'):
+        r = _setup_system(cfg, python, every or all_yes, window, check, ask)
+        if r == SYSTEM_WAITING:
+            waiting = True
+        elif not r:
+            problems += 1
+
     # 3  Python packages
     head("Python packages")
     missing, present = [], []
@@ -4595,7 +4687,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         print(f"  {pkg:<24} {colour}{state:<14}{RESET}  for {purpose}")
         if not have and (default or every):
             missing.append(pkg)
-    if missing and not check:
+    if missing and waiting:
+        print("  (installed once the system packages above are in)")
+    elif missing and not check:
         if ask(f"Install {', '.join(missing)}?", True):
             if _pip_install(cfg, python, missing, all_yes or defaults, present):
                 ok(f"Installed {', '.join(missing)}")
@@ -4637,6 +4731,35 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
                 problems += 1
     if gaps and not every:
         print("  (runumm setup all installs them; runumm needs AGENT --install installs one agent's)")
+
+    # 4b  The Manager's own window (--window): pywebview into .venv
+    if window:
+        head("The Manager's window")
+        import umm_manager as mgr
+        vpy = mgr.venv_python(UMM_ROOT)
+        if vpy.exists() and mgr.window_ready(str(vpy)):
+            ok("Installed: the Manager opens in its own window")
+        elif waiting:
+            print("  (installed once the system packages above are in)")
+        elif check:
+            print("  not installed: runumm setup --window installs it")
+        elif mgr.install_window(UMM_ROOT, ask=sys.stdin.isatty()) != 0:
+            problems += 1
+
+    # 4c  Linux desktop: UMM Manager in the applications menu, as the
+    # launcher script opens in a text editor from the Files app
+    if sys.platform.startswith('linux'):
+        import umm_manager as mgr
+        if mgr.has_display():
+            head("Applications menu")
+            entry = mgr.desktop_entry_path()
+            here = entry.exists() and str(UMM_ROOT) in entry.read_text(encoding='utf-8', errors='replace')
+            if here:
+                ok("UMM Manager is in the applications menu")
+            elif check:
+                print("  UMM Manager is not in the applications menu: runumm setup adds it")
+            else:
+                mgr.install_desktop(UMM_ROOT)
 
     # 5  Compiled parts
     head("Compiled parts")
@@ -4686,6 +4809,10 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
             info(n[7:].strip())
 
     print()
+    if waiting:
+        warn("Not finished: the system packages need your password. Run this again in a "
+             "terminal (in the Manager: Finish in a terminal), type it once, and the rest follows.")
+        return 1
     if problems:
         err(f"{problems} problem(s) left")
         return 1
@@ -5603,7 +5730,9 @@ Commands:
                       install the Python packages (asks first; --yes answers
                       yes, --defaults takes each default), build the C, Rust and COBOL parts whose tools are
                       installed; all = the optional packages and Whisper too,
-                      without asking; check = report only
+                      without asking; check = report only.  On Linux the
+                      system packages it needs go in one install (one sudo);
+                      --window adds the UMM Manager's own window
   setup whisper       Whisper for the radio transcriber, in a Python of its own
                       (setup all installs it too)
   needs [target]      What the agents need (Python packages, programs such as

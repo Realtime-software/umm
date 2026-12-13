@@ -87,6 +87,26 @@ UMM Manager Guide, section 1.4, has the details.
   in a terminal, where sudo asks for your password. A Python with no pip
   goes straight to UMM's own .venv. A .venv that could not be finished is
   no longer left behind, and one without pip is made again.
+- Linux: one password for Setup. Set up gathers the system packages it is
+  about to need (Python's venv support, GTK's WebKit for the Manager's own
+  window, and with Set up everything the agents' programs) into one
+  install, then carries on: on a new Ubuntu that is one Finish in a
+  terminal instead of three steps. On a Linux desktop the Setup buttons
+  install the Manager's window too, and the Manager offers to move to it
+  afterwards; it no longer offers the window at first start there.
+  runumm setup --window does the same from a terminal. On a Linux desktop
+  Setup also puts UMM Manager in the applications menu, as the Files app
+  opens the umm-manager script in a text editor.
+- Linux: Fedora (dnf), Arch (pacman) and openSUSE (zypper) get the
+  window's and the agents' packages under their own names; Fedora and
+  openSUSE play sounds with mpg123, as their ffmpeg is in extra
+  repositories. Tested on Ubuntu only so far.
+- Linux and macOS: closing the terminal that started UMM (or the Manager
+  that started it) no longer ends the router and the supervisor while
+  their services run on. Background agents now run in a session of their
+  own. If such leftovers are found with no router, runumm start (and the
+  Manager's Start) clears them, where it used to say UMM was already
+  running and do nothing.
 
 ## 1.4.0 - 11 December 2026
 
