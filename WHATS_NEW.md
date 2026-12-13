@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released yet
+## 1.5.0 - 13 December 2026
 
 - examples/u: U, a first prototype of UMM as a language. Every value is a
   TLV and every call is a message, operators included: operators.conf maps
@@ -100,7 +100,7 @@ UMM Manager Guide, section 1.4, has the details.
 - Linux: Fedora (dnf), Arch (pacman) and openSUSE (zypper) get the
   window's and the agents' packages under their own names; Fedora and
   openSUSE play sounds with mpg123, as their ffmpeg is in extra
-  repositories. Tested on Ubuntu only so far.
+  repositories. Tested on Ubuntu 26.04 and Fedora 45; Arch and openSUSE not yet.
 - UMM Manager: before Setup has run, it says so when it starts ("Set up
   UMM first", with Set up now), and the Console and Own window buttons
   say the same, where the console used to fail to open. Once set up but
