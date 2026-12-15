@@ -64,6 +64,8 @@ import os
 import re
 import struct
 from dataclasses import dataclass
+
+from .private import make_private
 from pathlib import Path
 from typing import Dict, List, Optional
 
@@ -170,7 +172,10 @@ def _write(path, p: configparser.ConfigParser) -> None:
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(header)
         p.write(f)
-    os.chmod(tmp, 0o600 if private else 0o644)
+    if private:
+        make_private(tmp)                  # password hashes: this user only
+    elif os.name == 'posix':
+        os.chmod(tmp, 0o644)
     os.replace(tmp, path)
 
 
@@ -182,7 +187,7 @@ def write_key(path, seed: bytes) -> None:
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as f:
         f.write(encode_key(seed) + '\n')
-    os.chmod(path, 0o600)
+    make_private(path)
 
 
 def read_key(path) -> bytes:
@@ -251,6 +256,7 @@ def _save_pending(path, items: List[dict]) -> None:
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(items, f, indent=1)
+    make_private(tmp)
     os.replace(tmp, path)
 
 

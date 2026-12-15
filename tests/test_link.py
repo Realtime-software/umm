@@ -227,7 +227,7 @@ class _RelayTest:
         import os
         watcher = self.agent(self.port, 'Watcher')
         ctl = UMMAgent(process_name='FakePlugin')
-        ctl.unix_path = os.path.join(self.link_dir, 'link-control.sock')
+        ctl.link_target = (self.link_dir, 'control')     # Unix socket or loopback port
         ctl.connect()
         self.agents.append(ctl)
         time.sleep(0.5)
@@ -238,11 +238,13 @@ class _RelayTest:
                          "facts were set on an agent that came in on TCP")
 
     def test_link_sockets_are_private(self):
-        import os, stat
-        self.assertEqual(stat.S_IMODE(os.stat(self.link_dir).st_mode), 0o700)
-        for name in ('link.sock', 'link-control.sock'):
-            mode = stat.S_IMODE(os.stat(os.path.join(self.link_dir, name)).st_mode)
-            self.assertEqual(mode, 0o600, name)
+        import os
+        from umm.core import linkpath, private
+        self.assertEqual(private.others_can(self.link_dir), '')
+        names = (('link.json',) if linkpath.loopback()
+                 else ('link.sock', 'link-control.sock'))
+        for name in names:
+            self.assertEqual(private.others_can(os.path.join(self.link_dir, name)), '', name)
 
     def test_without_link_dir_no_facts(self):
         lport = self.relay(link_dir=False)
@@ -288,11 +290,9 @@ class RunummLinkDirTest(unittest.TestCase):
     def test_link_dir(self):
         import umm_ctl
         cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
-        if sys.platform == 'win32':
-            self.assertIsNone(cfg.link_dir)
-            return
         d = cfg.link_dir
-        self.assertLess(len(d) + len('/link-control.sock'), 100)   # fits a socket name
+        if sys.platform != 'win32':
+            self.assertLess(len(d) + len('/link-control.sock'), 100)   # fits a socket name
         router = next(a for a in cfg.agents.values() if a.is_router)
         link = cfg.agents['umm-link']
         pm = umm_ctl.ProcessManager(cfg)

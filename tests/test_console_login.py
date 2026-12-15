@@ -116,7 +116,8 @@ class PasswordIdentityTest(unittest.TestCase):
         conf = d / 'identities.conf'
         ident = I.load_identities(conf)['phil']
         self.assertEqual((ident.kind, ident.tier), ('password', 'privileged'))
-        self.assertEqual(stat.S_IMODE(os.stat(conf).st_mode), 0o600)
+        from umm.core.private import others_can       # file modes, or the access list on Windows
+        self.assertEqual(others_can(conf), '')
         salt = I.install_salt(conf)
         self.assertEqual(len(salt), 16)
         from umm.core import ed25519

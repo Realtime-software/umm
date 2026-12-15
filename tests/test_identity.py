@@ -83,7 +83,8 @@ class IdentityFilesTest(unittest.TestCase):
         seed = ed25519.new_seed()
         key = self.dir / 'keys' / 'a.key'
         I.write_key(key, seed)
-        self.assertEqual(stat.S_IMODE(os.stat(key).st_mode), 0o600)
+        from umm.core.private import others_can       # file modes, or the access list on Windows
+        self.assertEqual(others_can(key), '')
         self.assertEqual(I.read_key(key), seed)
         conf = self.dir / 'identities.conf'
         I.add_identity(conf, I.Identity('hall-panel', ed25519.public_key(seed), 'privileged'))

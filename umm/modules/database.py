@@ -567,8 +567,17 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     def run(self) -> None:
-        """Connect to the router and start recording."""
+        """Connect to the router and start recording.
+
+        With --create-tables the agent is a one-shot setup run: it creates
+        any missing tables and returns, without joining the router, so it
+        never records alongside the runtime database agent.
+        """
         self._backend.connect()
+
+        if self.create_tables:
+            self.make_tables()
+            return
 
         if not self._client.connect():
             raise RuntimeError("Database agent: could not connect to router")
@@ -606,13 +615,6 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         for spec in self._config.tables:
             self._table_map[spec.table_name] = spec
 
-            if self.create_tables:
-                try:
-                    self._backend.ensure_table(spec)
-                except Exception as exc:
-                    logger.error("Failed to create table %s: %s", spec.table_name, exc)
-                    # Non-fatal — table may already exist
-
             # Register the subscription for this (mtype, subtype)
             self._client.register(
                 mtype    = spec.mtype,
@@ -624,6 +626,26 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
 
         logger.info("Database agent running (backend=%s)", self._config.backend)
         self._client.run()
+
+    def make_tables(self) -> int:
+        """CREATE TABLE IF NOT EXISTS for each mapping, then close.
+        Returns the number of tables that could not be created."""
+        failed = 0
+        try:
+            for spec in self._config.tables:
+                try:
+                    self._backend.ensure_table(spec)
+                    print(f"Table ready: {spec.table_name}")
+                except Exception as exc:
+                    failed += 1
+                    print(f"Could not create table {spec.table_name}: {exc}",
+                          file=sys.stderr)
+        finally:
+            self._backend.close()
+        print(f"{len(self._config.tables) - failed} table(s) ready"
+              + (f", {failed} failed" if failed else "") + "; setup done.")
+        self.setup_failed = failed
+        return failed
 
     def _on_reconnect(self) -> None:
         """Re-register all subscriptions after reconnecting to the router.
@@ -804,7 +826,8 @@ def _main() -> None:
     p.add_argument('--config',  default='database.conf',
                    help='Config file (default: database.conf)')
     p.add_argument('--create-tables', action='store_true', dest='create_tables',
-                   help='CREATE TABLE IF NOT EXISTS on startup (safe for new installs)')
+                   help='Create any missing tables (CREATE TABLE IF NOT EXISTS), '
+                        'then exit without joining the router')
     p.add_argument('--notify', action='store_true', default=False,
                    help='Publish RecordSaved(101) to the bus after each successful INSERT. '
                         'Off by default — can also be toggled at runtime via SetNotify(103).')
@@ -831,6 +854,8 @@ def _main() -> None:
         svc.run()
     except KeyboardInterrupt:
         print("\nDatabase agent stopped.")
+    if getattr(svc, 'setup_failed', 0):
+        sys.exit(1)
 
 
 if __name__ == '__main__':

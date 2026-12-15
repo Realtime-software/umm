@@ -129,9 +129,10 @@ class SettingTest(_Conf):
         with mock.patch.object(umm_ctl, '_is_windows', return_value=True):
             self.assertEqual(umm_ctl.cmd_mode(cfg, None), 0)
 
-    def test_windows_is_open_and_refuses_restricted(self):
-        self.assertEqual(self.cfg(windows=True).mode, 'open')
-        self.assertIn('only in Open mode', self.cfg(windows=True, mode='RESTRICTED').mode_error)
+    def test_windows_is_restricted_like_the_rest(self):
+        self.assertEqual(self.cfg(windows=True).mode, 'restricted')
+        self.assertEqual(self.cfg(windows=True, mode='OPEN').mode, 'open')
+        self.assertEqual(self.cfg(windows=True, mode='RESTRICTED').mode_error, '')
 
     def test_children_are_told(self):
         cfg = self.cfg(mode='OPEN')

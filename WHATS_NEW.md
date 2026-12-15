@@ -10,6 +10,27 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released
+
+- Security on Windows. Restricted mode, identities, the authenticated port
+  5310, enrollment, the console login, the key service and sealed fields
+  now work on Windows as on Linux and macOS. Windows now starts in
+  Restricted mode like the others: to keep Open, set
+  UMM_RESTRICTED_MODE=OPEN (setx UMM_RESTRICTED_MODE OPEN keeps it).
+  Python on Windows has no Unix sockets, so there the router's link
+  connections are two 127.0.0.1 ports, and a connection must first send a
+  token that only your user can read (link.json in the link folder).
+  Private files (keys, password hashes, the console password, *.local.conf,
+  the Manager's token) are made private with their access lists on
+  Windows, and runumm validate warns about any others can read.
+  UMM_LINK_LOOPBACK=1 selects the loopback link on Linux and macOS too,
+  for testing (Python router only).
+- Database setup agents (tank-database-setup, sorting-database-setup)
+  create their tables and exit. They used to stay running as a second
+  database agent, so every reading was recorded twice. runumm start
+  reports an agent that ends by itself with code 0 as finished, not as
+  exited immediately.
+
 ## 1.5.0 - 13 December 2026
 
 - examples/u: U, a first prototype of UMM as a language. Every value is a

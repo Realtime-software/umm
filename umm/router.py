@@ -112,13 +112,16 @@ def _counted(msg) -> bool:
     return bool(msg.flags & MsgFlag.SEND_RCVS) and msg.mtype != MType.UMM
 
 
-# Link sockets (see umm_link): local Unix sockets in the router's link
-# directory.  Devices a link plug-in relays connect on LINK_SOCKET; the
-# plug-in itself connects on LINK_CONTROL_SOCKET, the only place AttachFacts
-# is accepted.  Device bytes never reach the control socket, so a device
-# cannot set facts about itself.
-LINK_SOCKET         = 'link.sock'
-LINK_CONTROL_SOCKET = 'link-control.sock'
+# Link connections (see umm_link and core/linkpath): owner-only Unix sockets
+# in the router's link directory, or on Windows two 127.0.0.1 ports guarded
+# by a token in link.json there.  Devices a link plug-in relays connect on
+# the link one; the plug-in itself on the control one, the only place
+# AttachFacts is accepted.  Device bytes never reach the control connection,
+# so a device cannot set facts about itself.
+from .core import linkpath as _linkpath
+LINK_SOCKET         = _linkpath.LINK_SOCKET
+LINK_CONTROL_SOCKET = _linkpath.LINK_CONTROL_SOCKET
+LINK_TOKEN_TIMEOUT  = 5.0      # seconds a loopback link connection has to send its token
 VIA_TCP, VIA_LINK, VIA_LINK_CONTROL = 'tcp', 'link', 'link-control'
 _WRITE_BATCH_BYTES    = 64 * 1024
 
@@ -753,26 +756,63 @@ class UMMRouter:
             await self._server.serve_forever()
 
     async def _start_link_sockets(self) -> None:
-        """Open the link sockets: owner-only Unix sockets in link_dir."""
-        if not hasattr(asyncio, 'start_unix_server'):
-            logger.warning("Link sockets need Unix sockets, which this platform "
-                           "lacks — link plug-ins cannot set facts here")
-            return
+        """Open the link connections: owner-only Unix sockets in link_dir, or
+        (Windows) 127.0.0.1 ports whose token is in link_dir/link.json."""
+        from .core.private import make_private
         os.makedirs(self.link_dir, mode=0o700, exist_ok=True)
-        os.chmod(self.link_dir, 0o700)
+        make_private(self.link_dir, directory=True)
+        if _linkpath.loopback():
+            await self._start_link_loopback()
+            return
         for name, via in ((LINK_SOCKET, VIA_LINK), (LINK_CONTROL_SOCKET, VIA_LINK_CONTROL)):
             path = os.path.join(self.link_dir, name)
             if os.path.exists(path):
                 os.unlink(path)            # left by a router that did not stop cleanly
             server = await asyncio.start_unix_server(
                 lambda r, w, via=via: self._handle_client(r, w, via), path=path)
-            os.chmod(path, 0o600)
+            make_private(path)
             self._link_servers.append(server)
         logger.info("Link sockets in %s", self.link_dir)
+
+    async def _start_link_loopback(self) -> None:
+        """The link connections as two 127.0.0.1 ports.  Anyone on this
+        machine can reach a port, so each connection must first send the
+        token, which only this user can read (link.json, made private)."""
+        import hmac
+        token = _linkpath.new_token().encode('ascii')
+        ports = {}
+
+        async def guarded(reader, writer, via):
+            try:
+                line = await asyncio.wait_for(reader.readexactly(len(token) + 1),
+                                              LINK_TOKEN_TIMEOUT)
+            except (asyncio.TimeoutError, asyncio.IncompleteReadError, OSError):
+                line = b''
+            if line[-1:] != b'\n' or not hmac.compare_digest(line[:-1], token):
+                logger.warning("Link connection on the %s port without the link token: "
+                               "closed", via)
+                writer.close()
+                return
+            await self._handle_client(reader, writer, via)
+
+        for which, via in (('link', VIA_LINK), ('control', VIA_LINK_CONTROL)):
+            server = await asyncio.start_server(
+                lambda r, w, via=via: guarded(r, w, via), host='127.0.0.1', port=0)
+            ports[which] = server.sockets[0].getsockname()[1]
+            self._link_servers.append(server)
+        self._link_file = _linkpath.write_info(self.link_dir, ports['link'],
+                                               ports['control'], token.decode('ascii'))
+        logger.info("Link ports 127.0.0.1:%d and :%d (token in %s)",
+                    ports['link'], ports['control'], self._link_file)
 
     def stop(self) -> None:
         for s in self._link_servers:
             s.close()
+        if getattr(self, '_link_file', None):
+            try:
+                os.unlink(self._link_file)     # its token dies with this router
+            except OSError:
+                pass
         if self._plugin_server:
             self._plugin_server.close()
         if self._server:

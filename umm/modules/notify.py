@@ -138,9 +138,15 @@ class Settings:
         self.problems: List[str] = []
         if path.exists():
             self.cp.read(path, encoding='utf-8')
-            if os.name == 'posix' and path.stat().st_mode & 0o077:
+            from ..core.private import others_can, fix_hint
+            try:
+                readable = (path.stat().st_mode & 0o077 if os.name == 'posix'
+                            else others_can(path))
+            except OSError:
+                readable = False
+            if readable:
                 self.problems.append(f"{path.name} can be read by other users: it holds "
-                                     f"passwords, so run  chmod 600 {path}")
+                                     f"passwords, so run  {fix_hint(path)}")
         else:
             self.problems.append(f"no settings file {path}: copy notify.conf.example to it, "
                                  f"or open {path.name} on the UMM Manager's Files page")

@@ -161,15 +161,16 @@ class SealTest(unittest.TestCase):
         k = new_key()
         write_key(d / 'seal' / 'x.key', k)
         self.assertEqual(read_key(d / 'seal' / 'x.key'), k)
-        self.assertEqual(stat.S_IMODE(os.stat(d / 'seal' / 'x.key').st_mode), 0o600)
-        self.assertEqual(stat.S_IMODE(os.stat(d / 'seal').st_mode), 0o700)
+        from umm.core.private import others_can       # file modes, or the access list on Windows
+        self.assertEqual(others_can(d / 'seal' / 'x.key'), '')
+        self.assertEqual(others_can(d / 'seal'), '')
         (d / 'umm.conf').write_text('[settings]\nport = 5300\n')
         cfg = umm_ctl.parse_config(d / 'umm.conf')
         self.assertEqual(umm_ctl.cmd_key(cfg, 'new', ['door']), 0)
         self.assertEqual(umm_ctl.cmd_key(cfg, 'new', ['door']), 1)           # exists
         self.assertEqual(umm_ctl.cmd_key(cfg, 'new', ['bad name']), 2)
         self.assertEqual(umm_ctl.cmd_key(cfg, 'list', []), 0)
-        self.assertEqual(stat.S_IMODE(os.stat(d / 'keys').st_mode), 0o700)
+        self.assertEqual(others_can(d / 'keys'), '')
         self.assertEqual(fingerprint(read_key(d / 'keys' / 'seal' / 'door.key')),
                          fingerprint(read_key(d / 'keys' / 'seal' / 'door.key')))
         self.assertEqual(umm_ctl.cmd_key(cfg, 'remove', ['door']), 0)
@@ -252,12 +253,12 @@ class _EndToEnd:
             [sys.executable, '-m', 'umm.modules.parser', '--router', '127.0.0.1', '--port',
              str(self.port), '--mtype', str(MT), '--key', 'door', '--log-opened',
              '--no-color'], cwd=self.dir, env=env, stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL, text=True)
+            stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
         self.procs.append(parser)
         plain = subprocess.Popen(
             [sys.executable, '-m', 'umm.modules.parser', '--router', '127.0.0.1', '--port',
              str(self.port), '--mtype', str(MT), '--no-color'], cwd=self.dir, env=env,
-            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, encoding='utf-8')
         self.procs.append(plain)
         time.sleep(1.5)
         r = subprocess.run([sys.executable, '-m', 'umm.tools.send', '--router', '127.0.0.1',

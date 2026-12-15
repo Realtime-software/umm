@@ -63,7 +63,8 @@ class EnrollFilesTest(unittest.TestCase):
         self.assertFalse(r['new'])
         self.assertEqual(r['count'], 2)
         self.assertEqual(len(I.load_pending(self.pend)), 1)
-        self.assertEqual(stat.S_IMODE(os.stat(self.pend).st_mode), 0o600)
+        from umm.core.private import others_can       # file modes, or the access list on Windows
+        self.assertEqual(others_can(self.pend), '')
         for n in range(I.PENDING_MAX - 1):
             I.add_pending(self.pend, f'd{n}', os.urandom(32), 'l', 'a')
         self.assertIsNone(I.add_pending(self.pend, 'one-too-many', os.urandom(32), 'l', 'a'))

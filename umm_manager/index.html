@@ -496,7 +496,7 @@ function home() {
     <p>${S.mode.mode === 'open' ? '<b>Open</b>: every agent may send everything, and the console is open to your network.'
       : '<b>Restricted</b>: permissions and identities as configured.'}</p>
     ${S.mode.error ? `<div class="why">${esc(S.mode.error)}</div>` : ''}${S.mode.note ? `<div class="why">${esc(S.mode.note)}</div>` : ''}
-    <p class="hint">${S.mode.windows ? 'On Windows UMM works only in Open mode.' : `Set by ${esc(S.mode.variable)} (OPEN or RESTRICTED) when UMM starts.`}</p></div>
+    <p class="hint">${`Set by ${esc(S.mode.variable)} (OPEN or RESTRICTED) when UMM starts.`}</p></div>
   <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>
   ${M && !M.window && !M.webview && M.display ? `<div class="card"><h2>A window of its own</h2>
     <p class="hint">The Manager is in your browser. It can have a window of its own: on the <a class="link" data-go="setup">Setup</a> page, press <b>Install the app window</b>.</p></div>` : ''}`;
@@ -527,8 +527,7 @@ function securityPage() {
   if (!SH) loadShow();
   const m = S.mode, b = busy() ? 'disabled' : '', up = upHere();
   let choose;
-  if (m.windows) choose = '<p><b>Open</b>: the only mode on Windows.</p>';
-  else if (M && M.env_mode) choose = `<p class="hint">Set by <span class="mono">${esc(m.variable)}=${esc(M.env_mode)}</span> where the Manager was started: change it there.</p>`;
+  if (M && M.env_mode) choose = `<p class="hint">Set by <span class="mono">${esc(m.variable)}=${esc(M.env_mode)}</span> where the Manager was started: change it there.</p>`;
   else choose = `<div class="choice">
       <div class="opt ${m.mode === 'restricted' ? 'on' : ''}" data-mode="restricted"><b>Restricted</b><br>
         <span class="hint">Permissions and identities as configured. For a shared or commercial system.</span></div>

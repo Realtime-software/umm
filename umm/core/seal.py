@@ -46,6 +46,8 @@ import struct
 import threading
 import time
 from pathlib import Path
+
+from .private import make_private
 from typing import Dict, Iterable, List, Optional, Tuple
 
 from . import xchacha
@@ -81,11 +83,11 @@ def write_key(path, key: bytes) -> None:
     """Write a sealing key file, readable by its owner only."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    os.chmod(path.parent, 0o700)
+    make_private(path.parent, directory=True)
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='ascii') as f:
         f.write('xchacha20:' + base64.b64encode(key).decode('ascii') + '\n')
-    os.chmod(path, 0o600)
+    make_private(path)
 
 
 def read_key(path) -> bytes:

@@ -186,8 +186,14 @@ email    = anna@example.com
         self.assertEqual(s.recipients['phil']['can'], ['email', 'ntfy', 'sms', 'call'])
         self.assertEqual(s.recipients['anna']['via'], ['email'])     # no call unless listed
         self.assertEqual(s.problems, [])
-        os.chmod(self.conf, 0o644)
-        self.assertIn('chmod 600', notify.Settings(self.conf).problems[0])
+        if sys.platform == 'win32':          # let the Users group read it
+            import subprocess
+            subprocess.run(['icacls', str(self.conf), '/grant', '*S-1-5-32-545:(R)'],
+                           capture_output=True, check=True)
+            self.assertIn('icacls', notify.Settings(self.conf).problems[0])
+        else:
+            os.chmod(self.conf, 0o644)
+            self.assertIn('chmod 600', notify.Settings(self.conf).problems[0])
 
     def test_email_and_ntfy_by_the_usual_ways(self):
         self.n.on_notify(message(to='phil', subject='Radio', text='Australia was mentioned'))

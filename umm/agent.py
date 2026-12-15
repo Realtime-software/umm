@@ -175,6 +175,9 @@ class UMMAgent:
         # A Unix socket path instead of host:port — for agents on the router's
         # own machine, such as link plug-ins on the link control socket.
         self.unix_path: Optional[str] = None
+        # Or the router's link folder and which link connection ('link' or
+        # 'control'): a Unix socket, or on Windows a 127.0.0.1 port and token.
+        self.link_target: Optional[tuple] = None
         self.process_name    = process_name
         self.login           = login
         self.password        = password
@@ -1043,12 +1046,19 @@ class UMMAgent:
     # ── async internals ───────────────────────────────────────────────────────
 
     async def _open_connection(self):
-        """Open the connection: the Unix socket if unix_path is set, else TCP."""
+        """Open the connection: the router's link connection if link_target is
+        set, the Unix socket if unix_path is, else TCP."""
+        if self.link_target:
+            from .core.linkpath import open_async
+            return await open_async(*self.link_target)
         if self.unix_path:
             return await asyncio.open_unix_connection(self.unix_path)
         return await asyncio.open_connection(self.host, self.port)
 
     def _where(self) -> str:
+        if self.link_target:
+            from .core.linkpath import where
+            return where(*self.link_target)
         return self.unix_path or f"{self.host}:{self.port}"
 
     async def _async_connect_and_attach(self,

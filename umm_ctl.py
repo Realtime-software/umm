@@ -647,11 +647,13 @@ class Config:
 
         A private directory beside the pid files; if that path is too long for
         a Unix socket name (about 100 bytes), a per-installation directory in
-        the system temporary folder.  None on Windows (no Unix sockets).
+        the system temporary folder.  On Windows (no Unix sockets) the
+        folder holds link.json instead: the router's link ports and token.
         """
-        if sys.platform == 'win32':
-            return None
         d = str(self.pid_dir / 'link')
+        from umm.core.linkpath import loopback
+        if loopback():
+            return d
         if len(d) + len('/link-control.sock') >= 100:
             import hashlib, tempfile
             tag = hashlib.sha1(str(self.pid_dir.resolve()).encode()).hexdigest()[:10]
@@ -719,10 +721,7 @@ class Config:
         what runs.  Like ssh, warn when they are open to others."""
         import stat as _st
         out: List[str] = []
-        if os.name != 'posix':
-            return out
         root = self.config_files[0].parent if self.config_files else Path(__file__).parent
-        me = os.getuid()
         checks = [(Path(f), 'config') for f in self.config_files]
         checks += [(root / 'identities.conf', 'identities'), (root / 'keys', 'keydir'),
                    (root, 'folder')]
@@ -732,6 +731,9 @@ class Config:
         sd = kd / 'seal'
         if sd.is_dir():
             checks += [(sd, 'keydir')] + [(k, 'key') for k in sorted(sd.glob('*.key'))]
+        if os.name != 'posix':
+            return out + self._file_issues_windows(root, checks)
+        me = os.getuid()
         for path, kind in checks:
             try:
                 st = os.stat(path)
@@ -751,6 +753,30 @@ class Config:
                            f"(chmod 600 {path})")
             if kind == 'keydir' and mode & 0o077:
                 out.append(f"WARN   keys/ can be read by others (chmod 700 {path})")
+        return out
+
+    @staticmethod
+    def _file_issues_windows(root: Path, checks) -> List[str]:
+        """As _file_issues, from each file's access list (Windows)."""
+        from umm.core.private import others_can, fix_hint
+        out: List[str] = []
+        for path, kind in checks:
+            if not path.exists():
+                continue
+            try:
+                can = others_can(path)
+            except OSError:
+                continue
+            name = path.name if path != root else f"the project folder {path}"
+            folder = kind in ('keydir', 'folder')
+            if can == 'write':
+                out.append(f"WARN   {name} can be changed by other users of this computer "
+                           f"- anyone who can edit it controls this system "
+                           f"({fix_hint(path, folder)})")
+            elif can == 'read' and kind in ('key', 'keydir'):
+                what = 'keys\\' if kind == 'keydir' else f"{name} (a private key)"
+                out.append(f"WARN   {what} can be read by other users of this computer "
+                           f"({fix_hint(path, kind == 'keydir')})")
         return out
 
     def _identity_issues(self) -> List[str]:
@@ -861,8 +887,6 @@ class Config:
             if ignored:
                 out.append(f"WARN   Open mode: {', '.join(ignored)} present but not enforced "
                            f"({MODE_VAR}=RESTRICTED enforces them again)")
-            if _is_windows():
-                out.append(f"WARN   {WINDOWS_OPEN_ONLY}")
         else:
             if self.console_password:
                 out.append("WARN   console_password is set but only used in Open mode "
@@ -1415,8 +1439,6 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     return cfg
 
 
-WINDOWS_OPEN_ONLY = ("On Windows UMM works only in Open mode: Restricted mode needs Unix "
-                     "sockets, which Windows lacks.")
 
 
 def _console_password_file(cfg: 'Config') -> Optional[str]:
@@ -1433,6 +1455,8 @@ def _console_password_file(cfg: 'Config') -> Optional[str]:
     fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         f.write(cfg.console_password + '\n')
+    from umm.core.private import make_private
+    make_private(path)
     return str(path)
 
 
@@ -1468,10 +1492,9 @@ def _settle_mode(cfg: 'Config') -> None:
     """The mode and the settings whose defaults depend on it (design §11).
 
     The environment variable UMM_RESTRICTED_MODE says it: OPEN or RESTRICTED
-    (any case).  Not set, or anything else, is RESTRICTED - except on Windows,
-    which can only run Open: there not set means OPEN, and RESTRICTED is an
-    error rather than quietly running Open.  gui_host, when not given, is
-    'all' in Open mode and 'localhost' in Restricted.
+    (any case).  Not set, or anything else, is RESTRICTED, on every system.
+    gui_host, when not given, is 'all' in Open mode and 'localhost' in
+    Restricted.
     """
     raw = os.environ.get(MODE_VAR, '').strip()
     value = raw.lower()
@@ -1479,10 +1502,8 @@ def _settle_mode(cfg: 'Config') -> None:
         if raw:
             cfg.mode_note = (f"{MODE_VAR}={raw} is neither OPEN nor RESTRICTED: "
                              f"ignored")
-        value = 'open' if _is_windows() else 'restricted'
+        value = 'restricted'
     cfg.mode = value
-    if cfg.mode == 'restricted' and _is_windows():
-        cfg.mode_error = (WINDOWS_OPEN_ONLY + f" Remove {MODE_VAR}: Windows needs nothing set.")
     if not cfg.gui_host_set:
         cfg.gui_host = 'all' if cfg.mode == 'open' else 'localhost'
 
@@ -2141,6 +2162,12 @@ while True:
         if agent.status() == 'running':
             ok(f"{agent.display_name} started (PID {agent.pid})")
             self._log(agent.display_name, f"Started OK (PID {agent.pid})")
+            return True
+        elif agent.state()['state'] == 'finished':
+            # a one-shot agent (a database setup, say) that did its job and
+            # ended with code 0: done, not a failure
+            ok(f"{agent.display_name} ran and finished")
+            self._log(agent.display_name, "Finished (exit code 0)")
             return True
         else:
             err(f"{agent.display_name} exited immediately — check log: {log_file}")
@@ -4611,10 +4638,6 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     # (install what is missing, build what is not built, rebuild nothing):
     # for the UMM Manager, which has no terminal to ask in
     defaults = '--defaults' in extra and not yes
-    if _is_windows():
-        warn(WINDOWS_OPEN_ONLY)
-        info("Open mode: every agent may send everything, and the web console is open "
-             "to your network (runumm console-password gives it a password).")
     if target == 'whisper':
         r = _setup_whisper(cfg, yes, '--check' in extra)
         return 0 if r == WHISPER_DECLINED else r
@@ -5366,8 +5389,6 @@ def _mode_lines(cfg: Config) -> List[str]:
     ignored = cfg.ignored_in_open()
     if ignored:
         out.append(f"          {', '.join(ignored)} present, not enforced: Open mode")
-    if _is_windows():
-        out.append(f"          {WINDOWS_OPEN_ONLY}")
     return out
 
 
@@ -5383,9 +5404,6 @@ def cmd_mode(cfg: Config, target: Optional[str]) -> int:
     for line in _mode_lines(cfg):
         print(f"  {line}")
     print()
-    if _is_windows():
-        # nothing to set: Open is the only mode, and the default, here
-        return 0 if not cfg.mode_error else 1
     if target is not None:
         want = target.strip().upper()
         if want not in ('OPEN', 'RESTRICTED'):
@@ -5396,8 +5414,12 @@ def cmd_mode(cfg: Config, target: Optional[str]) -> int:
     else:
         info("To change it, set the environment variable and restart UMM:")
         want = 'RESTRICTED' if cfg.mode == 'open' else 'OPEN'
-    print(f"    export {MODE_VAR}={want}     (add it to ~/.zshrc or ~/.bashrc to keep it)")
-    print("    ./runumm restart")
+    if _is_windows():
+        print(f"    set {MODE_VAR}={want}        (this window only)")
+        print(f"    setx {MODE_VAR} {want}       (kept, for windows opened later)")
+    else:
+        print(f"    export {MODE_VAR}={want}     (add it to ~/.zshrc or ~/.bashrc to keep it)")
+    print("    runumm restart" if _is_windows() else "    ./runumm restart")
     print()
     return 0
 
@@ -5451,7 +5473,7 @@ def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
     Sealing keys (security stage 4): 32 random bytes in keys/seal/NAME.key,
     this user only.  Give a copy to each agent that should read fields sealed
     with it (--key NAME); never part of a release."""
-    from umm.core import seal as _s
+    from umm.core import seal as _s, private as _private
     root = cfg.config_files[0].parent if cfg.config_files else Path(__file__).resolve().parent
     kd = root / 'keys' / 'seal'
 
@@ -5486,6 +5508,7 @@ def cmd_key(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
             return 1
         key = _s.new_key()
         os.makedirs(root / 'keys', mode=0o700, exist_ok=True)
+        _private.make_private(root / 'keys', directory=True)
         _s.write_key(path, key)
         ok(f"Sealing key '{a.name}' ({_s.fingerprint(key)}) in {path}")
         info("Copy it to keys/seal/ on each machine whose agents should read it, and "
@@ -5520,7 +5543,7 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
     tier.  Both stay on this installation — they are not part of a release.
     """
     import argparse as _ap
-    from umm.core import identity as _id, ed25519 as _ed
+    from umm.core import identity as _id, ed25519 as _ed, private as _private
     root = cfg.config_files[0].parent if cfg.config_files else Path(__file__).resolve().parent
     conf, keydir = root / 'identities.conf', root / 'keys'
 
@@ -5619,6 +5642,7 @@ def cmd_identity(cfg: Config, sub: Optional[str], rest: List[str]) -> int:
         seed = _ed.new_seed()
         keyfile = keydir / f'{a.name}.key'
         os.makedirs(keydir, mode=0o700, exist_ok=True)
+        _private.make_private(keydir, directory=True)
         _id.write_key(keyfile, seed)
         _id.add_identity(conf, _id.Identity(a.name, _ed.public_key(seed), a.tier))
         ok(f"Identity '{a.name}' ({a.tier}) added to {conf.name}")

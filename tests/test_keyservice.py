@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import struct
 import subprocess
+import os
 import sys
 import tempfile
 import time
@@ -76,7 +77,7 @@ class GrantsTest(unittest.TestCase):
         self.assertFalse(KS.entitled(g, 'vault', 'panel', 'authenticated'))
         self.assertTrue(KS.entitled(g, 'vault', 'ops', 'privileged'))
         f = Path(tempfile.mkdtemp()) / 'grants'
-        f.write_text(KS.compiled(g))
+        f.write_text(KS.compiled(g), encoding='utf-8')   # as runumm writes it
         self.assertEqual(KS.load_grants(f), g)
         for bad in ([('door', '')], [('door', '@root')], [('bad name', 'x')]):
             with self.assertRaises(ValueError):
@@ -113,7 +114,8 @@ class _ServiceTest:
             write_key(self.dir / 'keys' / 'seal' / f'{n}.key', k)
         grants = self.dir / 'grants'
         grants.write_text(KS.compiled({'door': ['panel'], 'gauge': ['@authenticated'],
-                                       'vault': ['@privileged'], 'missing': ['panel']}))
+                                       'vault': ['@privileged'], 'missing': ['panel']}),
+                          encoding='utf-8')
         self.procs, self.agents = [], []
         lk = str(self.dir / 'lk')
         self.port = free_port()
@@ -126,7 +128,8 @@ class _ServiceTest:
         self.assertTrue(wait_listening(self.lport))
         self.spawn([sys.executable, '-m', 'umm.modules.keyservice', '--router', '127.0.0.1',
                     '--port', str(self.port), '--grants', str(grants)], cwd=self.dir,
-                   env={'PYTHONPATH': str(ROOT), 'PATH': '/usr/bin:/bin'})
+                   env=({**os.environ, 'PYTHONPATH': str(ROOT)} if sys.platform == 'win32'
+                        else {'PYTHONPATH': str(ROOT), 'PATH': '/usr/bin:/bin'}))
         time.sleep(1.5)
 
     def spawn(self, cmd, cwd=None, env=None):

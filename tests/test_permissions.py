@@ -74,7 +74,7 @@ class RulesTest(unittest.TestCase):
         p = parse_section([('default', 'authenticated'), ('700,1-2', 'privileged'),
                            ('12', 'open')])
         f = Path(tempfile.mkdtemp()) / 'permissions'
-        f.write_text(p.compiled())
+        f.write_text(p.compiled(), encoding='utf-8')     # as runumm writes it
         q = Permissions.load(f)
         self.assertEqual(q.default, 'authenticated')
         self.assertEqual([(r.mtype, r.lo, r.hi, r.tier) for r in q.rules],

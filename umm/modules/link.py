@@ -96,6 +96,7 @@ from ..cli import standard_parser, parse_standard, apply_permanent
 from ..core.messages import MType, UMMSubType
 from ..core.tlv import TLV, TLV_ATTID, TLV_STRING, TLV_JSON, TLV_MSG, decode_all
 from ..core import identity as idmod
+from ..core import linkpath
 from ..core.ed25519 import verify as ed_verify
 from ..core.identity import (CHALLENGE_LEN, META_CHALLENGE, META_ENROLL, META_PROOF,
                              Identity, check_proof, load_identities, proof_message)
@@ -298,12 +299,10 @@ class Connection:
 
     def run(self) -> None:
         try:
-            if self.relay.link_socket:
-                # The router's link socket: it knows the device came through
-                # a link plug-in, and will accept facts about it.
-                self.router = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                self.router.settimeout(10)
-                self.router.connect(self.relay.link_socket)
+            if self.relay.link_dir:
+                # The router's link connection: it knows the device came
+                # through a link plug-in, and will accept facts about it.
+                self.router = linkpath.connect_sync(self.relay.link_dir, 'link', 10)
             else:
                 self.router = socket.create_connection((self.relay.host, self.relay.port),
                                                        timeout=10)
@@ -467,13 +466,11 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
         # The router's link sockets, if we were given its link directory:
         # devices go through link.sock, and this agent attaches on
         # link-control.sock so the router accepts our facts.
-        self.link_socket: Optional[str] = None
-        if args.link_dir:
-            if not hasattr(socket, 'AF_UNIX'):
-                raise ValueError("--link-dir needs Unix sockets, which this platform lacks")
-            self.link_socket = os.path.join(args.link_dir, 'link.sock')
-            self.agent.unix_path = os.path.join(args.link_dir, 'link-control.sock')
-        self.router_where = self.link_socket or f"{self.host}:{self.port}"
+        self.link_dir: Optional[str] = args.link_dir or None
+        if self.link_dir:
+            self.agent.link_target = (self.link_dir, 'control')
+        self.router_where = (linkpath.where(self.link_dir, 'link') if self.link_dir
+                             else f"{self.host}:{self.port}")
 
     @staticmethod
     def _load_allow(path: str) -> set:
@@ -508,7 +505,7 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
             threading.Thread(target=self._accept, args=(link,), daemon=True).start()
         logger.info("umm_link on mtype %d: %s -> router %s%s%s", self.mtype,
                     ', '.join(l.describe() for l in self.links), self.router_where,
-                    '' if self.link_socket else ' (no --link-dir: facts are not recorded)',
+                    '' if self.link_dir else ' (no --link-dir: facts are not recorded)',
                     '' if self.allow is None else f" ({len(self.allow)} allowed device(s))")
         print("listening: " + ' '.join(l.bound for l in self.links), flush=True)
 
@@ -550,7 +547,7 @@ class Relay(VersionMixin, ShutdownMixin, HeartbeatMixin):
 
     def _facts(self, conn: Connection) -> None:
         """Tell the router what we know about the device (AttachFacts, UMM 116)."""
-        if not self.link_socket:
+        if not self.link_dir:
             return
         facts = [f"link={conn.link.bound}", f"address={conn.address}"]
         if conn.identity:

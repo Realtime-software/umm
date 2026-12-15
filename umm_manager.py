@@ -263,8 +263,6 @@ class Runumm:
         if ENV_MODE:
             raise ValueError(f"{MODE_VAR}={ENV_MODE} where the Manager was started: "
                              "change it there")
-        if sys.platform == 'win32':
-            raise ValueError("On Windows UMM works only in Open mode")
         save_prefs(mode=mode)
         with self._lock:
             self._status = None
@@ -350,9 +348,10 @@ class Runumm:
     @staticmethod
     def _private(path: Path) -> None:
         """A NAME.local.conf made here may hold passwords: only its owner reads it."""
-        if os.name == 'posix' and path.name.endswith('.local.conf'):
+        if path.name.endswith('.local.conf'):
             try:
-                path.chmod(0o600)
+                from umm.core.private import make_private
+                make_private(path)
             except OSError:
                 pass
 
@@ -1548,6 +1547,11 @@ def note_manager(folder: Path, port: int, token: str) -> Path:
     fd = os.open(str(note), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump({'pid': os.getpid(), 'port': port, 'token': token, 'code': code_stamp()}, f)
+    try:
+        from umm.core.private import make_private
+        make_private(note)                 # the token lets anyone drive the Manager
+    except OSError:
+        pass
     return note
 
 
