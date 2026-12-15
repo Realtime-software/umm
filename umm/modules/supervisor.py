@@ -145,9 +145,9 @@ ST_UNWATCH       = 109   # C→Sup: Char(name)
 ST_AGENT_LOST    = -104  # Sup→*: Char(name) Char(why)
 ST_AGENT_BACK    = -105  # Sup→*: Char(name)
 
-# Heartbeat uses channel=HEARTBEAT (4) with mtype=UMM, not negative mtype=-4
-CH_HEARTBEAT     = int(Channel.HEARTBEAT)         # channel 4
-MT_HEARTBEAT     = int(MType.UMM)                 # mtype 1 on channel 4
+# Heartbeat uses channel=HEARTBEAT (5) with mtype=UMM, not negative mtype=-4
+CH_HEARTBEAT     = int(Channel.HEARTBEAT)         # channel 5
+MT_HEARTBEAT     = int(MType.UMM)                 # mtype 1 on channel 5
 HB_PING          = int(HeartbeatSubType.PING)     #  1  supervisor → agent
 HB_PONG          = int(HeartbeatSubType.PONG)     #  2  agent → supervisor
 

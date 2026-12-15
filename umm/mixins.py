@@ -572,7 +572,7 @@ class HeartbeatMixin:
 
         HB_PING = int(_HB.PING)   #  1
         HB_PONG = int(_HB.PONG)   #  2
-        CH_HB   = int(_CH.HEARTBEAT)  # channel 4
+        CH_HB   = int(_CH.HEARTBEAT)  # channel 5
 
         def on_ping(msg) -> None:
             """Echo the sequence number back as a pong."""
