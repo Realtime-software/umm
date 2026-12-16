@@ -9,7 +9,7 @@ description = "Universal Message Manager — typed publish/subscribe middleware"
 readme = "README.md"
 license = { text = "BUSL-1.1" }   # see LICENSE; commercial licence for revenue-generating production use
 authors = [
-    { name = "Phil Braham", email = "phil@braham.net" },
+    { name = "Phil Braham", email = "realtime@gmail.com" },
 ]
 keywords = ["middleware", "publish-subscribe", "messaging", "manufacturing", "iot"]
 classifiers = [

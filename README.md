@@ -8,10 +8,23 @@ supervisor, parser, database, feed, inter-router bridge), a web console, two wor
 demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
 C implementation of the router and client library.
 
-This is release 1.3.7 (`./runumm version` shows it); [WHATS_NEW.md](WHATS_NEW.md) lists
+## Download
+
+**Most people should download UMM from the website, not from here:**
+**https://umm.braham.net/download/**
+
+The website has the packaged release (`UMMProject-<version>.zip`) with the UMM Manager
+ready to run, and the manuals as PDFs. This repository holds the same source, for
+reading the code, following changes and reporting problems. To run from a clone,
+follow "Getting started" below from step 2.
+
+`./runumm version` shows which release you have; [WHATS_NEW.md](WHATS_NEW.md) lists
 what each release changes.
 
-The manuals are a separate download, **Manuals.zip**, alongside this project, as PDFs:
+UMM is free for personal, hobby, teaching, research and open source use; commercial
+production use needs a licence (see [Licence](#licence)).
+
+The manuals are a separate download, **Manuals.zip**, on the same page, as PDFs:
 
 - **UMM Manager Guide** (`UMM_Manager_Guide.pdf`) - installing, running and configuring UMM with the UMM Manager: a first session, the demos, multiple machines, bridges, troubleshooting.
 - **runumm Reference** (`UMM_runumm_Reference.pdf`) - the `runumm` command the Manager runs: every command and option, a machine with no screen, a service, scripts, the tests.
