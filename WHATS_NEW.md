@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released
+## 1.6.1 - 17 December 2026
 
 - umm_system (mtype 26), a new standard agent: answers questions about
   its machine, the same on macOS, Linux, the Pi and Windows, with nothing
@@ -28,12 +28,11 @@ UMM Manager Guide, section 1.4, has the details.
   file's kind, as for .conf and .allow; before, nothing happened.
 - diskspace.u asks umm_system instead of running df, so it runs unchanged
   on every system, and chooses that system's sound by asking System,Info.
-
 - umm_cmd works on Windows: command lines run with PowerShell (pwsh if
   installed), | umm_ms works through bin\umm_ms.cmd, and Kill and time
   limits end the whole pipeline. --shell takes powershell, pwsh or cmd.
   cmd.allow has PowerShell lines for Windows, including the free space on
-  C: for diskspace.u. bin\umm_cmd.cmd starts umm_cmd by hand.
+  C:. bin\umm_cmd.cmd starts umm_cmd by hand.
 
 ## 1.6.0 - 17 December 2026
 
