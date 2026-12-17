@@ -151,7 +151,7 @@ def mtype_range_description(mtype: int) -> str:
 # hold their defaults: so a capability that does not use them is exactly what
 # it was before, and what the C router and older agents send.
 _OPTIONAL_EMPTY = {'meta': 0, 'default': None, 'choices': [], 'minimum': None,
-                   'maximum': None, 'gui_panel': ''}
+                   'maximum': None, 'gui_panel': '', 'most': 0}
 
 
 def compact(value):
@@ -184,6 +184,9 @@ class TLVSpec:
     choices:     List[str] = field(default_factory=list)
     minimum:     Optional[float] = None
     maximum:     Optional[float] = None
+    # repeated: how many times it may be given at most (0: no limit).  A
+    # form offers "+ another" for a repeated field, up to this many boxes.
+    most:        int       = 0
 
 
 @dataclass

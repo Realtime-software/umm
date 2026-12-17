@@ -361,12 +361,13 @@ def capability(mtype: int, name: str):
                         input_tlvs=[
                 T(8, 'Char', 'The message.', meta=CHAR_META_TEXT),
                 T(8, 'Char', 'A title.', meta=CHAR_META_SUBJECT, required=False),
-                T(8, 'Char', 'A button: give up to three, the first the default '
-                             '(none: OK).', meta=CHAR_META_BUTTON, required=False),
+                T(8, 'Char', 'A button: up to three, one per box, the first the default '
+                             '(none: OK).', meta=CHAR_META_BUTTON, required=False,
+                  repeated=True, most=MAX_BUTTONS),
                 T(8, 'Char', 'A box to type in, starting with this text ("" for empty).',
                   meta=CHAR_META_BOX, required=False),
                 T(8, 'Char', 'An icon: info, warning or stop.', meta=CHAR_META_ICON,
-                  required=False),
+                  required=False, choices=['info', 'warning', 'stop']),
                 T(2, 'Int', 'Seconds before it gives up and closes (0: never).',
                   meta=INT_META_TIMEOUT, required=False, minimum=0, maximum=MAX_TIMEOUT)],
                         response_subtype=ST_ANSWER),

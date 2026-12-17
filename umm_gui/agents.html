@@ -64,6 +64,7 @@ h1{font-size:17px;font-weight:600;margin-bottom:2px}
 .field input,.field select,.field textarea{width:100%;padding:5px 8px;border:0.5px solid var(--border2);border-radius:6px;background:var(--surface);color:var(--text);font-size:12px;font-family:inherit;outline:none}
 .field textarea{font-family:var(--mono);font-size:11.5px;resize:vertical;min-height:52px}
 .field input.mono{font-family:var(--mono)}
+.field a.another{display:inline-block;margin-top:3px;font-size:11px;color:var(--accent);text-decoration:none}
 .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent)}
 .fr{display:flex;gap:8px;flex-wrap:wrap}.fr .field{flex:1;min-width:90px}
 .btn{padding:5px 12px;border-radius:6px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;font-family:inherit}
@@ -736,6 +737,24 @@ function subtypeForm(ctx, st) {
     }
     f.appendChild(input); card.appendChild(f);
     inputs.push({t, type, label, input});
+    // A field that may be given more than once: "+ another" adds a box
+    // under it (up to t.most, if it says), and each filled box is a field.
+    if (t.repeated && input.tagName === 'INPUT') {
+      const more = h(`<a href="#" class="another">+ another</a>`);
+      const count = () => inputs.filter(x => x.t === t).length;
+      more.onclick = e => {
+        e.preventDefault();
+        const box = h(`<input class="mono" placeholder="${esc(TYPE_HINT[type] || '')}">`);
+        box.style.marginTop = '4px';
+        f.insertBefore(box, more);
+        let at = 0;                                  // after this field's last box
+        inputs.forEach((x, k) => { if (x.t === t) at = k + 1; });
+        inputs.splice(at, 0, {t, type, label, input: box, extra: true});
+        box.focus();
+        if (t.most && count() >= t.most) more.hidden = true;
+      };
+      f.appendChild(more);
+    }
   });
   const line = h('<div class="line" hidden></div>');
   const row = h('<div class="br"><button class="btn p">Send</button><span class="res"></span></div>');
@@ -746,7 +765,7 @@ function subtypeForm(ctx, st) {
     for (const {t, type, label, input} of inputs) {
       const v = input.value;
       if (!v.trim()) {
-        if (t.required) return ctx.result(res, {ok: false, msg: `${t.description || label} is needed`});
+        if (t.required && !inputs.some(x => x.t === t && x.input.value.trim())) return ctx.result(res, {ok: false, msg: `${t.description || label} is needed`});
         continue;
       }
       const n = Number(v);

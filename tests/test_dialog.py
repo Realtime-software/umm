@@ -170,5 +170,17 @@ class QueueTest(unittest.TestCase):
         d.stop()
 
 
+
+class CapabilityTest(unittest.TestCase):
+    def test_buttons_repeat_up_to_three_and_icons_are_a_choice(self):
+        import json
+        cap = json.loads(dialog.capability(25, 'umm_dialog').to_json())
+        fields = {t['meta']: t for t in cap['subtypes'][0]['input_tlvs']}
+        self.assertTrue(fields[14]['repeated'])
+        self.assertEqual(fields[14]['most'], 3)
+        self.assertEqual(fields[16]['choices'], ['info', 'warning', 'stop'])
+        self.assertNotIn('most', fields[11])          # left out when it is 0
+
+
 if __name__ == '__main__':
     unittest.main()

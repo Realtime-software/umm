@@ -63,6 +63,10 @@ UMM Manager Guide, section 1.4, has the details.
   from the speaker. cmd.allow allows its df command. Worked Examples,
   section 6.5.
 - umm_dialog windows say when their Alert was sent, under the message.
+- Agents page forms: a field that may be given more than once has a
+  + another link, adding a box for each (up to the agent's limit), so
+  Dialog's Alert form takes its three buttons one per box. Capabilities
+  can give a repeated field's limit (most). Dialog's icon is a list.
 
 ## 1.5.0 - 13 December 2026
 
