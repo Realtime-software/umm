@@ -67,6 +67,8 @@ h1{font-size:17px;font-weight:600;margin-bottom:2px}
 .field a.another{display:inline-block;margin-top:3px;font-size:11px;color:var(--accent);text-decoration:none}
 .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--accent)}
 .fr{display:flex;gap:8px;flex-wrap:wrap}.fr .field{flex:1;min-width:90px}
+/* side by side, the boxes line up even when one label wraps onto two lines */
+.fr .field{display:flex;flex-direction:column;justify-content:flex-end}
 .btn{padding:5px 12px;border-radius:6px;border:0.5px solid var(--border2);background:var(--surface);color:var(--text);font-size:12px;cursor:pointer;font-family:inherit}
 .btn:hover{background:var(--surface2)}
 .btn:focus-visible,.ag:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
