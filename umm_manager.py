@@ -203,6 +203,22 @@ def console_python(exe: str = sys.executable) -> str:
     return exe
 
 
+
+def open_in_editor(path, launch=subprocess.Popen, startfile=None) -> None:
+    """A text file in the user's own text editor.  On Windows, the editor
+    set for its kind of file; .conf and .allow have none, so Notepad,
+    which every Windows has."""
+    if sys.platform == 'win32':
+        startfile = startfile or os.startfile          # type: ignore[attr-defined]
+        try:
+            startfile(str(path), 'edit')
+        except OSError:                                 # no editor for this kind
+            launch(['notepad.exe', str(path)])
+    elif sys.platform == 'darwin':
+        launch(['open', '-t', str(path)])
+    else:
+        launch(['xdg-open', str(path)])
+
 class Runumm:
     """runumm for one UMM folder: --json reads, and one action at a time."""
 
@@ -281,12 +297,7 @@ class Runumm:
         if not path.exists():
             path.write_text("# This machine's settings, laid over umm.conf "
                             "(umm.local.conf.example has examples).\n", encoding='utf-8')
-        if sys.platform == 'win32':
-            os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
-        elif sys.platform == 'darwin':
-            launch(['open', '-t', str(path)])
-        else:
-            launch(['xdg-open', str(path)])
+        open_in_editor(path, launch)
         return {'file': str(path)}
 
     # -- the configuration files, edited on the Files page --------------------
@@ -486,12 +497,7 @@ class Runumm:
         if not path.exists():
             path.write_text(self._start_text(name), encoding='utf-8')
             self._private(path)
-        if sys.platform == 'win32':
-            os.startfile(str(path), 'edit')       # type: ignore[attr-defined]
-        elif sys.platform == 'darwin':
-            launch(['open', '-t', str(path)])
-        else:
-            launch(['xdg-open', str(path)])
+        open_in_editor(path, launch)
         return {'file': str(path)}
 
     def json(self, what: str, timeout: float = 30) -> dict:

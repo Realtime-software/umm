@@ -42,6 +42,12 @@ from test_slow_subscriber import _RouterThread, _wait_until       # noqa: E402
 
 MS, CMD = 16, 17
 BIN = os.path.join(ROOT, 'bin')
+WINDOWS = os.name == 'nt'
+
+
+def tool(name: str) -> str:
+    """bin/umm_ms or bin/umm_cmd, or their .cmd twins on Windows."""
+    return os.path.join(BIN, name + ('.cmd' if WINDOWS else ''))
 
 
 def fields(msg) -> list:
@@ -66,10 +72,13 @@ class _Base(unittest.TestCase):
         self.rt = _RouterThread()
         self.rt.start()
         self.env = dict(os.environ, UMM_ROUTER=f'127.0.0.1:{self.rt.port}',
-                        PYTHONPATH=ROOT, UMM_NODE='testnode')
+                        PYTHONPATH=ROOT, UMM_NODE='testnode', UMM_PYTHON=sys.executable)
 
     def tearDown(self):
         for p in self.procs:
+            if WINDOWS:     # the .cmd's Python too, not only cmd.exe
+                subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)],
+                               capture_output=True)
             if p.poll() is None:
                 p.terminate()
                 try:
@@ -98,7 +107,7 @@ class _Base(unittest.TestCase):
         return got
 
     def ms(self, data: bytes, *args, env=None):
-        p = subprocess.run([os.path.join(BIN, 'umm_ms')] + list(args), input=data,
+        p = subprocess.run([tool('umm_ms')] + list(args), input=data,
                            env=env or self.env, timeout=20, capture_output=True)
         self.assertEqual(p.returncode, 0, p.stderr.decode())
         return p
@@ -127,13 +136,13 @@ class UmmMsTest(_Base):
         # Inside a command, umm_cmd says its mtype; umm_ms must not use it,
         # or its Lines would read as Run commands.
         env = dict(self.env, UMM_CMD_TYPE='9300')
-        p = subprocess.run([os.path.join(BIN, 'umm_ms'), '--type', '9300'], input=b'x\n',
+        p = subprocess.run([tool('umm_ms'), '--type', '9300'], input=b'x\n',
                            env=env, timeout=20, capture_output=True)
         self.assertEqual(p.returncode, 2)
         self.assertIn(b'mtype of its own', p.stderr)
 
     def test_abbreviated_option_is_an_error(self):
-        p = subprocess.run([os.path.join(BIN, 'umm_ms'), '--ty', '9300'], input=b'',
+        p = subprocess.run([tool('umm_ms'), '--ty', '9300'], input=b'',
                            env=self.env, timeout=20, capture_output=True)
         self.assertNotEqual(p.returncode, 0)
 
@@ -200,12 +209,12 @@ class AllowListTest(unittest.TestCase):
             self.assertFalse(a.permits(bad), bad)
 
 
-class UmmCmdTest(_Base):
+class _CmdBase(_Base):
 
     def start_cmd(self, *args, router=None, name='Cmd'):
         r = router or self.rt
         env = dict(self.env, UMM_ROUTER=f'127.0.0.1:{r.port}')
-        p = subprocess.Popen([os.path.join(BIN, 'umm_cmd'), '--name', name] + list(args),
+        p = subprocess.Popen([tool('umm_cmd'), '--name', name] + list(args),
                              env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         self.procs.append(p)
         self.assertTrue(_wait_until(lambda: name in r.attached_names() or p.poll() is not None, 10),
@@ -225,10 +234,14 @@ class UmmCmdTest(_Base):
     def replies(self, agent, mtype=CMD, channel=1):
         return {st: self.watch(agent, mtype, st, channel) for st in (102, 103, 104)}
 
+
+@unittest.skipIf(WINDOWS, 'Unix shell commands: WindowsCmdTest covers Windows')
+class UmmCmdTest(_CmdBase):
+
     # ── starting ──────────────────────────────────────────────────────────────
 
     def test_refuses_to_start_without_a_safety_choice(self):
-        p = subprocess.run([os.path.join(BIN, 'umm_cmd')], env=self.env,
+        p = subprocess.run([tool('umm_cmd')], env=self.env,
                            timeout=20, capture_output=True)
         self.assertNotEqual(p.returncode, 0)
         self.assertIn(b'--allow', p.stderr)
@@ -251,6 +264,23 @@ class UmmCmdTest(_Base):
         self.assertTrue(_wait_until(lambda: len(lines) == 2, 3))
         self.assertEqual([fields(m) for m in lines],
                          [[7, 1, 'one', source], [7, 2, 'two', source]])
+
+    def test_run_without_a_request_id(self):
+        # the id is made up by umm_cmd and sent back in Started, Exit and
+        # umm_ms's Lines
+        from umm.core.tlv import TLV
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.3)
+        w.send(CMD, 101, [TLV(type_id=TLV_STRING, value=b"printf 'hi\\n' | umm_ms\x00")])
+        self.assertTrue(_wait_until(lambda: r[103], 10), r[104] and fields(r[104][0]))
+        rid = fields(r[102][0])[0]
+        self.assertGreater(rid, 0)
+        self.assertEqual(fields(r[103][0])[0], rid)
+        self.assertTrue(_wait_until(lambda: lines, 3))
+        self.assertEqual(fields(lines[0])[:3], [rid, 1, 'hi'])
 
     def test_exit_code_and_stderr(self):
         self.start_cmd('--allow-any')
@@ -393,9 +423,66 @@ class UmmCmdTest(_Base):
         self.assertEqual(fields(exits[0])[0], 11)
 
     def test_old_from_router_option_is_accepted(self):
-        p = subprocess.run([os.path.join(BIN, 'umm_cmd'), '--allow-any', '--from-router', '1.1',
+        p = subprocess.run([tool('umm_cmd'), '--allow-any', '--from-router', '1.1',
                             '--help'], env=self.env, capture_output=True, text=True, timeout=20)
         self.assertEqual(p.returncode, 0)
+
+
+
+@unittest.skipUnless(WINDOWS, 'PowerShell command lines: Windows only')
+class WindowsCmdTest(_CmdBase):
+    """umm_cmd on Windows: command lines run with PowerShell, | umm_ms finds
+    bin\\umm_ms.cmd, and Kill ends the whole pipeline."""
+
+    def test_run_pipe_into_umm_ms(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.3)
+        self.run_cmd(w, 7, "'one', 'two' | umm_ms")
+        self.assertTrue(_wait_until(lambda: r[103], 20), "no Exit")
+        self.assertEqual(fields(r[103][0])[2], 0)
+        self.assertTrue(_wait_until(lambda: len(lines) == 2, 5))
+        self.assertEqual([fields(m)[2] for m in lines], ['one', 'two'])
+
+    def test_exit_code_and_stderr(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 1, "[Console]::Error.WriteLine('oops'); exit 3")
+        self.assertTrue(_wait_until(lambda: r[103], 20))
+        _rid, _ref, code, err, _from = fields(r[103][0])
+        self.assertEqual(code, 3)
+        self.assertIn('oops', err)
+
+    def test_kill(self):
+        self.start_cmd('--allow-any')
+        w = self.agent()
+        r = self.replies(w)
+        time.sleep(0.3)
+        self.run_cmd(w, 9, 'Start-Sleep 30')
+        self.assertTrue(_wait_until(lambda: r[102], 20))
+        t0 = time.time()
+        w.send(CMD, 105, [IntType().make_tlv(9)])
+        self.assertTrue(_wait_until(lambda: r[103], 10), "Kill did not end the command")
+        self.assertLess(time.time() - t0, 10)
+
+    def test_shipped_allow_file_disk_space(self):
+        self.start_cmd('--allow-file', os.path.join(ROOT, 'cmd.allow'))
+        w = self.agent()
+        r = self.replies(w)
+        lines = self.watch(w, MS, 101)
+        time.sleep(0.3)
+        self.run_cmd(w, 5, '[int]((Get-PSDrive C).Free/1MB) | umm_ms')
+        self.assertTrue(_wait_until(lambda: r[103], 20), r)
+        self.assertEqual(fields(r[103][0])[2], 0)
+        self.assertTrue(_wait_until(lambda: lines, 5))
+        self.assertGreater(int(fields(lines[0])[2]), 0)        # MB free on C:
+        self.run_cmd(w, 6, 'Get-Process; Remove-Item x | umm_ms')
+        self.assertTrue(_wait_until(lambda: r[104], 10))
+        self.assertIn('not allowed', fields(r[104][0])[2])
 
 
 if __name__ == '__main__':

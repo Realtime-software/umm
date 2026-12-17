@@ -12,7 +12,8 @@ returned by piping it into umm_ms::
 
 Messages (mtype 17 by default; ``--type`` moves it):
 
-    101 Run      in   Int request_id · Char command · [Int timeout seconds]
+    101 Run      in   [Int request_id] · Char command · [Int timeout seconds]
+                      (no request_id: umm_cmd makes one up, sent back in Started)
     102 Started  out  Int request_id · MsgRef · Int pid · Char from
     103 Exit     out  Int request_id · MsgRef · Int exit_code · Char stderr_tail · Char from
     104 Error    out  Int request_id · MsgRef · Char reason · Char from
@@ -78,6 +79,7 @@ import json
 import argparse
 import logging
 import os
+import random
 import re
 import shutil
 import signal
@@ -107,6 +109,7 @@ TLV_JSON = 18
 STDERR_TAIL = 2048
 KILL_GRACE  = 3.0        # seconds between SIGTERM and SIGKILL
 BIN_DIR = os.path.normpath(os.path.join(os.path.dirname(__file__), '..', '..', 'bin'))
+WINDOWS = os.name == 'nt'
 
 # What a '*' in an allow-file pattern may match: anything but shell syntax.
 _WILD = r"[^;&|$`<>(){}\\'\"\n\r]*"
@@ -159,7 +162,9 @@ def capability(mtype: int, name: str):
                     'errors. Pipe output into umm_ms to receive it as messages.',
         subtypes=[
             SubtypeSpec(ST_RUN, 'Run', 'Run a command line (a shell pipeline).', 'in',
-                        input_tlvs=[rid,
+                        input_tlvs=[TLVSpec(TLV_INT, 'request_id',
+                                            'Chosen by the sender; returned in every reply. '
+                                            'None: umm_cmd makes one up.', required=False),
                                     TLVSpec(TLV_STRING, 'command', 'The command line.'),
                                     TLVSpec(TLV_INT, 'timeout', 'Seconds; 0 = none.',
                                             required=False)],
@@ -226,7 +231,18 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
     @staticmethod
     def _pick_shell(choice: Optional[str]) -> List[str]:
         if choice:
+            name = os.path.basename(choice).lower()
+            if name.startswith(('powershell', 'pwsh')):
+                return [choice, '-NoProfile', '-NonInteractive', '-Command']
+            if name in ('cmd', 'cmd.exe'):
+                return [choice, '/d', '/c']
             return [choice, '-c']
+        if WINDOWS:
+            # PowerShell: pipes work as in a Unix shell, and | umm_ms finds
+            # bin\umm_ms.cmd.  pwsh (PowerShell 7) if installed, else the
+            # Windows PowerShell every Windows has.
+            ps = shutil.which('pwsh') or shutil.which('powershell') or 'powershell'
+            return [ps, '-NoProfile', '-NonInteractive', '-Command']
         bash = shutil.which('bash')
         # pipefail: a pipeline fails if any part fails, not just its last
         # command — otherwise "false | umm_ms" would report success.
@@ -325,9 +341,12 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         fields, via = self._payload(msg)
         ref = struct.pack('!III', msg.origin.router, msg.origin.id, msg.msg_id)
         ch = reply_channel(msg, 1)          # every reply to this Run goes here
+        if fields and isinstance(fields[0], str):
+            # no request id: make one up, sent back in Started and every reply
+            fields = [self._new_id(msg)] + list(fields)
         if len(fields) < 2 or not isinstance(fields[0], int) or not isinstance(fields[1], str):
             self._reply(ST_ERROR, fields[0] if fields and isinstance(fields[0], int) else 0,
-                        ref, _text('malformed Run: expected Int request_id, Char command'),
+                        ref, _text('malformed Run: expected [Int request_id], Char command'),
                         channel=ch)
             return
         rid, command = fields[0], fields[1]
@@ -355,9 +374,14 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                    UMM_PYTHON=sys.executable,
                    PATH=BIN_DIR + os.pathsep + os.environ.get('PATH', ''))
         try:
+            # its own process group (Windows) or session, so Kill can end
+            # the whole pipeline
+            group = (dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP
+                          | subprocess.CREATE_NO_WINDOW) if WINDOWS
+                     else dict(start_new_session=True))
             proc = subprocess.Popen(self.shell + [command], env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                    stderr=subprocess.PIPE, start_new_session=True)
+                                    stderr=subprocess.PIPE, **group)
         except OSError as exc:
             self._reply(ST_ERROR, rid, ref, _text(f'could not start: {exc}'), channel=ch)
             return
@@ -370,6 +394,14 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
         self._reply(ST_STARTED, rid, ref, _int(proc.pid), channel=ch)
         threading.Thread(target=self._read_stderr, args=(run,), daemon=True).start()
         threading.Thread(target=self._wait, args=(key, run, timeout), daemon=True).start()
+
+    def _new_id(self, msg: UMMMsg) -> int:
+        """A request id this sender has no command running under."""
+        with self.lock:
+            while True:
+                rid = random.randint(1, 2 ** 31 - 1)
+                if (msg.origin.router, msg.origin.id, rid) not in self.running:
+                    return rid
 
     def _on_kill(self, msg: UMMMsg) -> None:
         fields, via = self._payload(msg)
@@ -393,7 +425,17 @@ class CommandAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
 
     @staticmethod
     def _stop(run: _Running) -> None:
-        """End the whole pipeline: SIGTERM to its process group, then SIGKILL."""
+        """End the whole pipeline: SIGTERM to its process group, then SIGKILL.
+        On Windows, taskkill ends the shell and every process it started."""
+        if WINDOWS:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(run.proc.pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                           creationflags=subprocess.CREATE_NO_WINDOW)
+            try:
+                run.proc.wait(KILL_GRACE)
+            except subprocess.TimeoutExpired:
+                pass
+            return
         for sig in (signal.SIGTERM, signal.SIGKILL):
             try:
                 os.killpg(run.proc.pid, sig)
@@ -470,7 +512,8 @@ def main(argv=None) -> int:
     p.add_argument('--timeout', type=int, default=600, metavar='SECONDS',
                    help='Default time limit per command; 0 = none (default: 600)')
     p.add_argument('--shell', metavar='PATH',
-                   help='Shell to run commands with (default: bash -o pipefail, else /bin/sh)')
+                   help='Shell to run commands with (default: bash -o pipefail, else '
+                        '/bin/sh; on Windows, PowerShell)')
     p.add_argument('--max-running', type=int, default=16, metavar='N',
                    help='Most commands running at once (default: 16)')
     p.add_argument('--from-router', type=_router_id, metavar='SITE.NODE',

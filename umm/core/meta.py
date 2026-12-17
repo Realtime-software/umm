@@ -66,6 +66,13 @@ CHAR_META_VOICE      = 13  # a voice to speak with (the speaker)
 CHAR_META_BUTTON     = 14  # a button's label, or the button pressed
 CHAR_META_BOX        = 15  # a text box: its starting text, or what was typed
 CHAR_META_ICON       = 16  # an icon: info, warning or stop
+# The system agent's (umm_system): about a machine
+CHAR_META_OS         = 17  # which system: macos, linux or windows
+CHAR_META_RELEASE    = 18  # a system's name and version
+CHAR_META_MACHINE    = 19  # a processor: arm64, x86_64, ...
+CHAR_META_PATH       = 20  # a folder or a disk
+CHAR_META_PYTHON     = 21  # Python's version
+CHAR_META_UMM        = 22  # UMM's version
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -82,6 +89,7 @@ FLOAT_META_ANGLE        = 11  # angle (degrees)
 FLOAT_META_FLOW_RATE    = 12  # flow rate (m³/s unless otherwise agreed)
 FLOAT_META_LUMINANCE    = 13  # luminance / brightness (lux)
 FLOAT_META_CONCENTRATION = 14 # concentration (application-defined units)
+FLOAT_META_LOAD         = 15  # how busy the processors are, in % (umm_system)
 
 # Float meta — industrial / process measurements (100–999 range)
 FLOAT_META_LEVEL        = 100 # fill level / percentage (e.g. tank level 0–100%)
@@ -108,6 +116,10 @@ INT_META_WEEKS       = 17  # every N weeks at the same time on the clock (the ti
 INT_META_MONTHS      = 18  # every N months, on the same day (or the month's last)
 INT_META_YEARS       = 19  # every N years, on the same date (29 February: the 28th)
 INT_META_TIMEOUT     = 20  # seconds to wait before giving up (the dialog)
+INT_META_CPUS        = 21  # how many processors (umm_system)
+INT_META_TOTAL       = 22  # a size in all: memory or a disk, in MB (umm_system)
+INT_META_FREE        = 23  # what is free of it, in MB (umm_system)
+INT_META_UPTIME      = 24  # seconds since the machine started (umm_system)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
@@ -174,6 +186,12 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_BUTTON,      "button")
         self.register(TLV_STRING, CHAR_META_BOX,         "box")
         self.register(TLV_STRING, CHAR_META_ICON,        "icon")
+        self.register(TLV_STRING, CHAR_META_OS,          "os")
+        self.register(TLV_STRING, CHAR_META_RELEASE,     "release")
+        self.register(TLV_STRING, CHAR_META_MACHINE,     "machine")
+        self.register(TLV_STRING, CHAR_META_PATH,        "path")
+        self.register(TLV_STRING, CHAR_META_PYTHON,      "python")
+        self.register(TLV_STRING, CHAR_META_UMM,         "umm")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")
@@ -191,6 +209,7 @@ class MetaRegistry:
         self.register(TLV_FLOAT, FLOAT_META_LUMINANCE,     "luminance")
         self.register(TLV_FLOAT, FLOAT_META_CONCENTRATION, "concentration")
         self.register(TLV_FLOAT, FLOAT_META_LEVEL,         "level")
+        self.register(TLV_FLOAT, FLOAT_META_LOAD,          "load")
 
         # Int / UInt meta
         for tid in (TLV_INT, TLV_UINT):
@@ -214,6 +233,10 @@ class MetaRegistry:
             self.register(tid, INT_META_MONTHS, "months")
             self.register(tid, INT_META_YEARS, "years")
             self.register(tid, INT_META_TIMEOUT, "timeout")
+            self.register(tid, INT_META_CPUS, "cpus")
+            self.register(tid, INT_META_TOTAL, "total")
+            self.register(tid, INT_META_FREE, "free")
+            self.register(tid, INT_META_UPTIME, "uptime")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME

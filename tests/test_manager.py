@@ -1211,5 +1211,33 @@ class NodesInManagerTest(unittest.TestCase):
             self.assertIn(says, str(cm.exception), (action, target, node))
 
 
+
+from unittest import mock  # noqa: E402
+
+
+class EditorTest(unittest.TestCase):
+    """A file in the user's text editor: on Windows, Notepad when nothing is
+    set to edit its kind of file (.conf, .allow), as on a new Windows."""
+
+    def test_windows_falls_back_to_notepad(self):
+        import umm_manager
+        calls = []
+
+        def no_editor(path, verb):
+            raise OSError(1155, 'No application is associated with the specified file')
+        with mock.patch.object(umm_manager.sys, 'platform', 'win32'):
+            umm_manager.open_in_editor('C:/UMM/cmd.allow', launch=calls.append,
+                                       startfile=no_editor)
+        self.assertEqual(calls, [['notepad.exe', 'C:/UMM/cmd.allow']])
+
+    def test_windows_uses_the_set_editor(self):
+        import umm_manager
+        calls, opened = [], []
+        with mock.patch.object(umm_manager.sys, 'platform', 'win32'):
+            umm_manager.open_in_editor('C:/UMM/notes.txt', launch=calls.append,
+                                       startfile=lambda p, v: opened.append((p, v)))
+        self.assertEqual((calls, opened), ([], [('C:/UMM/notes.txt', 'edit')]))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -25,4 +25,12 @@ systemctl status * | umm_ms *
 # ./runumm start * | umm_ms *
 # ./runumm stop * | umm_ms *
 # ./runumm restart * | umm_ms *
+# The free space on the main disk in MB (umm_system's System,Disk does this
+# on every system, with no command).
 df -Pk / | awk 'NR==2 {print int($4/1024)}' | umm_ms
+
+# Windows: umm_cmd runs command lines with PowerShell, so these are
+# PowerShell.  hostname above works there too.
+[int]((Get-PSDrive C).Free/1MB) | umm_ms
+Get-Volume | umm_ms *
+Get-Process | umm_ms *

@@ -10,6 +10,31 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released
+
+- umm_system (mtype 26), a new standard agent: answers questions about
+  its machine, the same on macOS, Linux, the Pi and Windows, with nothing
+  to install. System,Info says which system it is (os: macos, linux or
+  windows), its version, name, processor, processors and memory;
+  System,Disk the size and free space of a disk in MB; System,Load how
+  busy the processors are, free memory and uptime. New meta words: os,
+  release, machine, path, python, umm, cpus, total, free, uptime, load.
+  Volume 2, section 8.18.
+- umm_cmd: a Run may leave out its request id (UmmCmd,Run Char "uptime |
+  umm_ms" at the console); umm_cmd makes one up and sends it back in
+  Started and every reply.
+- UMM Manager on Windows: Edit in a text editor on the Files page (and
+  for umm.local.conf) opens Notepad when Windows has no editor set for the
+  file's kind, as for .conf and .allow; before, nothing happened.
+- diskspace.u asks umm_system instead of running df, so it runs unchanged
+  on every system, and chooses that system's sound by asking System,Info.
+
+- umm_cmd works on Windows: command lines run with PowerShell (pwsh if
+  installed), | umm_ms works through bin\umm_ms.cmd, and Kill and time
+  limits end the whole pipeline. --shell takes powershell, pwsh or cmd.
+  cmd.allow has PowerShell lines for Windows, including the free space on
+  C: for diskspace.u. bin\umm_cmd.cmd starts umm_cmd by hand.
+
 ## 1.6.0 - 17 December 2026
 
 - U: uses lines name the outside agents a program calls, and U checks

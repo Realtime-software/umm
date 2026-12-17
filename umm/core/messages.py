@@ -238,6 +238,7 @@ class MType(IntEnum):
     CMD_CONSOLE = 23   # umm_cmd_console — commands to any machine's umm_cmd, output kept
     SPEAKER     = 24   # umm_speaker — text spoken aloud on this machine's speaker
     DIALOG      = 25   # umm_dialog — a window on the screen: a message, buttons, a text box
+    SYSTEM      = 26   # umm_system — about this machine: which system, disk space, load
 
     # Manufacturing block
     SENSOR      = 100

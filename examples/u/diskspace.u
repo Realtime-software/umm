@@ -1,57 +1,49 @@
 # diskspace.u: watch the free space on this machine's main disk.
 #
-# Every few minutes umm_cmd runs df, and umm_ms sends back what it prints.
-# Each answer is shown in a window (umm_dialog).  When the free space is
-# below the limit, the window is a warning and the speaker plays a sound.
+# Every few minutes it asks umm_system how much space is free and shows the
+# answer in a window (umm_dialog).  When the free space is below the limit,
+# the window is a warning and the speaker plays a sound.  The same program
+# runs on macOS, Linux, the Raspberry Pi and Windows: umm_system answers the
+# same way on each, and says which system it is, so the sound is that
+# system's own.
 #
-# U starts umm_cmd and umm_dialog if they are not running (the uses lines);
-# start the speaker yourself for the sound.  cmd.allow, as shipped, allows
-# the df command.
+# U starts umm_system and umm_dialog if they are not running (the uses
+# lines); start the speaker yourself for the sound.
 #
 # Runs until it is halted: Ctrl-C in runumm u, or runumm u --halt diskspace.
 # Worked Examples, section 6.5.
 
-# The agents it calls.  U checks them before it runs: umm_cmd and umm_dialog
-# are started if they are not running; without the speaker it runs anyway,
-# with no sound.
-uses auto UmmCmd, Dialog
+# The agents it calls.  U checks them before it runs: umm_system and
+# umm_dialog are started if they are not running; without the speaker it
+# runs anyway, with no sound.
+uses auto System, Dialog
 uses ignore Speaker
 
 # -- the settings: change these --------------------------------------------
 Int[every]  = 300         # seconds between checks: five minutes
 Int[limit]  = 2000        # MB: below this, a warning and a sound
+
+# A sound this system has: umm_system says which system it is.
+Char[os]    = ask System,Info
 Char[sound] = "/System/Library/Sounds/Sosumi.aiff"
-#   on the Pi:      "/usr/share/sounds/alsa/Front_Center.wav"
-#   on Windows:     "C:/Windows/Media/Alarm01.wav"
-
-Int[check]  = newid       # the latest check's request id: a number no one else uses
-
-# A check's answer: field1 is its request id, field3 what df printed, the
-# free space in MB.  The window closes by itself before the next check.
-on UmmMs,Line
-  if field1 == check
-    Int[mb] = field3
-    if mb < limit
-      send Dialog,Alert Char[subject] "Disk space low", Char[text] "Free on /: " & mb & " MB, below " & limit & " MB", Char[icon] "warning", Int[timeout] every - 10
-      send Speaker,Play Char[filename] sound
-    else
-      send Dialog,Alert Char[subject] "Disk space", Char[text] "Free on /: " & mb & " MB", Char[icon] "info", Int[timeout] every - 10
-    end
-  end
+if os == "linux"
+  sound = "/usr/share/sounds/alsa/Front_Center.wav"
+end
+if os == "windows"
+  sound = "C:/Windows/Media/Alarm01.wav"
 end
 
-# umm_cmd refused or could not run the command: field3 says why
-on UmmCmd,Error
-  if field1 == check
-    send Dialog,Alert Char[subject] "Disk space", Char[text] "The check failed: " & field3, Char[icon] "warning"
-  end
-end
-
-# the checks, in a thread of their own
+# the checks, in a thread of their own: ask, show, wait, again.  The window
+# closes by itself before the next check.
 start
   while true
-    check = newid
-    send UmmCmd,Run Int check, Char "df -Pk / | awk 'NR==2 {print int($4/1024)}' | umm_ms"
+    Int[free] = ask System,Disk
+    if free < limit
+      send Dialog,Alert Char[subject] "Disk space low", Char[text] "Free on the main disk: " & free & " MB, below " & limit & " MB", Char[icon] "warning", Int[timeout] every - 10
+      send Speaker,Play Char[filename] sound
+    else
+      send Dialog,Alert Char[subject] "Disk space", Char[text] "Free on the main disk: " & free & " MB", Char[icon] "info", Int[timeout] every - 10
+    end
     wait every
   end
 end
