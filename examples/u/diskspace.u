@@ -4,12 +4,18 @@
 # Each answer is shown in a window (umm_dialog).  When the free space is
 # below the limit, the window is a warning and the speaker plays a sound.
 #
-# Needs umm_cmd, umm_dialog and umm_speaker running: on the Manager's
-# Agents page, Start in the cmd, dialog and speaker cards.  cmd.allow, as
-# shipped, allows the df command.
+# U starts umm_cmd and umm_dialog if they are not running (the uses lines);
+# start the speaker yourself for the sound.  cmd.allow, as shipped, allows
+# the df command.
 #
 # Runs until it is halted: Ctrl-C in runumm u, or runumm u --halt diskspace.
 # Worked Examples, section 6.5.
+
+# The agents it calls.  U checks them before it runs: umm_cmd and umm_dialog
+# are started if they are not running; without the speaker it runs anyway,
+# with no sound.
+uses auto UmmCmd, Dialog
+uses ignore Speaker
 
 # -- the settings: change these --------------------------------------------
 Int[every]  = 300         # seconds between checks: five minutes

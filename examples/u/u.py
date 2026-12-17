@@ -75,7 +75,7 @@ from opbase import (META_TEXT, META_WANT, ST_FAILED, TLV, decode_all,  # noqa: E
                     make, registry, text_of, value_of)
 
 KEYWORDS = {'send', 'ask', 'if', 'elif', 'else', 'end', 'while', 'true', 'false',
-            'on', 'start', 'wait', 'stop', 'reply', 'newid'}
+            'on', 'start', 'wait', 'stop', 'reply', 'newid', 'uses'}
 OPENERS = ('if', 'while', 'on', 'start')      # words that open a block ended by end
 
 
@@ -96,9 +96,12 @@ class Halt(Exception):
 
 CHANNELS = {'interpreter': 60, 'operators': 61, 'internal': 62, 'external': 1}
 DIRECTORIES: List[str] = []   # [directories]: where programs may be run from
-SETTINGS = {'timeout': 3.0}   # [settings]
+SETTINGS = {'timeout': 3.0, 'uses': 'always'}   # [settings]
 WAITS: Dict[str, Optional[float]] = {}   # [waits]: a message's own wait (None: no limit)
 INTERNAL = set()          # U's own agents, by name or mtype: calls to them are Internal
+STARTS: Dict[str, str] = {}   # [start]: an agent's name -> its runumm name, for uses auto
+USES_MODES = ('auto', 'notify', 'ignore')   # what uses does about an agent not running
+SERVICE_CHANNEL = 8       # where U asks the router which agents are attached
 
 
 def load_operators(path: Path) -> Tuple[Dict[str, Tuple[str, int]], Optional[str]]:
@@ -130,6 +133,11 @@ def load_operators(path: Path) -> Tuple[Dict[str, Tuple[str, int]], Optional[str
                                 f'internal or external = 1 to 255')
         elif section == 'agents':
             INTERNAL.add(line.split()[0].lower())
+        elif section == 'start':
+            parts = line.split()
+            if len(parts) != 2:
+                raise LangError(f'{path.name} line {n}: give NAME RUNUMM-NAME')
+            STARTS[parts[0].lower()] = parts[1]
         elif section == 'directories':
             if line not in DIRECTORIES:
                 DIRECTORIES.append(line)
@@ -151,6 +159,10 @@ def load_operators(path: Path) -> Tuple[Dict[str, Tuple[str, int]], Optional[str
                     SETTINGS['timeout'] = float(value)
                 except ValueError:
                     raise LangError(f'{path.name} line {n}: timeout is a number of seconds')
+            elif key == 'uses':
+                if value.lower() not in ('always', 'optional'):
+                    raise LangError(f'{path.name} line {n}: uses is always or optional')
+                SETTINGS['uses'] = value.lower()
             else:
                 raise LangError(f'{path.name} line {n}: no setting called {key}')
     return ops, convert
@@ -338,6 +350,136 @@ class Hub:
             return self.ask_locks.setdefault(mt, threading.Lock())
 
 
+# --- uses: the agents a program calls outside U ------------------------------
+
+def program_uses(source: str) -> List[Tuple[str, str, int]]:
+    """(agent, mode, line) for each agent named on a uses line:
+
+        uses UmmCmd, Dialog            notify (the default): it does not run
+                                       until they are running
+        uses auto UmmCmd               start the agent if it is not running
+        uses ignore Speaker            run anyway; no check
+
+    Calls to these agents go on the external channel."""
+    out, seen = [], {}
+    for n, raw in enumerate(source.splitlines(), 1):
+        text = strip_comment(raw).strip()
+        if not (text == 'uses' or text.startswith('uses ') or text.startswith('uses\t')):
+            continue
+        m = re.match(r'uses\s+(?:(auto|notify|ignore)\s+)?(.+)$', text)
+        if not m:
+            raise LangError('uses names the agents: uses UmmCmd, Dialog '
+                            '(or uses auto ..., uses ignore ...)', n)
+        mode = m.group(1) or 'notify'
+        for name in (x.strip() for x in m.group(2).split(',')):
+            if not re.fullmatch(r'[A-Za-z_]\w*|\d+', name):
+                raise LangError(f'uses: "{name}" is not an agent\'s name '
+                                f'(names are separated by commas)', n)
+            if name.lower() in seen:
+                raise LangError(f'uses: {name} is already on line {seen[name.lower()]}', n)
+            seen[name.lower()] = n
+            out.append((name, mode, n))
+    return out
+
+
+def resolve_uses(uses: List[Tuple[str, str, int]]) -> List[Tuple[str, str, int, int]]:
+    """(agent, mode, line, mtype) each: the mtype from the names files."""
+    from umm.tools import send as sendtool
+    out = []
+    for name, mode, n in uses:
+        try:
+            mt = int(name) if name.isdigit() else sendtool._resolve_mtype(name)
+        except ValueError:
+            raise LangError(f'uses: there is no agent called {name}', n)
+        out.append((name, mode, n, mt))
+    return out
+
+
+def running_mtypes(agent, timeout: float = 3.0) -> Optional[set]:
+    """The mtypes of the agents attached to the router now (ListAgents),
+    or None if it does not answer."""
+    import json
+    got: dict = {}
+    ev = threading.Event()
+
+    def on_list(msg):
+        for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+            kind, v = value_of(t)
+            if kind == 'Char':
+                try:
+                    got.update(json.loads(str(v).rstrip('\x00')))
+                    ev.set()
+                    return
+                except ValueError:
+                    pass
+
+    hub = Hub.of(agent)
+    token = hub.listen(1, 111, SERVICE_CHANNEL, on_list)
+    try:
+        agent.send(mtype=1, subtype=110, channel=SERVICE_CHANNEL)
+        if not ev.wait(timeout):
+            return None
+    finally:
+        hub.unlisten(token)
+    return {a.get('mtype') for a in got.get('agents', []) if a.get('online', True)}
+
+
+def start_agent(root: Path, name: str) -> Tuple[bool, str]:
+    """runumm start for *name*'s agent: its [start] line in u.conf, else
+    its name in lower case."""
+    import subprocess
+    rname = STARTS.get(name.lower(), name.lower())
+    try:
+        r = subprocess.run([sys.executable, str(root / 'umm_ctl.py'), 'start', rname],
+                           cwd=str(root), capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f'runumm start {rname}: {e}'
+    return r.returncode == 0, f'runumm start {rname}'
+
+
+def check_uses(uses, running, starter, out=print, wait: float = 20.0) -> Optional[str]:
+    """Before a program runs: the agents in its uses lines that are not
+    running.  auto ones are started (starter(name) -> (ok, what)), and
+    waited for.  Returns why it cannot run, or None.  running() is the
+    set of mtypes attached now, or None if the router did not say."""
+    need = [u for u in uses if u[1] != 'ignore']
+    if not need:
+        return None
+    up = running()
+    if up is None:
+        out('could not ask the router which agents are running: not checked')
+        return None
+    missing = [u for u in need if u[3] not in up]
+    tried = {}
+    for name, mode, n, mt in missing:
+        if mode == 'auto':
+            ok, what = starter(name)
+            tried[name] = (ok, what)
+            out(f'{name} is not running: {what}' + ('' if ok else ' failed'))
+    if tried:
+        until = time.time() + wait
+        while time.time() < until:
+            up = running() or up
+            if all(u[3] in up for u in missing if u[1] == 'auto'):
+                break
+            time.sleep(0.5)
+    still = [u for u in missing if u[3] not in up]
+    if not still:
+        return None
+    parts = []
+    for name, mode, n, mt in still:
+        if mode == 'auto':
+            ok, what = tried.get(name, (False, ''))
+            parts.append(f'{name} (mtype {mt}): {what} ' + ('started nothing it could see'
+                                                           if ok else 'failed'))
+        else:
+            parts.append(f'{name} (mtype {mt})')
+    first = min(u[2] for u in still)
+    them = 'it' if len(still) == 1 else 'them'
+    return (f'line {first}: needs {", ".join(parts)}, not running. '
+            f'Start {them}, or write uses auto to have U start {them}')
+
+
 class Interpreter:
     """Runs one program.  Its main body runs in the caller's thread; each
     on handler has a thread of its own, taking its messages in order, and
@@ -356,6 +498,7 @@ class Interpreter:
         self.tl = threading.local()                  # this thread's own: locals, message
         self.messages: Dict[str, Tuple[int, int]] = {}
         self.internal = None      # INTERNAL's mtypes, found on first use
+        self.uses: Dict[str, int] = {}               # uses: agent name (lower) -> mtype
         self.halted = threading.Event()
         self.error: Optional[LangError] = None
         self.handlers: list = []                     # (token, queue, thread)
@@ -395,8 +538,13 @@ class Interpreter:
                     self.internal.add(sendtool._resolve_mtype(a))
                 except ValueError:
                     pass
-        if mt in self.internal or name.split(',')[0].strip().lower() in INTERNAL:
+        word = name.split(',')[0].strip()
+        if word.lower() in self.uses or mt in self.uses.values():
+            return CHANNELS['external'], 'external'
+        if mt in self.internal or word.lower() in INTERNAL:
             return CHANNELS['internal'], 'internal'
+        if self.uses or SETTINGS['uses'] == 'always':   # every outside agent is listed
+            raise LangError(f'{word} is not in uses: add it (uses {word}) to call it')
         return CHANNELS['external'], 'external'
 
     def send(self, name: str, fields: List[TLV], channel: Optional[int] = None) -> None:
@@ -614,6 +762,8 @@ class Interpreter:
         return bool(v)
 
     def statement(self, text: str) -> None:
+        if text == 'uses' or text.startswith(('uses ', 'uses\t')):
+            return                                   # read before the program ran
         if text == 'stop':
             self.halted.set()
             raise Halt()
@@ -656,6 +806,7 @@ class Interpreter:
         """Run the main body.  on handlers and start blocks it sets going
         go on after it; resident() says whether any are left."""
         self.env, self.types = {}, {}             # each program starts afresh
+        self.uses = {name.lower(): mt for name, _, _, mt in resolve_uses(program_uses(source))}
         self.lines = [(n, strip_comment(l).strip())
                       for n, l in enumerate(source.splitlines(), 1)]
         self.lines = [(n, l) for n, l in self.lines if l]
@@ -999,10 +1150,23 @@ def main(argv=None) -> int:
                 print(f'[U] {text}', flush=True),
                 announce(ST_TRACE, fname, make('Char', text, META_TEXT)))
             state['running'], state['interp'] = name, interp
+            try:
+                source = path.read_text(encoding='utf-8')
+                why = check_uses(resolve_uses(program_uses(source)),
+                                 lambda: running_mtypes(agent), lambda n: start_agent(root, n),
+                                 out=lambda t: print(f'[U] {name}: {t}', flush=True))
+            except (LangError, OSError) as e:
+                why = f'line {getattr(e, "line", 0)}: {e}'
+            if why:
+                print(f'[U] {name} not run, {why}', flush=True)
+                announce(ST_STOPPED, fname, make('Char', why, META_TEXT))
+                state['running'], state['interp'] = '', None
+                work.task_done()
+                continue
             print(f'[U] running {name}', flush=True)
             announce(ST_STARTED, fname)
             try:
-                interp.run(path.read_text(encoding='utf-8'))
+                interp.run(source)
                 if interp.resident():
                     watching[name] = interp
                     print(f'[U] {name} is watching for messages', flush=True)

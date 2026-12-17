@@ -11,7 +11,8 @@ sys.path.insert(0, str(LANG))
 
 import arith                                            # noqa: E402
 import text as textagent                                # noqa: E402
-from u import Interpreter, LangError, Lexer, Parser, find_program, load_operators, strip_comment  # noqa: E402
+from u import (Interpreter, LangError, Lexer, Parser, check_uses, find_program,  # noqa: E402
+               load_operators, program_uses, resolve_uses, strip_comment)
 from opbase import META_TEXT, META_WANT, Refused, make, text_of, value_of  # noqa: E402
 
 OPS, CONVERT = load_operators(LANG / 'u.conf')
@@ -163,6 +164,7 @@ class ChannelTest(unittest.TestCase):
         import u
         i = Interpreter(agent=None, ops=OPS, convert=CONVERT)
         i.internal = {6020}
+        i.uses = {'numberwords': 8000}          # declared: uses NumberWords
         self.assertEqual(i.call_channel('Display,Show', 6020), (u.CHANNELS['internal'], 'internal'))
         self.assertEqual(i.call_channel('NumberWords,ToNumber', 8000), (u.CHANNELS['external'], 'external'))
         self.assertEqual((u.CHANNELS['interpreter'], u.CHANNELS['operators'],
@@ -360,6 +362,106 @@ class NewIdTest(unittest.TestCase):
     def test_newid_is_not_a_name(self):
         with self.assertRaises(LangError):
             run('Int[newid] = 3')
+
+
+class UsesTest(unittest.TestCase):
+    """uses: the agents a program calls outside U, checked before it runs."""
+
+    @classmethod
+    def setUpClass(cls):
+        from umm.tools import send as sendtool
+        sendtool._setup_names(None, projects=[str(LANG / 'names.conf')])
+
+    def test_reading_the_lines(self):
+        got = program_uses('uses auto UmmCmd, Dialog\nuses ignore Speaker  # optional\n'
+                           'uses Notify\nsend Display,Show 1')
+        self.assertEqual(got, [('UmmCmd', 'auto', 1), ('Dialog', 'auto', 1),
+                               ('Speaker', 'ignore', 2), ('Notify', 'notify', 3)])
+
+    def test_mtypes_from_the_names(self):
+        got = resolve_uses(program_uses('uses UmmCmd, Dialog, 9400'))
+        self.assertEqual([u[3] for u in got], [17, 25, 9400])
+
+    def test_unknown_or_badly_written(self):
+        for src in ('uses Dialg', 'uses', 'uses auto', 'uses UmmCmd Dialog', 'uses A, A'):
+            with self.subTest(src=src), self.assertRaises(LangError):
+                resolve_uses(program_uses(src))
+
+    def channel(self, source, name):
+        i = Local()
+        i.uses = {n.lower(): mt for n, _, _, mt in resolve_uses(program_uses(source))}
+        return i.call_channel(name, i.resolve(name)[0])
+
+    def test_used_agents_are_external(self):
+        self.assertEqual(self.channel('uses Dialog', 'Dialog,Alert'), (1, 'external'))
+        self.assertEqual(self.channel('uses Dialog', 'Display,Show'), (62, 'internal'))
+
+    def test_an_agent_not_in_uses_is_an_error(self):
+        with self.assertRaises(LangError) as e:
+            self.channel('uses Dialog', 'Speaker,Play')
+        self.assertIn('not in uses', str(e.exception))
+
+    def test_uses_always_needs_a_line(self):
+        with self.assertRaises(LangError) as e:
+            self.channel('', 'Speaker,Play')
+        self.assertIn('Speaker is not in uses', str(e.exception))
+
+    def test_uses_optional_allows_no_lines(self):
+        import u
+        u.SETTINGS['uses'] = 'optional'
+        try:
+            self.assertEqual(self.channel('', 'Speaker,Play'), (1, 'external'))
+            with self.assertRaises(LangError):            # with lines, all are listed
+                self.channel('uses Dialog', 'Speaker,Play')
+        finally:
+            u.SETTINGS['uses'] = 'always'
+
+    def test_own_agents_need_no_line(self):
+        self.assertEqual(self.channel('', 'Display,Show'), (62, 'internal'))
+
+    def uses(self, source):
+        return resolve_uses(program_uses(source))
+
+    def test_all_running(self):
+        self.assertIsNone(check_uses(self.uses('uses UmmCmd, Dialog'), lambda: {17, 25},
+                                     lambda n: self.fail('nothing to start'), out=lambda t: None))
+
+    def test_notify_refuses_and_says_which(self):
+        why = check_uses(self.uses('uses UmmCmd, Dialog'), lambda: {25},
+                         lambda n: self.fail('notify starts nothing'), out=lambda t: None)
+        self.assertIn('line 1: needs UmmCmd (mtype 17)', why)
+        self.assertNotIn('Dialog', why)
+
+    def test_ignore_is_not_checked(self):
+        self.assertIsNone(check_uses(self.uses('uses ignore Speaker'), lambda: set(),
+                                     lambda n: self.fail('ignore starts nothing'), out=lambda t: None))
+
+    def test_auto_starts_it_and_waits(self):
+        up, started = {25}, []
+
+        def starter(name):
+            started.append(name)
+            up.add(17)
+            return True, 'runumm start umm-cmd'
+        self.assertIsNone(check_uses(self.uses('uses auto UmmCmd\nuses Dialog'), lambda: set(up),
+                                     starter, out=lambda t: None))
+        self.assertEqual(started, ['UmmCmd'])
+
+    def test_auto_that_does_not_come_up(self):
+        why = check_uses(self.uses('uses auto UmmCmd'), lambda: set(),
+                         lambda n: (False, 'runumm start umm-cmd'), out=lambda t: None, wait=0.5)
+        self.assertIn('runumm start umm-cmd failed', why)
+
+    def test_router_silent_runs_anyway(self):
+        said = []
+        self.assertIsNone(check_uses(self.uses('uses UmmCmd'), lambda: None,
+                                     lambda n: (False, ''), out=said.append))
+        self.assertIn('not checked', said[0])
+
+    def test_uses_line_does_nothing_when_run(self):
+        i = run('uses ignore Speaker\nsend Display,Show 1')
+        self.assertEqual(i.shown, ['1'])
+        self.assertEqual(i.uses, {'speaker': 24})
 
 
 if __name__ == '__main__':

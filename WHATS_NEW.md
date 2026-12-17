@@ -12,6 +12,19 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released
 
+- U: uses lines name the outside agents a program calls, and U checks
+  them before it runs. uses NAME (notify): it does not run while one is
+  missing, and U says which. uses auto NAME: U starts it with runumm
+  start (u.conf's [start] gives the runumm name) and waits for it. uses
+  ignore NAME: no check. Every outside agent a program calls must be on
+  a uses line, so a misspelled name stops it (u.conf [settings] uses =
+  optional lets programs with no uses lines call any agent); calls to
+  them always go on the external channel. diskspace.u and ask.u use
+  them.
+- Agents page: U's tab has a Now card, saying what U is running, which
+  programs are watching for messages (and since when) and how many are
+  waiting. It updates itself when a program starts, finishes, stops or
+  is halted.
 - Security on Windows. Restricted mode, identities, the authenticated port
   5310, enrollment, the console login, the key service and sealed fields
   now work on Windows as on Linux and macOS. Windows now starts in

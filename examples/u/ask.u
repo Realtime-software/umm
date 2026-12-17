@@ -1,5 +1,6 @@
 # ask waits for another agent's reply.  NumberWords (from the Agent Library)
 # reads written numbers; its answer is a Float, and Int[m] has it converted.
+uses NumberWords      # it must be running: install it from the Agent Library
 Float[n] = ask NumberWords,ToNumber Char "fifteen point five"
 send Display,Show "fifteen point five is " & n
 Int[m] = ask NumberWords,ToNumber Char "one thousand and seventeen"
