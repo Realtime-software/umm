@@ -25,3 +25,4 @@ systemctl status * | umm_ms *
 # ./runumm start * | umm_ms *
 # ./runumm stop * | umm_ms *
 # ./runumm restart * | umm_ms *
+df -Pk / | awk 'NR==2 {print int($4/1024)}' | umm_ms

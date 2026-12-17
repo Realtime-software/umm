@@ -62,6 +62,10 @@ CHAR_META_SUBJECT    = 10  # a subject or title
 CHAR_META_TEXT       = 11  # the words of a message
 CHAR_META_VIA        = 12  # how to send it: email, ntfy, sms, call
 CHAR_META_VOICE      = 13  # a voice to speak with (the speaker)
+# The dialog agent's (umm_dialog): a window on the screen
+CHAR_META_BUTTON     = 14  # a button's label, or the button pressed
+CHAR_META_BOX        = 15  # a text box: its starting text, or what was typed
+CHAR_META_ICON       = 16  # an icon: info, warning or stop
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -103,6 +107,7 @@ INT_META_NEXT_PERIOD = 16  # a repeat period in days on the clock: the same as d
 INT_META_WEEKS       = 17  # every N weeks at the same time on the clock (the timer)
 INT_META_MONTHS      = 18  # every N months, on the same day (or the month's last)
 INT_META_YEARS       = 19  # every N years, on the same date (29 February: the 28th)
+INT_META_TIMEOUT     = 20  # seconds to wait before giving up (the dialog)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
@@ -166,6 +171,9 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_TEXT,        "text")
         self.register(TLV_STRING, CHAR_META_VIA,         "via")
         self.register(TLV_STRING, CHAR_META_VOICE,       "voice")
+        self.register(TLV_STRING, CHAR_META_BUTTON,      "button")
+        self.register(TLV_STRING, CHAR_META_BOX,         "box")
+        self.register(TLV_STRING, CHAR_META_ICON,        "icon")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")
@@ -205,6 +213,7 @@ class MetaRegistry:
             self.register(tid, INT_META_WEEKS, "weeks")
             self.register(tid, INT_META_MONTHS, "months")
             self.register(tid, INT_META_YEARS, "years")
+            self.register(tid, INT_META_TIMEOUT, "timeout")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME

@@ -237,6 +237,7 @@ class MType(IntEnum):
     NOTIFY      = 22   # umm_notify — messages out as email, phone notifications, texts, calls
     CMD_CONSOLE = 23   # umm_cmd_console — commands to any machine's umm_cmd, output kept
     SPEAKER     = 24   # umm_speaker — text spoken aloud on this machine's speaker
+    DIALOG      = 25   # umm_dialog — a window on the screen: a message, buttons, a text box
 
     # Manufacturing block
     SENSOR      = 100

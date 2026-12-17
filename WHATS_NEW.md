@@ -30,6 +30,26 @@ UMM Manager Guide, section 1.4, has the details.
   database agent, so every reading was recorded twice. runumm start
   reports an agent that ends by itself with code 0 as finished, not as
   exited immediately.
+- umm_dialog (mtype 25), a new standard agent: Dialog,Alert shows a
+  window on its machine's screen with a message, up to three buttons
+  (none: OK), a box to type in, an icon and a time limit, and answers with
+  the button pressed and what was typed. macOS's own dialogs; tkinter on
+  Linux, the Pi and Windows. New meta words: Char[button], Char[box],
+  Char[icon] and Int[timeout]. Start it from the dialog card on the
+  Agents page. Volume 2, section 8.17.
+- U: u.conf has a [waits] section, so a message whose answer takes longer
+  can wait longer: Dialog,Alert waits until a button is pressed. Every
+  other ask keeps the timeout. An ask in an assignment takes the answer's
+  field named like the variable (Char[box] = ask Dialog,Alert ...), else
+  its first field.
+- U: newid, a new random request id each time it is read (1 to
+  2147483647, never repeated in a program), so a program need not pick
+  one by hand to tell its own answers from other senders'.
+- U example diskspace.u: the free disk space every five minutes, through
+  umm_cmd, shown in a window; below a limit, a warning window and a sound
+  from the speaker. cmd.allow allows its df command. Worked Examples,
+  section 6.5.
+- umm_dialog windows say when their Alert was sent, under the message.
 
 ## 1.5.0 - 13 December 2026
 

@@ -1,0 +1,51 @@
+# diskspace.u: watch the free space on this machine's main disk.
+#
+# Every few minutes umm_cmd runs df, and umm_ms sends back what it prints.
+# Each answer is shown in a window (umm_dialog).  When the free space is
+# below the limit, the window is a warning and the speaker plays a sound.
+#
+# Needs umm_cmd, umm_dialog and umm_speaker running: on the Manager's
+# Agents page, Start in the cmd, dialog and speaker cards.  cmd.allow, as
+# shipped, allows the df command.
+#
+# Runs until it is halted: Ctrl-C in runumm u, or runumm u --halt diskspace.
+# Worked Examples, section 6.5.
+
+# -- the settings: change these --------------------------------------------
+Int[every]  = 300         # seconds between checks: five minutes
+Int[limit]  = 2000        # MB: below this, a warning and a sound
+Char[sound] = "/System/Library/Sounds/Sosumi.aiff"
+#   on the Pi:      "/usr/share/sounds/alsa/Front_Center.wav"
+#   on Windows:     "C:/Windows/Media/Alarm01.wav"
+
+Int[check]  = newid       # the latest check's request id: a number no one else uses
+
+# A check's answer: field1 is its request id, field3 what df printed, the
+# free space in MB.  The window closes by itself before the next check.
+on UmmMs,Line
+  if field1 == check
+    Int[mb] = field3
+    if mb < limit
+      send Dialog,Alert Char[subject] "Disk space low", Char[text] "Free on /: " & mb & " MB, below " & limit & " MB", Char[icon] "warning", Int[timeout] every - 10
+      send Speaker,Play Char[filename] sound
+    else
+      send Dialog,Alert Char[subject] "Disk space", Char[text] "Free on /: " & mb & " MB", Char[icon] "info", Int[timeout] every - 10
+    end
+  end
+end
+
+# umm_cmd refused or could not run the command: field3 says why
+on UmmCmd,Error
+  if field1 == check
+    send Dialog,Alert Char[subject] "Disk space", Char[text] "The check failed: " & field3, Char[icon] "warning"
+  end
+end
+
+# the checks, in a thread of their own
+start
+  while true
+    check = newid
+    send UmmCmd,Run Int check, Char "df -Pk / | awk 'NR==2 {print int($4/1024)}' | umm_ms"
+    wait every
+  end
+end

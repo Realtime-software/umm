@@ -327,5 +327,40 @@ class FlowTest(unittest.TestCase):
 
 
 
+class WaitsTest(unittest.TestCase):
+    def test_dialog_waits_others_keep_the_timeout(self):
+        import u
+        i = Local()
+        self.assertIsNone(i.wait_for('Dialog,Alert', 25, 101))
+        self.assertIsNone(i.wait_for('dialog,alert', 25, 101))
+        self.assertEqual(i.wait_for('Arith,Add', 6000, 101), i.timeout)
+        u.WAITS['25,103'] = 7.0
+        try:
+            self.assertEqual(i.wait_for('Dialog,Other', 25, 103), 7.0)
+        finally:
+            del u.WAITS['25,103']
+
+    def test_ask_takes_the_field_named_like_the_variable(self):
+        from umm.core.meta import CHAR_META_BOX, CHAR_META_BUTTON
+        reply = [make('Char', 'OK'), make('Char', 'Pump 3'), make('Int', 1)]
+        reply[0].meta, reply[1].meta = CHAR_META_BUTTON, CHAR_META_BOX
+        self.assertEqual(text_of(Interpreter.pick(reply, 'box')), 'Pump 3')
+        self.assertEqual(text_of(Interpreter.pick(reply, 'button')), 'OK')
+        self.assertEqual(text_of(Interpreter.pick(reply, 'answer')), 'OK')
+
+
+class NewIdTest(unittest.TestCase):
+    def test_a_new_number_each_time(self):
+        i = run('Int[a] = newid\nInt[b] = newid\nsend Display,Show a == b')
+        a, b = value_of(i.lookup('a'))[1], value_of(i.lookup('b'))[1]
+        self.assertTrue(1 <= a < 2 ** 31 and 1 <= b < 2 ** 31)
+        self.assertNotEqual(a, b)
+        self.assertEqual(i.shown, ['false'])
+
+    def test_newid_is_not_a_name(self):
+        with self.assertRaises(LangError):
+            run('Int[newid] = 3')
+
+
 if __name__ == '__main__':
     unittest.main()

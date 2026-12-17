@@ -75,7 +75,7 @@ from opbase import (META_TEXT, META_WANT, ST_FAILED, TLV, decode_all,  # noqa: E
                     make, registry, text_of, value_of)
 
 KEYWORDS = {'send', 'ask', 'if', 'elif', 'else', 'end', 'while', 'true', 'false',
-            'on', 'start', 'wait', 'stop', 'reply'}
+            'on', 'start', 'wait', 'stop', 'reply', 'newid'}
 OPENERS = ('if', 'while', 'on', 'start')      # words that open a block ended by end
 
 
@@ -97,6 +97,7 @@ class Halt(Exception):
 CHANNELS = {'interpreter': 60, 'operators': 61, 'internal': 62, 'external': 1}
 DIRECTORIES: List[str] = []   # [directories]: where programs may be run from
 SETTINGS = {'timeout': 3.0}   # [settings]
+WAITS: Dict[str, Optional[float]] = {}   # [waits]: a message's own wait (None: no limit)
 INTERNAL = set()          # U's own agents, by name or mtype: calls to them are Internal
 
 
@@ -132,6 +133,17 @@ def load_operators(path: Path) -> Tuple[Dict[str, Tuple[str, int]], Optional[str
         elif section == 'directories':
             if line not in DIRECTORIES:
                 DIRECTORIES.append(line)
+        elif section == 'waits':
+            parts = line.split()
+            if len(parts) != 2:
+                raise LangError(f'{path.name} line {n}: give MESSAGE SECONDS (or none)')
+            if parts[1].lower() == 'none':
+                WAITS[parts[0].lower()] = None
+            else:
+                try:
+                    WAITS[parts[0].lower()] = float(parts[1])
+                except ValueError:
+                    raise LangError(f'{path.name} line {n}: a wait is seconds, or none')
         elif section == 'settings' and '=' in line:
             key, value = (x.strip() for x in line.split('=', 1))
             if key == 'timeout':
@@ -245,6 +257,8 @@ class Parser:
         if kind == 'word':
             if tok in ('true', 'false'):
                 return ('lit', make('Bool', tok == 'true'))
+            if tok == 'newid':                    # a new number each time it is read
+                return ('newid',)
             if tok in KEYWORDS:
                 raise LangError(f'"{tok}" cannot be used as a value')
             return ('var', tok)
@@ -338,6 +352,7 @@ class Interpreter:
         self.env: Dict[str, TLV] = {}
         self.types: Dict[str, str] = {}
         self.glock = threading.RLock()               # the shared variables
+        self.ids: set = set()                        # the numbers newid has given
         self.tl = threading.local()                  # this thread's own: locals, message
         self.messages: Dict[str, Tuple[int, int]] = {}
         self.internal = None      # INTERNAL's mtypes, found on first use
@@ -391,6 +406,14 @@ class Interpreter:
             self.out(f'  -> {name}  {show(fields)}  (ch {ch}, {kind})')
         self.agent.send(mtype=mt, subtype=st, tlvs=fields or None, channel=ch)
 
+    def wait_for(self, name: str, mt: int, st: int) -> Optional[float]:
+        """How long to wait for *name*'s answer: its line in u.conf's
+        [waits], by name or by mtype,subtype, else the timeout."""
+        for key in (name.lower(), f'{mt},{st}'):
+            if key in WAITS:
+                return WAITS[key]
+        return self.timeout
+
     def ask(self, name: str, fields: List[TLV], channel: Optional[int] = None) -> List[TLV]:
         mt, st = self.resolve(name)
         ch, kind = (channel, 'operator') if channel else self.call_channel(name, mt)
@@ -408,13 +431,19 @@ class Interpreter:
                 if self.trace:
                     self.out(f'  -> {name}  {show(fields)}  (ch {ch}, {kind})')
                 self.agent.send(mtype=mt, subtype=st, tlvs=fields or None, channel=ch)
-                ok = ev.wait(self.timeout)
+                limit = self.wait_for(name, mt, st)
+                if limit is None:           # no limit: until it answers, or a halt
+                    while not ev.wait(0.5) and not self.halted.is_set():
+                        pass
+                    ok = ev.is_set()
+                else:
+                    ok = ev.wait(limit)
             finally:
                 self.unlisten(token)
         if not ok:
             if self.halted.is_set():
                 raise Halt()
-            raise LangError(f'nobody answered {name} within {self.timeout:g} s: '
+            raise LangError(f'nobody answered {name} within {limit:g} s: '
                             f'is its agent running?')
         sub, reply = box['r']
         if self.trace:
@@ -452,11 +481,25 @@ class Interpreter:
             with self.glock:
                 self.env[name], self.types[name] = t, tname
 
+    def new_id(self) -> int:
+        """newid: a random whole number from 1 to 2147483647, never the same
+        twice in a program, for a request id that no other sender is using
+        (the command console picks its ids the same way)."""
+        import secrets
+        with self.glock:
+            while True:
+                n = secrets.randbelow(2 ** 31 - 1) + 1
+                if n not in self.ids:
+                    self.ids.add(n)
+                    return n
+
     # values
     def value(self, node, want: Optional[str] = None) -> TLV:
         kind = node[0]
         if kind == 'lit':
             return node[1]
+        if kind == 'newid':
+            return make('Int', self.new_id())
         if kind == 'var':
             t = self.lookup(node[1])
             if t is None:
@@ -547,10 +590,21 @@ class Interpreter:
             reply = self.ask(m.group(1), self.fields(m.group(2)))
             if not reply:
                 raise LangError(f'{m.group(1)} sent back nothing to put in {name}')
-            t = self.as_type(reply[0], tname)
+            t = self.as_type(self.pick(reply, name), tname)
         else:
             t = self.expression(rest, tname)
         self.store(name, tname, plain(t))
+
+    @staticmethod
+    def pick(reply: List[TLV], name: str) -> TLV:
+        """The reply's field named like the variable (Char[box] = ask ...
+        takes the reply's box), else its first field."""
+        from umm.tools import send as sendtool
+        for t in reply:
+            if t.meta and any(meta == t.meta and mname == name for meta, mname
+                              in sendtool.meta_registry.entries_for_type(t.type_id)):
+                return t
+        return reply[0]
 
     def condition(self, text: str, word: str) -> bool:
         t = self.expression(text)
