@@ -27,11 +27,12 @@ Sends:
     102  SwitchState    Int(switch), Bool[on]   - the switch's state, after each
                                                   change and for SwitchStatus
 
-Pins are BCM GPIO numbers (GPIO26 is physical pin 37).  Most relay boards
-switch on when their input is low: give --active-low for those.
+Pins are BCM GPIO numbers (GPIO17 is physical pin 11).  Most relay boards
+switch on when their input is low: give --active-low for those.  umm.conf's
+[agent.switch] has the pins for a 4-channel relay module and other boards.
 
-    python3 -m examples.gpio.switch --pins 26,20,21 --active-low
-    python3 -m examples.gpio.switch --pins 26,20,21 --simulate     # no hardware
+    python3 -m examples.gpio.switch --pins 17,27,22,23 --active-low
+    python3 -m examples.gpio.switch --pins 17,27,22,23 --simulate  # no hardware
 
 The agent times a flash itself, on the Pi's own clock, so the network's
 delays never stretch it: each edge is due a fixed time after the last one was

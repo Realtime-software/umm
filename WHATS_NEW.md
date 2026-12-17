@@ -10,6 +10,15 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released
+
+- The switch agent's supplied pins are now for a 4-channel opto-isolated
+  relay module on jumper wires (--pins 17,27,22,23 --active-low: IN1-IN4 on
+  GPIO 17, 27, 22, 23), with its wiring and the config.txt line that keeps
+  the relays off at boot. umm.conf's comment has lines for other boards
+  (Waveshare 3- and 8-relay boards, 1- and 2-channel modules). If you used
+  the old pins (26, 20, 21), put them in umm.local.conf.
+
 ## 1.6.1 - 17 December 2026
 
 - umm_system (mtype 26), a new standard agent: answers questions about
