@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released
+## 1.6.0 - 17 December 2026
 
 - U: uses lines name the outside agents a program calls, and U checks
   them before it runs. uses NAME (notify): it does not run while one is
