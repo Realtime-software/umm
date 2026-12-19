@@ -1,22 +1,87 @@
 # Universal Message Manager (UMM)
 
-UMM is a typed publish/subscribe middleware. Agents attach to a central **router**
-and register subscriptions; the router dispatches messages to matching subscribers
-based on channel, message type (`mtype`), subtype, and optional **content matching**
-on the TLV-encoded payload. It ships with a service stack (timer, type directory,
-supervisor, parser, database, feed, inter-router bridge), a web console, two worked
-demos (a parcel-sorting machine and a tank-level controller), and a wire-compatible
-C implementation of the router and client library.
+**Small programs, in any language, on any machine, joined only by typed messages.**
+
+![One tick of the tank demo: the tank's level goes to the router, which hands a copy to the screen, the controller and the database](docs/one-tick.gif)
+
+*One tick of the tank demo. The tank sends its level to the router; the router hands a
+copy to each agent that asked for it. None of the agents knows the others exist.*
+
+UMM is a typed publish/subscribe system. Each part of a system is an **agent**: a separate
+program that talks only by sending messages through a **router**. The router delivers each
+message to every agent that asked for it, by message type and, if the agent wants, by what
+the message contains ("tank 2's level, when it is below 20").
+
+- **Any language.** Agents are written in Python, C, Rust or Ruby today. The wire format is
+  documented to the byte, so any language that can open a socket can join.
+- **Any machine.** The same agents run on a laptop, a Raspberry Pi or a $10 ESP32 board,
+  and routers on different machines can be bridged.
+- **Testable alone.** An agent's whole interface is its messages, so a test is a message in
+  and a message out, against a real router.
+- **Batteries included.** A timer, a supervisor that restarts agents, a database agent,
+  state machines in text files, a web console, a desktop manager app, security with
+  identities and permissions, and demos: a tank and pump, a parcel sorter, chess, an
+  internet radio clipper, relays on a Pi.
+
+### Try it
+
+**The easy way: the UMM Manager.** The Manager is a desktop app that sets UMM up,
+starts and stops it and the demos, and shows every agent with its messages and logs.
+Get the latest release from [umm.braham.net/download](https://umm.braham.net/download/)
+(or clone this repository), then double-click `UMM Manager.app` (macOS) or
+`UMM Manager.cmd` (Windows), or run `./umm-manager` (Linux). The UMM Manager Guide,
+one of the manuals on the same page, walks through a first session.
+
+**From a terminal:**
+
+```bash
+git clone https://github.com/Realtime-software/umm.git && cd umm
+./runumm setup            # checks Python 3.7+, asks before installing anything
+./runumm start            # the router, the supervisor and the web console
+./runumm start tank       # the tank demo
+# open http://localhost:8765/tank_gui.html
+```
+
+### An agent in a few lines
+
+This one adds up the numbers it is sent and says the new total each time:
+
+```python
+from umm.agent import UMMAgent
+from umm.core.tlv import decode_all
+from umm.types.builtin import IntType
+
+INT = IntType()
+agent = UMMAgent(host='localhost', port=5300, process_name='Counter', agent_mtype=9400)
+agent.connect()
+total = 0
+
+def on_add(msg):                                  # 9400,101: add the Ints it carries
+    global total
+    total += sum(INT.unpack(t.value) for t in decode_all(msg.tdata.value) if t.type_id == 2)
+    agent.send(9400, 103, [INT.make_tlv(total)])  # 9400,103: say the new total
+
+agent.register(mtype=9400, subtype=101, callback=on_add)
+agent.run()
+```
+
+Send it a number with `./runumm start send -- 9400,101 Int 5`, and watch the traffic with
+`./runumm start parser`.
+
+**More:** [umm.braham.net](https://umm.braham.net/) has the manuals, nine short
+[videos](https://umm.braham.net/explained/) and the articles behind the design, starting
+with [The big idea is messaging](https://umm.braham.net/the-big-idea-is-messaging/).
 
 ## Download
 
-**Most people should download UMM from the website, not from here:**
-**https://umm.braham.net/download/**
+There are two ways to get UMM, and both have the UMM Manager:
 
-The website has the packaged release (`UMMProject-<version>.zip`) with the UMM Manager
-ready to run, and the manuals as PDFs. This repository holds the same source, for
-reading the code, following changes and reporting problems. To run from a clone,
-follow "Getting started" below from step 2.
+- **A release, from the website: https://umm.braham.net/download/.** Each release is
+  a tested version, packed as one zip (`UMMProject-<version>.zip`), with the manuals
+  beside it as PDFs. This is the best choice for most people.
+- **This repository.** The same source, with changes as they are made, so it can be
+  ahead of the latest release. Clone it to read the code, follow changes or report
+  problems. To run from a clone, follow "Getting started" below from step 2.
 
 `./runumm version` shows which release you have; [WHATS_NEW.md](WHATS_NEW.md) lists
 what each release changes.
