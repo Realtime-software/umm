@@ -919,9 +919,22 @@ function selLog(div,d){
       <div class="df2"><span class="dk">origin</span><span class="dv">${d.origin}</span></div>
       <div class="df2"><span class="dk">reg_id</span><span class="dv">${d.reg_id}</span></div>
       <div class="df2"><span class="dk">msg_id</span><span class="dv">${d.msg_id}</span></div>
+      <div class="df2"><span class="dk">received</span><span class="dv">${fmtWhen(d.ts_ms)}</span></div>
       <div class="df2"><span class="dk">flags</span><span class="dv">0x${(d.flags||0).toString(16)}</span></div>
     </div>
     <div class="tt">${tlvTree(d.tlvs)}</div>${cancelBtn}`;
+}
+
+// Date, time and timezone the console received a message (ts_ms), in the browser's own zone.
+function fmtWhen(ms){
+  if(!ms) return '—';
+  const t=new Date(ms), p=(n,w=2)=>String(n).padStart(w,'0');
+  const off=-t.getTimezoneOffset(), sign=off<0?'-':'+', a=Math.abs(off);
+  let zone='';
+  try{ zone=new Intl.DateTimeFormat(undefined,{timeZoneName:'short'}).formatToParts(t).find(x=>x.type==='timeZoneName').value; }catch(e){}
+  const utc=`UTC${sign}${p(Math.floor(a/60))}:${p(a%60)}`;
+  return `${t.getFullYear()}-${p(t.getMonth()+1)}-${p(t.getDate())} ${p(t.getHours())}:${p(t.getMinutes())}:${p(t.getSeconds())}.${p(t.getMilliseconds(),3)} `
+       + (zone && zone!==utc && !zone.startsWith('GMT') ? `${zone} (${utc})` : utc);
 }
 
 function renderSubs(){
