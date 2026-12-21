@@ -1,0 +1,824 @@
+"""
+examples/camera/camera.py
+=========================
+Camera Agent - sends what a camera sees as Frame messages, each one whole
+JPEG picture, so a viewer anywhere the messages reach can show it, and any
+agent can look at it, save it or pass it on.
+
+mtype = 5510  (Camera)
+
+Receives:
+    102  Start        [settings]  open the camera and send frames
+    103  Stop         -           stop sending, close the camera
+    104  Settings     settings    change the settings (they last until it
+                                  restarts: put them in [startup.camera] to keep them)
+    105  CameraStatus -           the answer is CameraState
+    107  Snapshot     -           one picture now, as Picture (the camera opens
+                                  for it if it is off, and closes again)
+Sends:
+    101  Frame        Int[index] camera, Int[seq], UTime[start], Int[width],
+                      Int[height], Char[codec] jpeg, Raw[image]
+    106  CameraState  Char[state] off, starting or on, Int[index], Int[seq],
+                      JSON settings, note, cameras, fps, kbps, encoder, segments
+    108  Picture      as Frame: the answer to Snapshot
+    109  Segment      in h264 mode, instead of Frames: Int[index] camera, Int[seq],
+                      UTime[start], Int[duration-ms], Int[width], Int[height],
+                      Char[codec] h264, Char[mime], Raw[init], Raw[video]
+
+Settings (each optional, in Settings or Start):
+    Int[camera] 1        the camera number its frames carry (Int[index])
+    Char[device] default the camera: default, a device (macOS "0" or its name,
+                         Linux "/dev/video0", Windows its name), or test, a
+                         moving test picture that needs no camera
+    Int[width] 1280      the pictures' width; the height keeps the camera's shape
+    Int[fps] 10          frames a second, 1 to 30
+    Int[quality] 75      JPEG quality, 1 (smallest) to 100 (best)
+    Char[codec] jpeg     jpeg: a Frame for each picture; h264: a Segment of
+                         video every Int[duration-ms], about a tenth the size
+    Int[duration-ms] 1000  H.264: segment length, 250 to 10000 ms
+    Int[bitrate] 1500    H.264: kbit/s
+
+In H.264 mode each Segment is one fragment of a fragmented MP4 starting with a
+keyframe, with the MP4's start-up part beside it, so a viewer can join at any
+segment, and the segments one after another (after one start-up part) are an
+MP4 file.  The encoder is libx264 where PyAV has it (each segment goes as soon
+as it ends), else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows'
+Media Foundation).  A Snapshot is a JPEG in either mode.
+
+    python3 -m examples.camera.camera      (needs PyAV: runumm setup whisper
+                                            installs it, and the camera uses it)
+
+The camera is open only while it sends (or takes a Snapshot); CameraState
+says which.  On a Mac, the first time, macOS asks to let the app that started
+UMM use the camera.  A frame is dropped, not queued, when the router is
+slower than the camera, so what is shown is never behind.
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import signal
+import sys
+import threading
+import time
+from fractions import Fraction
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent.parent))
+
+from umm.agent import UMMAgent, reply_channel
+from umm.cli import standard_parser, parse_standard, apply_permanent
+from umm.capability import register_capability_handler
+from umm.core.meta import INT_META_INDEX
+from umm.types.builtin import JsonType
+from examples.camera.common import (
+    fields, Outbox, INT, CHAR, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
+    SETTINGS, CAMERA_STATUS, CAMERA_STATE, SNAPSHOT, PICTURE, SEGMENT, META_SEQ, META_STATE,
+    META_DEVICE, META_WIDTH, META_FPS, META_QUALITY, META_CAMERA, META_CODEC, META_DURATION,
+    META_BITRATE, segment_tlvs, segment_specs)
+
+JSON = JsonType()
+DEFAULTS = {'camera': 1, 'device': 'default', 'width': 1280, 'fps': 10, 'quality': 75,
+            'codec': 'jpeg', 'segment': 1000, 'bitrate': 1500}
+_FIELDS = [('camera', 'Int', META_CAMERA), ('device', 'Char', META_DEVICE),
+           ('width', 'Int', META_WIDTH), ('fps', 'Int', META_FPS),
+           ('quality', 'Int', META_QUALITY), ('codec', 'Char', META_CODEC),
+           ('segment', 'Int', META_DURATION), ('bitrate', 'Int', META_BITRATE)]
+WARM_UP = 0.8          # seconds a camera opened for a Snapshot settles its exposure
+SNAP_WAIT = 15.0       # seconds a Snapshot waits for a picture
+BACKLOG = 3            # frames waiting to go before new ones are dropped
+
+
+def settings_from(f: dict) -> dict:
+    return {k: f[(t, m)] for k, t, m in _FIELDS if (t, m) in f}
+
+
+def check(s: dict) -> str:
+    if 'width' in s and not 160 <= s['width'] <= 3840:
+        return 'width must be 160 to 3840'
+    if 'fps' in s and not 1 <= s['fps'] <= 30:
+        return 'fps must be 1 to 30'
+    if 'quality' in s and not 1 <= s['quality'] <= 100:
+        return 'quality must be 1 to 100'
+    if 'camera' in s and s['camera'] < 0:
+        return 'camera must be 0 or more'
+    if 'codec' in s and s['codec'] not in ('jpeg', 'h264'):
+        return 'codec must be jpeg or h264'
+    if 'segment' in s and not 250 <= s['segment'] <= 10000:
+        return 'a segment (duration-ms) must be 250 to 10000 ms'
+    if 'bitrate' in s and not 100 <= s['bitrate'] <= 20000:
+        return 'bitrate must be 100 to 20000 kbit/s'
+    if 'device' in s and not str(s['device']).strip():
+        return 'device must not be empty (default for the usual camera)'
+    return ''
+
+
+def qscale(quality: int) -> int:
+    """JPEG quality 1-100 as the encoder's scale, 31 (smallest) to 2 (best)."""
+    return round(2 + (100 - max(1, min(100, quality))) * 29 / 99)
+
+
+class SourceError(Exception):
+    pass
+
+
+# ── the camera ────────────────────────────────────────────────────────────────
+
+def list_cameras() -> list:
+    """The cameras the system knows by name (Mac and Windows), without opening any."""
+    try:
+        import av
+        import av.logging
+    except ImportError:
+        return []
+    fmt = {'darwin': 'avfoundation', 'win32': 'dshow'}.get(sys.platform)
+    if fmt is None:
+        return sorted(str(p) for p in Path('/dev').glob('video*'))
+    names, video = [], True
+    level = av.logging.get_level()
+    try:
+        av.logging.set_level(av.logging.INFO)          # the list is logged at INFO
+        with av.logging.Capture() as logs:
+            try:
+                av.open('' if fmt == 'avfoundation' else 'dummy', format=fmt,
+                        options={'list_devices': 'true'}).close()
+            except Exception:
+                pass
+    except Exception:
+        return []
+    finally:
+        av.logging.set_level(level)
+    for _level, _name, line in logs:
+        line = line.strip()
+        if 'audio devices' in line.lower():
+            video = False
+        elif fmt == 'avfoundation' and video and line.startswith('[') and '] ' in line:
+            names.append(line.split('] ', 1)[1])          # "[0] FaceTime HD Camera"
+        elif fmt == 'dshow' and '(video)' in line and '"' in line:
+            names.append(line.split('"')[1])
+    return names
+
+
+class Source:
+    """Reads the camera on a thread of its own and hands each frame (a PyAV
+    VideoFrame) and the time it was taken to on_frame(frame, t)."""
+
+    def __init__(self, device: str, fps: int, width: int, on_frame, on_end) -> None:
+        self.device, self.fps, self.width = device, fps, width
+        self.on_frame, self.on_end = on_frame, on_end
+        self.stopping = threading.Event()
+        self.thread = threading.Thread(target=self.run, daemon=True)
+
+    def start(self) -> None:
+        self.thread.start()
+
+    def stop(self) -> None:
+        self.stopping.set()
+
+    def run(self) -> None:
+        why = ''
+        try:
+            self.read()
+        except Exception as exc:
+            why = str(exc) or exc.__class__.__name__
+        self.on_end(self, '' if self.stopping.is_set() else (why or 'the camera stopped'))
+
+    def tries(self):
+        """(name, format, options) to open, best first: a camera takes only
+        the sizes and rates it has, so ask for less each time."""
+        dev, w = self.device, self.width
+        size = f'{w}x{w * 9 // 16}'
+        if dev == 'test':
+            return [(f'testsrc2=size={size}:rate={max(self.fps, 1)}', 'lavfi', {})]
+        if sys.platform == 'darwin':
+            name = dev
+            if dev == 'default':
+                # the first camera: a Mac lists its screens as cameras too
+                found = [n for n in list_cameras() if not n.startswith('Capture screen')]
+                if not found:
+                    raise SourceError('no camera on this Mac (it lists only its screens): '
+                                      'connect one, or give Char[device] "test" for a test '
+                                      'picture, or "Capture screen 0" to send the screen')
+                name = found[0]
+            return [(name, 'avfoundation', {'framerate': r, 'video_size': size})
+                    for r in ('30', '15')] + \
+                   [(name, 'avfoundation', {'framerate': r}) for r in ('30', '15', '25', '24')]
+        if sys.platform.startswith('linux'):
+            name = '/dev/video0' if dev == 'default' else dev
+            return [(name, 'v4l2', {'input_format': 'mjpeg', 'video_size': size,
+                                    'framerate': '30'}),
+                    (name, 'v4l2', {'video_size': size}), (name, 'v4l2', {})]
+        if sys.platform == 'win32':
+            name = dev
+            if dev == 'default':
+                found = list_cameras()
+                if not found:
+                    raise SourceError('no camera found: give Char[device] the camera\'s name')
+                name = found[0]
+            return [(f'video={name}', 'dshow', {'video_size': size, 'framerate': '30'}),
+                    (f'video={name}', 'dshow', {})]
+        raise SourceError(f'no camera support on {sys.platform}: use Char[device] "test"')
+
+    def open(self, av):
+        errors = []
+        for name, fmt, options in self.tries():
+            if fmt not in av.formats_available:
+                raise SourceError(f'this PyAV has no {fmt} input: the camera cannot be read')
+            try:
+                return av.open(name, format=fmt, options=options), fmt
+            except Exception as exc:
+                errors.append(str(exc))
+        hint = (' (on a Mac, allow the camera for the app that started UMM: System '
+                'Settings, Privacy & Security, Camera)' if sys.platform == 'darwin' else '')
+        raise SourceError(f'the camera could not be opened: {errors[-1] if errors else "?"}{hint}')
+
+    def read(self) -> None:
+        try:
+            import av
+        except ImportError:
+            raise SourceError('the camera agent needs PyAV: run "./runumm setup whisper", '
+                              'which installs it, or pip install av for its Python')
+        container, fmt = self.open(av)
+        paced = fmt == 'lavfi'               # the test picture comes as fast as it is asked
+        t0 = time.time()
+        try:
+            stream = container.streams.video[0]
+            tb = float(stream.time_base or 0)
+            first_pts = None
+            for frame in self.frames(container, stream):
+                if self.stopping.is_set():
+                    return
+                if paced:
+                    if first_pts is None:
+                        first_pts = frame.pts or 0
+                    due = t0 + ((frame.pts or 0) - first_pts) * tb
+                    if due > time.time() and self.stopping.wait(due - time.time()):
+                        return
+                self.on_frame(frame, time.time())
+        finally:
+            container.close()
+
+    def frames(self, container, stream):
+        """The frames, waiting when there are none yet: a camera on a Mac
+        answers "try again" (EAGAIN) until it has a picture, which is not an error."""
+        packets = container.demux(stream)
+        tries = 0
+        while not self.stopping.is_set():
+            try:
+                packet = next(packets)
+            except StopIteration:
+                return
+            except OSError as exc:
+                if exc.errno not in (errno.EAGAIN, errno.EWOULDBLOCK) or tries > 10000:
+                    raise
+                tries += 1
+                time.sleep(0.001)
+                packets = container.demux(stream)
+                continue
+            tries = 0
+            yield from packet.decode()
+
+
+class Jpeg:
+    """Encodes frames as JPEG pictures of a given width (the height keeps the
+    frame's shape) and quality."""
+
+    def __init__(self, width: int, quality: int) -> None:
+        self.width, self.quality = width, quality
+        self.ctx, self.size = None, None
+
+    def encode(self, frame) -> tuple:
+        import av
+        w = min(self.width, frame.width) & ~1
+        h = max(2, round(w * frame.height / frame.width) & ~1)
+        if self.ctx is None or self.size != (w, h):
+            ctx = av.CodecContext.create('mjpeg', 'w')
+            ctx.width, ctx.height, ctx.pix_fmt = w, h, 'yuvj420p'
+            ctx.time_base = Fraction(1, 30)
+            q = str(qscale(self.quality))
+            ctx.options = {'qmin': q, 'qmax': q}
+            ctx.open()
+            self.ctx, self.size = ctx, (w, h)
+        out = frame.reformat(width=w, height=h, format='yuvj420p')
+        out.pts = None
+        data = b''.join(bytes(p) for p in self.ctx.encode(out))
+        return data, w, h
+
+
+# encoders to try for H.264, best first: libx264 sends each segment as soon as
+# it ends; a hardware encoder (Mac, Pi 4, Windows) uses less of the processor
+# but holds frames back a little longer
+H264_ENCODERS = ['libx264', 'h264_videotoolbox', 'h264_v4l2m2m', 'h264_mf', 'libopenh264']
+_H264_OPTIONS = {'libx264': {'preset': 'veryfast', 'tune': 'zerolatency',
+                             'x264-params': 'scenecut=0'},
+                 'h264_videotoolbox': {'realtime': '1'}}
+
+
+def h264_encoder():
+    """The first H.264 encoder this PyAV has, or None."""
+    import av
+    for name in H264_ENCODERS:
+        try:
+            av.codec.Codec(name, 'w')
+            return name
+        except Exception:
+            continue
+    return None
+
+
+class _Sink:
+    """Where the MP4 muxer writes: kept in memory, and cut into boxes."""
+
+    def __init__(self) -> None:
+        self.buf, self.pos = bytearray(), 0
+
+    def write(self, b) -> int:
+        self.buf += bytes(b)
+        self.pos += len(b)
+        return len(b)
+
+    def tell(self) -> int:
+        return self.pos
+
+    def flush(self) -> None:
+        pass
+
+
+def mp4_boxes(buf) -> tuple:
+    """The whole top-level boxes at the start of buf: [(type, bytes)], and how
+    many bytes they take."""
+    out, i = [], 0
+    while i + 8 <= len(buf):
+        n = int.from_bytes(buf[i:i + 4], 'big')
+        if n < 8 or i + n > len(buf):
+            break
+        out.append((bytes(buf[i + 4:i + 8]).decode('latin-1'), bytes(buf[i:i + n])))
+        i += n
+    return out, i
+
+
+def avc_mime(init: bytes) -> str:
+    """The codec a browser's MediaSource wants, from the avcC box: avc1.PPCCLL."""
+    i = init.find(b'avcC')
+    if i < 0 or i + 8 > len(init):
+        return 'avc1.42E01F'
+    return 'avc1.%02X%02X%02X' % (init[i + 5], init[i + 6], init[i + 7])
+
+
+def fragment_start(moof: bytes) -> int:
+    """A fragment's first time (tfdt), in the stream's time base (ms here)."""
+    i = moof.find(b'tfdt')
+    if i < 0:
+        return 0
+    if moof[i + 4] == 1:
+        return int.from_bytes(moof[i + 8:i + 16], 'big')
+    return int.from_bytes(moof[i + 8:i + 12], 'big')
+
+
+class H264:
+    """Encodes frames as H.264 in a fragmented MP4, a keyframe every segment,
+    and hands each fragment to on_segment(init, video, start, width, height,
+    mime) as soon as the muxer has written it whole."""
+
+    def __init__(self, width: int, fps: int, segment_ms: int, kbps: int, on_segment) -> None:
+        self.width, self.fps, self.segment_ms, self.kbps = width, fps, segment_ms, kbps
+        self.on_segment = on_segment
+        self.out = self.stream = None
+        self.sink = _Sink()
+        self.init = None
+        self.size = None
+        self.t0, self.last_pts = 0.0, -1
+        self.encoder = None
+
+    def open(self, frame, t: float) -> None:
+        import av
+        self.encoder = h264_encoder()
+        if self.encoder is None:
+            raise RuntimeError('this PyAV has no H.264 encoder: use Char[codec] "jpeg"')
+        w = min(self.width, frame.width) & ~1
+        h = max(2, round(w * frame.height / frame.width) & ~1)
+        self.size, self.t0 = (w, h), t
+        self.out = av.open(self.sink, mode='w', format='mp4',
+                           options={'movflags': 'frag_keyframe+empty_moov+default_base_moof'})
+        st = self.out.add_stream(self.encoder, rate=self.fps)
+        st.width, st.height, st.pix_fmt = w, h, 'yuv420p'
+        st.time_base = Fraction(1, 1000)
+        cc = st.codec_context
+        cc.time_base = Fraction(1, 1000)
+        cc.gop_size = max(1, round(self.fps * self.segment_ms / 1000))
+        cc.max_b_frames = 0
+        cc.bit_rate = self.kbps * 1000
+        cc.options = dict(_H264_OPTIONS.get(self.encoder, {}))
+        self.stream = st
+
+    def encode(self, frame, t: float) -> None:
+        import av
+        if self.out is None:
+            self.open(frame, t)
+        w, h = self.size
+        f = frame.reformat(width=w, height=h, format='yuv420p')
+        f.pict_type = av.video.frame.PictureType.NONE    # the encoder picks the keyframes
+        pts = max(int((t - self.t0) * 1000), self.last_pts + 1)
+        self.last_pts = pts
+        f.pts, f.time_base = pts, Fraction(1, 1000)
+        self.out.mux(self.stream.encode(f))
+        self.drain()
+
+    def drain(self) -> None:
+        boxes, used = mp4_boxes(self.sink.buf)
+        keep = 0
+        i = 0
+        while i < len(boxes):
+            kind, data = boxes[i]
+            if kind in ('ftyp', 'moov'):                    # the start-up part
+                self.init = data if kind == 'ftyp' else (self.init or b'') + data
+                keep += len(data)
+                i += 1
+            elif kind == 'moof':
+                if i + 1 >= len(boxes):
+                    break                                   # its mdat is still coming
+                mdat = boxes[i + 1][1]
+                start = self.t0 + fragment_start(data) / 1000
+                self.on_segment(self.init or b'', data + mdat, start, self.size[0],
+                                self.size[1], avc_mime(self.init or b''))
+                keep += len(data) + len(mdat)
+                i += 2
+            else:                                           # mfra at the end: not needed
+                keep += len(data)
+                i += 1
+        del self.sink.buf[:keep]
+
+    def close(self) -> None:
+        """Send what is left as a last, shorter segment."""
+        if self.out is None:
+            return
+        try:
+            self.out.mux(self.stream.encode(None))
+            self.out.close()
+            self.drain()
+        except Exception:
+            pass
+        self.out = None
+
+
+# ── the agent ─────────────────────────────────────────────────────────────────
+
+class Camera:
+    def __init__(self, agent, mtype: int, quiet: bool = False, make_source=None,
+                 make_encoder=None, make_video=None) -> None:
+        self.agent, self.mtype, self.quiet = agent, mtype, quiet
+        self.make_source = make_source or (lambda dev, fps, width, on_frame, on_end:
+                                           Source(dev, fps, width, on_frame, on_end))
+        self.make_encoder = make_encoder or Jpeg
+        self.make_video = make_video or H264
+        self.video = None              # the H.264 encoder, in h264 mode
+        self.segments = 0
+        self.frames = []               # when the last few seconds' frames went
+        self.lock = threading.RLock()
+        self.outbox = Outbox(agent, self.say)
+        self.settings = dict(DEFAULTS)
+        self.state = 'off'             # off, starting, on (failed: off with a note)
+        self.note = ''
+        self.sending = False           # Start asked for frames
+        self.source = None
+        self.jpeg = None
+        self.seq = 0
+        self.next_due = 0.0
+        self.last_t = 0.0              # when the camera's last frame came
+        self.snaps = []                # reply channels of Snapshots waiting
+        self.snap_until = 0.0
+        self.opened_at = 0.0
+        self.sent = []                 # (time, bytes) of the last few seconds' frames
+        self.dropped = 0
+        self.cameras = None
+
+    def say(self, text: str) -> None:
+        if not self.quiet:
+            print(f"[CAMERA] {text}", flush=True)
+
+    def send(self, subtype: int, tlvs: list, channel: int = 1) -> None:
+        self.outbox.send(mtype=self.mtype, subtype=subtype, tlvs=tlvs, channel=channel)
+
+    # ── opening and closing ───────────────────────────────────────────────────
+
+    def want_open(self) -> bool:
+        return self.sending or bool(self.snaps)
+
+    def settle(self) -> None:
+        if self.want_open() and self.source is None:
+            s = self.settings
+            self.jpeg = self.make_encoder(s['width'], s['quality'])
+            self.video = (self.make_video(s['width'], s['fps'], s['segment'], s['bitrate'],
+                                          self.on_segment) if s['codec'] == 'h264' else None)
+            self.opened_at, self.next_due, self.last_t = time.time(), 0.0, 0.0
+            self.state = 'starting'
+            self.source = self.make_source(s['device'], s['fps'], s['width'],
+                                           self.on_frame, self.ended)
+            self.source.start()
+        elif not self.want_open() and self.source is not None:
+            self.close()
+            self.state = 'off'
+
+    def ended(self, src, why: str) -> None:
+        """The camera stopped by itself, or could not be opened."""
+        with self.lock:
+            if src is not self.source:
+                return
+            self.source, self.sending, self.state = None, False, 'off'
+            video, self.video = self.video, None
+            if video is not None:
+                video.close()
+            snaps, self.snaps = self.snaps, []
+            self.note = why
+            self.say(f"stopped: {why}")
+        for ch in snaps:
+            self.send_state(ch)
+        self.send_state()
+
+    # ── each frame ────────────────────────────────────────────────────────────
+
+    def on_frame(self, frame, t: float) -> None:
+        with self.lock:
+            if self.source is None:
+                return
+            if self.state == 'starting':
+                self.state = 'on' if self.sending else 'starting'
+                if self.sending:
+                    self.say(f"on: {frame.width}x{frame.height} from the camera")
+                    changed = True
+                else:
+                    changed = False
+            else:
+                changed = False
+            snap = bool(self.snaps) and (t - self.opened_at >= WARM_UP or self.sending
+                                         or self.settings['device'] == 'test')
+            fps = self.settings['fps']
+            # a frame a little early is on time: up to half the camera's own
+            # interval, so a camera's jitter doesn't skip frames it should send
+            gap = t - self.last_t if self.last_t else 0.0
+            self.last_t = t
+            early = max(0.005, min(0.5 * gap, 0.5 / fps))
+            due = self.sending and t >= self.next_due - early
+            if not (snap or due):
+                pass
+            elif due and not snap and self.outbox.q.qsize() >= BACKLOG:
+                self.dropped += 1                  # the router is behind: skip this one
+                self.next_due = t + 1 / fps
+            else:
+                if due:
+                    self.seq += 1
+                    if self.next_due < t - 1 / fps:      # the first, or after a gap
+                        self.next_due = t
+                    self.next_due += 1 / fps
+                    self.frames.append(t)
+                    while self.frames and self.frames[0] < t - 5:
+                        self.frames.pop(0)
+                    if self.video is not None:
+                        try:
+                            self.video.encode(frame, t)
+                        except Exception as exc:       # no encoder, or it failed
+                            self.video = None
+                            self.sending = False
+                            self.note = f'H.264: {exc}'
+                            self.say(self.note)
+                            self.settle()
+                            changed = True
+                    else:
+                        image, w, h = self.jpeg.encode(frame)
+                        self.send(FRAME, frame_tlvs(self.settings['camera'], self.seq, t, w, h,
+                                                    'jpeg', image))
+                        self.count(t, len(image))
+                if snap:
+                    image, w, h = self.jpeg.encode(frame)
+                    snaps, self.snaps = self.snaps, []
+                    for ch in snaps:
+                        self.send(PICTURE, frame_tlvs(self.settings['camera'], self.seq, t,
+                                                      w, h, 'jpeg', image), channel=ch)
+                    self.say(f"snapshot: {w}x{h}, {len(image) // 1024} KB")
+                    self.settle()
+                    changed = True
+        if changed:
+            self.send_state()
+
+    def count(self, t: float, n: int) -> None:
+        self.sent.append((t, n))
+        while self.sent and self.sent[0][0] < t - 5:
+            self.sent.pop(0)
+
+    def on_segment(self, init: bytes, video: bytes, start: float, w: int, h: int,
+                   mime: str) -> None:
+        """A whole H.264 segment from the encoder (called inside on_frame or close)."""
+        self.segments += 1
+        self.send(SEGMENT, segment_tlvs(self.settings['camera'], self.segments, start,
+                                        self.settings['segment'], w, h, mime, init, video))
+        self.count(time.time(), len(video))
+
+    # ── messages ──────────────────────────────────────────────────────────────
+
+    def refuse(self, why: str, channel: int = 1) -> None:
+        self.note = why
+        self.say(f"refused: {why}")
+        self.send_state(channel)
+
+    def start(self, new: dict) -> None:
+        why = check(new)
+        if why:
+            return self.refuse(why)
+        with self.lock:
+            reopen = self.source is not None and any(
+                new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
+            self.settings.update(new)
+            self.note = ''
+            if reopen:
+                self.close()
+            if not self.sending:
+                self.seq, self.dropped, self.sent, self.frames = 0, 0, [], []
+                self.segments = 0
+            self.sending = True
+            self.settle()
+            self.say(f"starting: {self.settings['device']}, {self.settings['width']} wide, "
+                     f"{self.settings['fps']} fps, quality {self.settings['quality']}")
+        self.send_state()
+
+    def close(self) -> None:
+        src, self.source = self.source, None
+        if src is not None:
+            src.stop()
+        video, self.video = self.video, None
+        if video is not None:
+            video.close()                      # the last segment goes too
+
+    def stop(self) -> None:
+        with self.lock:
+            self.sending, self.note = False, ''
+            self.settle()
+            self.say(f"off after {self.seq} frames")
+        self.send_state()
+
+    def change(self, new: dict) -> None:
+        why = check(new)
+        if why:
+            return self.refuse(why)
+        with self.lock:
+            reopen = self.source is not None and any(
+                new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
+            self.settings.update(new)
+            self.note = ''
+            if reopen:
+                self.close()
+                self.settle()
+        self.send_state()
+
+    def snapshot(self, channel: int) -> None:
+        with self.lock:
+            self.snaps.append(channel)
+            self.snap_until = time.time() + SNAP_WAIT
+            self.settle()
+
+    def tick(self) -> None:
+        """Once a second: give up a Snapshot the camera never answered."""
+        with self.lock:
+            late = self.snaps and time.time() > self.snap_until
+            if late:
+                snaps, self.snaps = self.snaps, []
+                self.note = 'the camera gave no picture for the Snapshot'
+                self.settle()
+        if late:
+            for ch in snaps:
+                self.send_state(ch)
+
+    def send_state(self, channel: int = 1) -> None:
+        with self.lock:
+            if self.cameras is None:
+                self.cameras = list_cameras()
+            now = time.time()
+            recent = [(t, n) for t, n in self.sent if t >= now - 5]
+            span = (now - recent[0][0]) if len(recent) > 1 else 0
+            fr = [t for t in self.frames if t >= now - 5]
+            fspan = (fr[-1] - fr[0]) if len(fr) > 1 else 0
+            doc = {'settings': dict(self.settings), 'note': self.note,
+                   'cameras': self.cameras, 'dropped': self.dropped,
+                   'segments': self.segments,
+                   'encoder': (getattr(self.video, 'encoder', '') or '' if self.video is not None else
+                               'mjpeg' if self.state != 'off' else ''),
+                   'fps': round((len(fr) - 1) / fspan, 1) if fspan else 0,
+                   'kbps': round(sum(n for _, n in recent) * 8 / 1000 / span) if span else 0}
+            tlvs = [CHAR.make_tlv(self.state, meta=META_STATE),
+                    INT.make_tlv(self.settings['camera'], meta=INT_META_INDEX),
+                    INT.make_tlv(self.seq, meta=META_SEQ),
+                    JSON.make_tlv(json.dumps(doc))]
+        self.send(CAMERA_STATE, tlvs, channel=channel)
+
+    def on_start(self, msg) -> None:
+        self.start(settings_from(fields(msg)))
+
+    def on_stop(self, msg) -> None:
+        self.stop()
+
+    def on_settings(self, msg) -> None:
+        self.change(settings_from(fields(msg)))
+
+    def on_status(self, msg) -> None:
+        self.send_state(reply_channel(msg, 1))
+
+    def on_snapshot(self, msg) -> None:
+        self.snapshot(reply_channel(msg, 1))
+
+
+# ── capability ────────────────────────────────────────────────────────────────
+
+def capability(mtype: int, name: str):
+    from umm.capability import make_capability, SubtypeSpec, TLVSpec as T
+    sets = [T(2, 'Int', 'The camera number its frames carry (default 1).', meta=META_CAMERA,
+              required=False, minimum=0),
+            T(8, 'Char', 'The camera: default, a device or its name, or test (a moving '
+                         'test picture).', meta=META_DEVICE, required=False),
+            T(2, 'Int', 'Width of the pictures (the height keeps the camera\'s shape).',
+              unit='px', meta=META_WIDTH, required=False, minimum=160, maximum=3840),
+            T(2, 'Int', 'Frames a second.', meta=META_FPS, required=False, minimum=1,
+              maximum=30),
+            T(2, 'Int', 'JPEG quality, 1 (smallest) to 100 (best).', meta=META_QUALITY,
+              required=False, minimum=1, maximum=100),
+            T(8, 'Char', 'jpeg: a Frame for each picture; h264: a Segment of video about '
+                         'each second, a tenth of the size.', meta=META_CODEC, required=False),
+            T(2, 'Int', 'H.264: segment length.', unit='ms', meta=META_DURATION,
+              required=False, minimum=250, maximum=10000),
+            T(2, 'Int', 'H.264: bitrate.', unit='kbit/s', meta=META_BITRATE, required=False,
+              minimum=100, maximum=20000)]
+    frame = frame_specs()
+    return make_capability(
+        what='Camera', instance=name, mtype=mtype,
+        description='Sends what a camera sees as Frame messages, each one whole JPEG '
+                    'picture, or as H.264 Segments of about a second each. Start and Stop '
+                    'run it; Snapshot takes one picture.',
+        subtypes=[
+            SubtypeSpec(START, 'Start', 'Open the camera and send frames. Settings given '
+                        'here change them, as Settings does.', 'in', input_tlvs=sets),
+            SubtypeSpec(STOP, 'Stop', 'Stop sending, and close the camera.', 'in'),
+            SubtypeSpec(SETTINGS, 'Settings', 'Change the settings, until the agent '
+                        'restarts (keep them in [startup.camera]).', 'in', input_tlvs=sets),
+            SubtypeSpec(CAMERA_STATUS, 'CameraStatus', 'Ask what it is doing.', 'in',
+                        response_subtype=CAMERA_STATE),
+            SubtypeSpec(CAMERA_STATE, 'CameraState', 'What it is doing, on every change.',
+                        'out', output_tlvs=[
+                            T(8, 'Char', 'off, starting or on.', meta=META_STATE),
+                            frame[0], frame[1],
+                            T(18, 'JSON', 'settings, note, cameras, fps, kbps, dropped.')]),
+            SubtypeSpec(SNAPSHOT, 'Snapshot', 'Take one picture now (opening the camera '
+                        'for it if it is off).', 'in', response_subtype=PICTURE),
+            SubtypeSpec(PICTURE, 'Picture', 'The picture a Snapshot asked for.', 'out',
+                        responds_to=SNAPSHOT, output_tlvs=frame),
+            SubtypeSpec(FRAME, 'Frame', 'One picture, while it is on (jpeg).', 'out',
+                        output_tlvs=frame),
+            SubtypeSpec(SEGMENT, 'Segment', 'About a second of video, while it is on (h264): '
+                        'one fragment of an MP4, from a keyframe, with the start-up part '
+                        'it needs.', 'out', output_tlvs=segment_specs()),
+        ])
+
+
+def main() -> None:
+    p = standard_parser('UMM Camera Agent: sends what a camera sees as messages',
+                        default_type=MT_CAMERA, default_name='Camera')
+    p.add_argument('--quiet', action='store_true', help='don\'t print as it goes')
+    args = parse_standard(p)
+
+    agent = UMMAgent(host=args.host, port=args.port, process_name=args.name,
+                     agent_mtype=args.type)
+    apply_permanent(agent, args)
+    cam = Camera(agent, args.type, args.quiet)
+
+    def stop(*_):
+        try:
+            cam.stop()
+        except Exception:
+            pass
+        try:
+            agent.disconnect()
+        finally:
+            sys.exit(0)
+
+    signal.signal(signal.SIGTERM, stop)
+    agent.connect()
+    register_capability_handler(agent, capability(args.type, args.name))
+    for sub, cb in ((START, cam.on_start), (STOP, cam.on_stop), (SETTINGS, cam.on_settings),
+                    (CAMERA_STATUS, cam.on_status), (SNAPSHOT, cam.on_snapshot)):
+        agent.register(mtype=args.type, subtype=sub, callback=cb)
+
+    def ticker():
+        while True:
+            time.sleep(1)
+            cam.tick()
+
+    threading.Thread(target=ticker, daemon=True).start()
+    print(f"[CAMERA] {args.name} (mtype {args.type}): ready, camera closed; waiting for "
+          f"Camera,Start", flush=True)
+    try:
+        agent.run()
+    except KeyboardInterrupt:
+        pass
+    cam.stop()
+
+
+if __name__ == '__main__':
+    main()

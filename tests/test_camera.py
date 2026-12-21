@@ -1,0 +1,360 @@
+"""
+tests/test_camera.py
+====================
+The camera agent's Start, Stop, Settings, Snapshot, frame rate and refusals,
+fed frames by hand (no camera, no encoder); and the viewer's feeds.
+"""
+
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import umm_ctl  # noqa: E402
+from umm.core.meta import INT_META_INDEX  # noqa: E402
+from examples.camera import common as C  # noqa: E402
+from examples.camera.common import fields, INT, CHAR  # noqa: E402
+from examples.camera import camera as K  # noqa: E402
+from examples.camera import viewer as V  # noqa: E402
+
+
+def msg(tlvs, channel=1) -> SimpleNamespace:
+    return SimpleNamespace(tdata=SimpleNamespace(value=b''.join(t.encode() for t in tlvs)),
+                           channel=channel, flags=0)
+
+
+class FakeAgent:
+    def __init__(self):
+        self.sent = []
+
+    def send(self, mtype, subtype, tlvs=None, channel=1, **kw):
+        self.sent.append((mtype, subtype, fields(msg(tlvs or [])), channel))
+
+
+class FakeSource:
+    made = []
+
+    def __init__(self, device, fps, width, on_frame, on_end):
+        self.device, self.fps, self.width = device, fps, width
+        self.on_frame, self.on_end, self.running = on_frame, on_end, False
+        FakeSource.made.append(self)
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+
+class FakeJpeg:
+    def __init__(self, width, quality):
+        self.width, self.quality = width, quality
+
+    def encode(self, frame):
+        return b'\xff\xd8JPEG' + bytes([self.quality]), self.width, self.width * 9 // 16
+
+
+FRAME = SimpleNamespace(width=1920, height=1080)
+
+
+class CameraTest(unittest.TestCase):
+
+    def setUp(self):
+        FakeSource.made = []
+        self.backlog, K.BACKLOG = K.BACKLOG, 10 ** 6     # the fake agent is never behind
+
+        self.agent = FakeAgent()
+        self.cam = K.Camera(self.agent, C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                            make_encoder=FakeJpeg)
+
+    def tearDown(self):
+        K.BACKLOG = self.backlog
+
+    def sent(self, subtype=None):
+        self.cam.outbox.flush()
+        return [s for s in self.agent.sent if subtype is None or s[1] == subtype]
+
+    def state(self):
+        import json
+        f = self.sent(C.CAMERA_STATE)[-1][2]
+        return f[('Char', C.META_STATE)], json.loads(f[('JSON', 0)])
+
+    def feed(self, t0, n, step):
+        src = FakeSource.made[-1]
+        for i in range(n):
+            src.on_frame(FRAME, t0 + i * step)
+
+    def test_start_sends_frames_at_its_rate(self):
+        self.cam.start({'fps': 5, 'device': 'test'})
+        self.assertTrue(FakeSource.made[-1].running)
+        self.assertEqual(FakeSource.made[-1].device, 'test')
+        self.feed(1000.0, 30, 1 / 30)          # one second of a 30 fps camera
+        frames = self.sent(C.FRAME)
+        self.assertEqual(len(frames), 5)
+        f = frames[0][2]
+        self.assertEqual(f[('Int', INT_META_INDEX)], 1)
+        self.assertEqual(f[('Int', C.META_SEQ)], 1)
+        self.assertEqual(f[('Int', C.META_WIDTH)], 1280)
+        self.assertEqual(f[('Int', C.META_HEIGHT)], 720)
+        self.assertEqual(f[('Char', C.META_CODEC)], 'jpeg')
+        self.assertTrue(f[('Raw', C.META_IMAGE)].startswith(b'\xff\xd8'))
+        self.assertEqual([x[2][('Int', C.META_SEQ)] for x in frames], [1, 2, 3, 4, 5])
+        self.assertEqual(self.state()[0], 'on')
+
+    def test_all_of_a_jittery_camera_at_its_own_rate(self):
+        self.cam.start({'fps': 30})
+        src = FakeSource.made[-1]
+        for i in range(30):
+            src.on_frame(FRAME, 1000.0 + i / 30 + (0.004 if i % 2 else -0.004))
+        self.assertEqual(len(self.sent(C.FRAME)), 30)
+
+    def test_stop_closes_the_camera(self):
+        self.cam.start({})
+        src = FakeSource.made[-1]
+        self.feed(1000.0, 3, 0.1)
+        self.cam.stop()
+        self.assertFalse(src.running)
+        n = len(self.sent(C.FRAME))
+        src.on_frame(FRAME, 1001.0)            # a frame already on its way
+        self.assertEqual(len(self.sent(C.FRAME)), n)
+        self.assertEqual(self.state()[0], 'off')
+
+    def test_settings_while_on_reopen_with_them(self):
+        self.cam.start({})
+        first = FakeSource.made[-1]
+        self.cam.change({'width': 640, 'quality': 40, 'camera': 3})
+        self.assertFalse(first.running)
+        self.assertTrue(FakeSource.made[-1].running)
+        self.assertEqual(FakeSource.made[-1].width, 640)
+        self.feed(1000.0, 1, 0.1)
+        f = self.sent(C.FRAME)[-1][2]
+        self.assertEqual(f[('Int', INT_META_INDEX)], 3)
+        self.assertEqual(f[('Int', C.META_WIDTH)], 640)
+        self.assertEqual(f[('Raw', C.META_IMAGE)][-1], 40)
+
+    def test_settings_while_off_keep_it_closed(self):
+        self.cam.change({'fps': 2})
+        self.assertEqual(FakeSource.made, [])
+        self.assertEqual(self.state()[1]['settings']['fps'], 2)
+
+    def test_refusals(self):
+        for bad, why in (({'fps': 0}, 'fps'), ({'fps': 31}, 'fps'), ({'width': 100}, 'width'),
+                         ({'quality': 0}, 'quality'), ({'device': ' '}, 'device')):
+            self.cam.start(bad)
+            self.assertEqual(FakeSource.made, [], bad)
+            self.assertIn(why, self.state()[1]['note'])
+
+    def test_snapshot_when_off_opens_waits_and_closes(self):
+        self.cam.snapshot(channel=8)
+        src = FakeSource.made[-1]
+        self.assertTrue(src.running)
+        src.on_frame(FRAME, self.cam.opened_at + 0.1)      # still settling its exposure
+        self.assertEqual(self.sent(C.PICTURE), [])
+        src.on_frame(FRAME, self.cam.opened_at + K.WARM_UP + 0.1)
+        pics = self.sent(C.PICTURE)
+        self.assertEqual(len(pics), 1)
+        self.assertEqual(pics[0][3], 8)                   # on the asker's channel
+        self.assertFalse(src.running)
+        self.assertEqual(self.sent(C.FRAME), [])
+
+    def test_snapshot_while_on_uses_the_next_frame(self):
+        self.cam.start({})
+        self.feed(1000.0, 2, 0.1)
+        self.cam.snapshot(channel=1)
+        FakeSource.made[-1].on_frame(FRAME, 1000.3)
+        self.assertEqual(len(self.sent(C.PICTURE)), 1)
+        self.assertTrue(FakeSource.made[-1].running)
+
+    def test_camera_failing_says_why(self):
+        self.cam.start({})
+        src = FakeSource.made[-1]
+        self.cam.ended(src, 'the camera could not be opened: busy')
+        state, doc = self.state()
+        self.assertEqual(state, 'off')
+        self.assertIn('busy', doc['note'])
+
+    def test_messages_read_their_settings(self):
+        m = msg([INT.make_tlv(4, meta=C.META_FPS), CHAR.make_tlv('test', meta=C.META_DEVICE),
+                 INT.make_tlv(2, meta=C.META_CAMERA)])
+        self.assertEqual(K.settings_from(fields(m)), {'fps': 4, 'device': 'test', 'camera': 2})
+
+    def test_quality_scale(self):
+        self.assertEqual(K.qscale(100), 2)
+        self.assertEqual(K.qscale(1), 31)
+        self.assertTrue(2 < K.qscale(75) < 31)
+
+
+class FakeVideo:
+    """A 'segment' every 3 frames; close sends what is left."""
+    made = []
+
+    def __init__(self, width, fps, segment_ms, kbps, on_segment):
+        self.width, self.on_segment, self.n, self.closed = width, on_segment, 0, False
+        FakeVideo.made.append(self)
+
+    def encode(self, frame, t):
+        self.n += 1
+        if self.n % 3 == 0:
+            self.on_segment(b'INIT', b'SEG%d' % self.n, t, self.width, 360, 'avc1.64001F')
+
+    def close(self):
+        self.closed = True
+        if self.n % 3:
+            self.on_segment(b'INIT', b'LAST', 0.0, self.width, 360, 'avc1.64001F')
+
+
+class H264ModeTest(unittest.TestCase):
+
+    def setUp(self):
+        FakeSource.made, FakeVideo.made = [], []
+        self.backlog, K.BACKLOG = K.BACKLOG, 10 ** 6
+        self.agent = FakeAgent()
+        self.cam = K.Camera(self.agent, C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                            make_encoder=FakeJpeg, make_video=FakeVideo)
+
+    def tearDown(self):
+        K.BACKLOG = self.backlog
+
+    def sent(self, subtype):
+        self.cam.outbox.flush()
+        return [s for s in self.agent.sent if s[1] == subtype]
+
+    def test_segments_not_frames_and_the_last_on_stop(self):
+        self.cam.start({'codec': 'h264', 'fps': 10})
+        src = FakeSource.made[-1]
+        for i in range(7):
+            src.on_frame(FRAME, 1000.0 + i / 10)
+        self.assertEqual(self.sent(C.FRAME), [])
+        segs = self.sent(C.SEGMENT)
+        self.assertEqual(len(segs), 2)
+        f = segs[0][2]
+        self.assertEqual(f[('Int', C.META_SEQ)], 1)
+        self.assertEqual(f[('Char', C.META_CODEC)], 'h264')
+        self.assertEqual(f[('Char', C.META_MIME)], 'avc1.64001F')
+        self.assertEqual(f[('Raw', C.META_INIT)], b'INIT')
+        self.assertEqual(f[('Raw', C.META_VIDEO)], b'SEG3')
+        self.assertEqual(f[('Int', C.META_DURATION)], 1000)
+        self.cam.stop()
+        self.assertTrue(FakeVideo.made[-1].closed)
+        self.assertEqual(self.sent(C.SEGMENT)[-1][2][('Raw', C.META_VIDEO)], b'LAST')
+
+    def test_snapshot_is_still_a_jpeg(self):
+        self.cam.start({'codec': 'h264'})
+        self.cam.snapshot(channel=1)
+        FakeSource.made[-1].on_frame(FRAME, 1000.0)
+        (pic,) = self.sent(C.PICTURE)
+        self.assertTrue(pic[2][('Raw', C.META_IMAGE)].startswith(b'\xff\xd8'))
+
+    def test_switching_codec_while_on_reopens(self):
+        self.cam.start({})
+        self.assertEqual(FakeVideo.made, [])
+        self.cam.change({'codec': 'h264'})
+        self.assertEqual(len(FakeVideo.made), 1)
+        self.cam.change({'codec': 'jpeg'})
+        self.assertTrue(FakeVideo.made[0].closed)
+        self.assertIsNone(self.cam.video)
+
+    def test_refusals(self):
+        for bad in ({'codec': 'vp9'}, {'segment': 100}, {'bitrate': 50}):
+            self.cam.start(bad)
+            self.assertEqual(FakeSource.made, [], bad)
+
+    def test_an_encoder_that_fails_stops_it_and_says_why(self):
+        class Broken(FakeVideo):
+            def encode(self, frame, t):
+                raise RuntimeError('this PyAV has no H.264 encoder')
+        cam = K.Camera(self.agent, C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                       make_encoder=FakeJpeg, make_video=Broken)
+        cam.start({'codec': 'h264'})
+        FakeSource.made[-1].on_frame(FRAME, 1000.0)
+        self.assertFalse(cam.sending)
+        self.assertIn('no H.264 encoder', cam.note)
+
+
+class Mp4Test(unittest.TestCase):
+
+    @staticmethod
+    def box(kind, body=b''):
+        return (8 + len(body)).to_bytes(4, 'big') + kind + body
+
+    def test_boxes_whole_ones_only(self):
+        buf = self.box(b'moof', b'x' * 4) + self.box(b'mdat', b'y' * 10)
+        boxes, used = K.mp4_boxes(buf + buf[:5])
+        self.assertEqual([k for k, _ in boxes], ['moof', 'mdat'])
+        self.assertEqual(used, len(buf))
+
+    def test_mime_from_avcc(self):
+        init = self.box(b'moov', self.box(b'avcC', bytes([1, 0x64, 0x00, 0x1F, 0xFF])))
+        self.assertEqual(K.avc_mime(init), 'avc1.64001F')
+
+    def test_fragment_start_v0_and_v1(self):
+        v0 = self.box(b'tfdt', bytes([0, 0, 0, 0]) + (1500).to_bytes(4, 'big'))
+        v1 = self.box(b'tfdt', bytes([1, 0, 0, 0]) + (2 ** 33).to_bytes(8, 'big'))
+        self.assertEqual(K.fragment_start(self.box(b'moof', v0)), 1500)
+        self.assertEqual(K.fragment_start(self.box(b'moof', v1)), 2 ** 33)
+
+
+class ViewerTest(unittest.TestCase):
+
+    def test_feeds_by_camera_and_latest_picture(self):
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        for cam, seq in ((1, 1), (2, 1), (1, 2)):
+            v.on_frame(msg(C.frame_tlvs(cam, seq, 1000.0 + seq, 640, 360, 'jpeg',
+                                        b'\xff\xd8' + bytes([cam, seq]))))
+        self.assertEqual(sorted(v.feeds), [1, 2])
+        self.assertEqual(v.find('1').latest['image'], b'\xff\xd8\x01\x02')
+        self.assertEqual(v.find('').key, 1)
+        self.assertIsNone(v.find('9'))
+        st = v.status()
+        self.assertEqual([c['key'] for c in st['cameras']], [1, 2])
+        self.assertEqual(st['cameras'][0]['frames'], 2)
+
+    def test_segments_and_a_new_start_up_part(self):
+        import queue
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        seg = lambda n, init: msg(C.segment_tlvs(1, n, 1.0 * n, 1000, 640, 360, 'avc1.64001F',
+                                                 init, b'V%d' % n))
+        v.on_segment(seg(1, b'I1'))
+        q = queue.Queue(maxsize=3)
+        v.feeds[1].watchers.add(q)
+        v.on_segment(seg(2, b'I1'))
+        v.on_segment(seg(3, b'I2'))                    # another size: watchers start again
+        self.assertEqual([q.get_nowait(), q.get_nowait(), q.get_nowait()], [b'V2', None, b'V3'])
+        (c,) = v.status()['cameras']
+        self.assertEqual((c['codec'], c['mime'], c['seq'], c['picture']),
+                         ('h264', 'avc1.64001F', 3, False))
+
+    def test_slow_browser_gets_the_newest(self):
+        import queue
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        v.on_frame(msg(C.frame_tlvs(1, 1, 1.0, 640, 360, 'jpeg', b'a')))
+        q = queue.Queue(maxsize=2)
+        v.feeds[1].listeners.add(q)
+        for i in range(2, 6):
+            v.on_frame(msg(C.frame_tlvs(1, i, float(i), 640, 360, 'jpeg', bytes([i]))))
+        self.assertEqual([q.get_nowait(), q.get_nowait()], [b'\x04', b'\x05'])
+
+
+class CameraConfigTest(unittest.TestCase):
+
+    def test_umm_conf_has_the_camera(self):
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
+        self.assertEqual(sorted(a for a, d in cfg.agents.items() if 'camera' in d.groups),
+                         ['camera', 'camera-viewer'])
+        self.assertEqual(cfg.agents['camera'].module, 'examples.camera.camera')
+        self.assertEqual(cfg.agents['camera-viewer'].agent_type, 5511)
+        (line,) = cfg.agents['camera'].startup_messages
+        from umm.tools.send import parse_message
+        mt, st, tlvs = parse_message(line)
+        self.assertEqual((mt, st), (C.MT_CAMERA, C.SETTINGS))
+        self.assertEqual(K.settings_from(fields(msg(tlvs))),
+                         {'width': 1280, 'fps': 10, 'quality': 75})
+
+
+if __name__ == '__main__':
+    unittest.main()

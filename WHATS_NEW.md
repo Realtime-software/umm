@@ -12,6 +12,21 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released
 
+- A camera example (examples/camera): the camera agent (mtype 5510) sends
+  what a camera sees as messages, and a viewer agent (5511) shows them live
+  on a web page (http://localhost:8910/), on this computer or another one
+  across a bridge. `runumm start camera` starts both; Camera,Start opens
+  the camera, Camera,Stop closes it, and Camera,Snapshot takes one
+  picture. It sends JPEG Frames (one whole picture each, little delay, any
+  agent can use them) or, with Char[codec] "h264", H.264 Segments of about
+  a second (a tenth of the size, a second or two behind; one after another
+  they make an MP4 file). Char[device] "test" is a moving test picture for
+  trying it with no camera. The camera has a tab on the agents page with
+  its picture, buttons and settings. It needs PyAV: runumm setup whisper
+  installs it. New meta words: image, width, height, fps, quality, camera,
+  mime, init, video. examples/camera/README.md.
+- The console's message details show when the message was received: date,
+  time and timezone.
 - The switch agent's supplied pins are now for a 4-channel opto-isolated
   relay module on jumper wires (--pins 17,27,22,23 --active-low: IN1-IN4 on
   GPIO 17, 27, 22, 23), with its wiring and the config.txt line that keeps
