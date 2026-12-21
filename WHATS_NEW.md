@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released
+## 1.7.0 - 22 December 2026
 
 - start_from = terminal, for an agent that connects to another computer
   (a bridge to a Pi, say). On a Mac, macOS's Local Network privacy blocks
@@ -24,8 +24,9 @@ UMM Manager Guide, section 1.4, has the details.
   error: init_sys_streams ... Bad file descriptor") and gave up after five
   restarts.
 - The bridge says why it cannot reach a router, in its log and on its tab
-  (under that router), with the Local Network hint on a Mac. The Agents page also finds a bridge (it attaches as
-  NAME-A) for its tab in the Manager.
+  (under that router), with the Local Network hint on a Mac. The Agents
+  page also finds a bridge (it attaches as NAME-A) for its tab in the
+  Manager.
 - Bridge: a ForwardRequest may say which channel its copies arrive on,
   with Int[channel]. Int[channel] 1 delivers them on the app bus, where the
   agents there receive them as if sent there, so bringing a camera or the
