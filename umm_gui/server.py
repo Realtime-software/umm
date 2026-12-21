@@ -78,10 +78,12 @@ _default_project = Path(__file__).resolve().parents[1] / 'project.conf'
 if _default_project.exists():
     from umm.project import load_project as _load_project
     _load_project(_default_project, names=_names)
-# The supplied examples' names and field names (radio.conf, chess.conf, ...),
+# The supplied examples' and media agents' names and field names (radio.conf,
+# camera.conf, chess.conf, ...),
 # so the agents page shows and sends their fields by name - Int[index],
 # Char[word] - without the user naming a project file.
-for _example_conf in sorted((Path(__file__).resolve().parents[1] / 'examples').glob('*/*.conf')):
+_root = Path(__file__).resolve().parents[1]
+for _example_conf in sorted([*(_root / 'examples').glob('*/*.conf'), *(_root / 'media').glob('*/*.conf')]):
     try:
         from umm.project import load_project as _load_project
         _load_project(_example_conf, names=_names)

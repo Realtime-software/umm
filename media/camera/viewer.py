@@ -1,5 +1,5 @@
 """
-examples/camera/viewer.py
+media/camera/viewer.py
 =========================
 Camera Viewer Agent - shows the Frame messages of every camera (or one) on a
 small web page, live, wherever the messages reach: the camera can be on
@@ -12,7 +12,7 @@ Receives:
     5510,108  Picture   a Snapshot's answer, shown as that camera's latest
     5510,109  Segment   a camera's H.264 video, played with the browser's MediaSource
 
-    python3 -m examples.camera.viewer
+    python3 -m media.camera.viewer
         then open http://localhost:8910/ ; choose the camera on the page, or
         open http://localhost:8910/?camera=2
 
@@ -45,7 +45,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.core.meta import INT_META_INDEX
 from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
-from examples.camera.common import (MT_CAMERA, MT_VIEWER, FRAME, PICTURE, SEGMENT, INT,
+from media.camera.common import (MT_CAMERA, MT_VIEWER, FRAME, PICTURE, SEGMENT, INT,
                                     fields, frame_from, segment_from)
 
 PAGE = """<!doctype html>

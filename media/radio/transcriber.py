@@ -1,5 +1,5 @@
 """
-examples/radio/transcriber.py
+media/radio/transcriber.py
 =============================
 Radio Transcriber Agent - turns each AudioChunk into a Transcript of what was
 said in it, with Whisper running on this machine (faster-whisper).
@@ -12,8 +12,8 @@ Sends:
     101  Transcript  Int[index] station, Int[seq], UTime[start], Int[duration-ms],
                      Char[text]
 
-    python3 -m examples.radio.transcriber                   # base.en model
-    python3 -m examples.radio.transcriber --model small.en  # slower, more accurate
+    python3 -m media.radio.transcriber                   # base.en model
+    python3 -m media.radio.transcriber --model small.en  # slower, more accurate
 
 The Transcript carries the chunk's station, seq and start, so it can be put
 beside its audio.  Each chunk is transcribed with the last --overlap seconds
@@ -53,7 +53,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.core.meta import INT_META_INDEX
 from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
-from examples.radio.common import (capability, MT_RADIO, MT_TRANSCRIPT, AUDIO_CHUNK, TRANSCRIPT, INT,
+from media.radio.common import (capability, MT_RADIO, MT_TRANSCRIPT, AUDIO_CHUNK, TRANSCRIPT, INT,
                                    fields, chunk_from, frames_of, text_tlvs)
 
 EDGE = 0.3      # seconds: a word ending this close to the end of a chunk goes in the next
@@ -66,7 +66,7 @@ class WhisperEngine:
         except ImportError:
             # exit 0: restarting would not help, so runumm leaves it stopped
             print(f"[TRANSCRIBER] faster-whisper is not installed for {sys.executable}: "
-                  f"run ./runumm setup whisper (see examples/radio/README.md)", flush=True)
+                  f"run ./runumm setup whisper (see media/radio/README.md)", flush=True)
             sys.exit(0)
         print(f"[TRANSCRIBER] loading Whisper model {args.model} "
               f"(downloaded the first time)", flush=True)

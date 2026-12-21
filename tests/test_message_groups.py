@@ -178,7 +178,7 @@ class MessageSectionsTest(unittest.TestCase):
         self.assertEqual(len(cfg.groups['lights'].stop_messages), 1)   # not replaced
 
     def test_old_keys_in_the_local_file_still_override(self):
-        conf = SECTIONS_CONF + '\n[agent.radio-capture]\nmodule = examples.radio.capture\nafter = manual\n' \
+        conf = SECTIONS_CONF + '\n[agent.radio-capture]\nmodule = media.radio.capture\nafter = manual\n' \
                '\n[startup.radio-capture]\nRadio,Listen Int[index] 1 Char[url] "bbc"\n'
         cfg = self.parse(conf, '[agent.radio-capture]\nstartup_msg = Radio,Listen Int[index] 1 Char[url] "mine"\n')
         self.assertEqual(cfg.agents['radio-capture'].startup_messages,

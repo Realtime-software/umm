@@ -1,5 +1,5 @@
 """
-examples/radio/clipper.py
+media/radio/clipper.py
 =========================
 Radio Clip Agent - "send me the audio when Australia is mentioned, from 30
 seconds before to a minute after".  It keeps the last few minutes of every
@@ -21,9 +21,9 @@ Sends:
     106  ClipText     Int[index] clip, Int[station], then the Transcript's fields
     107  ClipMatch    Int[index] clip, Int[station], Int[seq], Char[word], Char[text]
 
-    python3 -m examples.radio.clipper
+    python3 -m media.radio.clipper
     Send: Clip,ClipRequest Int[index] 7 Char[word] "Australia" Int[before] 30 Int[after] 60
-    Play: python3 -m examples.radio.player --clip 7
+    Play: python3 -m media.radio.player --clip 7
 
 The word is found by the router, not by this agent: each ClipRequest becomes
 a subscription to Transcript messages whose Char[text] has the word as a
@@ -63,7 +63,7 @@ from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.types._base import MatchOp
 from umm.types.builtin import JsonType
 from umm.capability import register_capability_handler
-from examples.radio.common import (
+from media.radio.common import (
     MT_RADIO, MT_TRANSCRIPT, MT_CLIP, AUDIO_CHUNK, TRANSCRIPT, CLIP_REQUEST, CLIP_CANCEL,
     CLIP_STATUS, CLIP_LIST, CLIP_AUDIO, CLIP_TEXT, CLIP_MATCH, META_SEQ, META_TEXT, META_WORD,
     META_BEFORE, META_AFTER, META_STATION, META_DURATION, INT, capability, CHAR, fields, chunk_from, chunk_tlvs, text_tlvs)

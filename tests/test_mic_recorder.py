@@ -20,9 +20,9 @@ sys.path.insert(0, str(ROOT))
 
 import umm_ctl  # noqa: E402
 from umm.core.meta import INT_META_INDEX, UTIME_META_START  # noqa: E402
-from examples.radio import common as C  # noqa: E402
-from examples.radio.common import fields, chunk_tlvs, text_tlvs, INT, CHAR, UTIME  # noqa: E402
-from examples.radio import mic as M  # noqa: E402
+from media.radio import common as C  # noqa: E402
+from media.radio.common import fields, chunk_tlvs, text_tlvs, INT, CHAR, UTIME  # noqa: E402
+from media.radio import mic as M  # noqa: E402
 
 BLOCK_S = M.BLOCK / M.RATE
 PCM = bytes(M.BLOCK * 2)
@@ -276,7 +276,7 @@ class MicTest(unittest.TestCase):
 class RecorderTest(unittest.TestCase):
 
     def setUp(self):
-        from examples.radio.recorder import Recorder
+        from media.radio.recorder import Recorder
         self.tmp = tempfile.TemporaryDirectory()
         self.root = Path(self.tmp.name)
         self.agent = FakeAgent()
@@ -463,7 +463,7 @@ class MicConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / 'umm.conf'
             conf.write_text('[settings]\nrouter = localhost\nport = 1\n\n'
-                            '[agent.radio-mic]\nmodule = examples.radio.mic\nafter = manual\n',
+                            '[agent.radio-mic]\nmodule = media.radio.mic\nafter = manual\n',
                             encoding='utf-8')
             home = Path(tmp) / 'whisper'
             (home / 'bin').mkdir(parents=True)

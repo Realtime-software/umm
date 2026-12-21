@@ -1,5 +1,5 @@
 """
-examples/radio/common.py
+media/radio/common.py
 ========================
 What the radio agents share: their message types, the meta words that name
 their fields, helpers to build and read those fields, and the frame splitter
@@ -102,7 +102,7 @@ REC_NAME      = 109     # the name of a station's next file
 REC_NAMED     = 110     # the answer: done, or why not
 REC_SET       = 111     # the answer to Settings: done, or why not
 
-# Application meta words (named in examples/radio/radio.conf [meta])
+# Application meta words (named in media/radio/radio.conf [meta])
 META_SEQ       = 1100   # Int: chunk number, from 1, per capture run
 META_DURATION  = 1101   # Int: chunk length in milliseconds
 META_BITRATE   = 1102   # Int: kbit/s

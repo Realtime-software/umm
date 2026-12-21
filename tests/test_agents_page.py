@@ -107,7 +107,7 @@ class CapabilityFieldTest(unittest.TestCase):
         self.assertEqual(AgentCapability.from_json(json.dumps(d)).what, 'Timer')
 
     def test_radio_agents_describe_themselves(self):
-        from examples.radio.common import capability
+        from media.radio.common import capability
         clip = capability('clipper', 5502)
         req = clip.subtypes[0]
         self.assertEqual([t.meta for t in req.input_tlvs], [4, 1107, 1108, 1109, 1110])

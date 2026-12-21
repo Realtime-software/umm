@@ -1,5 +1,5 @@
 """
-examples/camera/camera.py
+media/camera/camera.py
 =========================
 Camera Agent - sends what a camera sees as Frame messages, each one whole
 JPEG picture, so a viewer anywhere the messages reach can show it, and any
@@ -45,7 +45,7 @@ MP4 file.  The encoder is libx264 where PyAV has it (each segment goes as soon
 as it ends), else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows'
 Media Foundation).  A Snapshot is a JPEG in either mode.
 
-    python3 -m examples.camera.camera      (needs PyAV: runumm setup whisper
+    python3 -m media.camera.camera      (needs PyAV: runumm setup whisper
                                             installs it, and the camera uses it)
 
 The camera is open only while it sends (or takes a Snapshot); CameraState
@@ -72,7 +72,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX
 from umm.types.builtin import JsonType
-from examples.camera.common import (
+from media.camera.common import (
     fields, Outbox, INT, CHAR, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
     SETTINGS, CAMERA_STATUS, CAMERA_STATE, SNAPSHOT, PICTURE, SEGMENT, META_SEQ, META_STATE,
     META_DEVICE, META_WIDTH, META_FPS, META_QUALITY, META_CAMERA, META_CODEC, META_DURATION,

@@ -1,6 +1,6 @@
-/* The radio example's agents (examples/radio): capture, player, transcriber
+/* The radio example's agents (media/radio): capture, player, transcriber
    and clip agent.  Every message of theirs names its fields with a meta word,
-   numbered as in examples/radio/radio.conf. */
+   numbered as in media/radio/radio.conf. */
 (() => {
   const META = {index: 4, seq: 1100, duration: 1101, bitrate: 1102, codec: 1103, title: 1104,
                 text: 11, word: 1107, before: 1108, after: 1109, station: 1110,
@@ -291,10 +291,10 @@
           <div class="field"><label for="ca">Seconds after</label><input id="ca" class="mono" value="60"></div>
           <div class="field"><label for="cs">Station (empty = all)</label><input id="cs" class="mono"></div></div>
         <div class="br"><button class="btn p" id="cw-go">Add the word</button><span class="res"></span></div>
-        <p class="hint" style="margin-top:8px">To hear a clip:<br><code class="cmd">python3 -m examples.radio.player --clip 7 --http 8901</code><br>then open http://localhost:8901/</p></div>`);
+        <p class="hint" style="margin-top:8px">To hear a clip:<br><code class="cmd">python3 -m media.radio.player --clip 7 --http 8901</code><br>then open http://localhost:8901/</p></div>`);
       cards.appendChild(add);
       const v = id => add.querySelector(id).value.trim();
-      add.querySelector('#cn').oninput = () => { add.querySelector('.cmd').textContent = `python3 -m examples.radio.player --clip ${v('#cn') || 'N'} --http 8901`; };
+      add.querySelector('#cn').oninput = () => { add.querySelector('.cmd').textContent = `python3 -m media.radio.player --clip ${v('#cn') || 'N'} --http 8901`; };
       add.querySelector('button').onclick = async () => {
         const res = add.querySelector('.res');
         if (!v('#cw')) return ctx.result(res, {ok: false, msg: 'Write the word to wait for'});

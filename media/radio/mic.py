@@ -1,5 +1,5 @@
 """
-examples/radio/mic.py
+media/radio/mic.py
 =====================
 Microphone Agent - records when it hears a sound loud enough, like a
 sound-triggered recorder.  It listens, measures the level, keeps a few seconds
@@ -63,7 +63,7 @@ A schedule is two timer messages, a Wait and a Finish:
     Timer,Request UTime[start] 22:00 Int[days] 1 Msg{Mic,Wait Bool[retrigger] true}
     Timer,Request UTime[start] 06:00 Int[days] 1 Msg{Mic,Finish}
 
-    python3 -m examples.radio.mic            (needs PyAV and numpy:
+    python3 -m media.radio.mic            (needs PyAV and numpy:
                                               runumm setup whisper installs both)
 
 The microphone is open only while it waits, records or monitors; MicState
@@ -89,7 +89,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.types.builtin import BoolType, JsonType
-from examples.radio.common import (
+from media.radio.common import (
     fields, chunk_tlvs, Outbox, INT, CHAR, UTIME, MT_RADIO, AUDIO_CHUNK, MT_MIC,
     MIC_WAIT, MIC_RECORD, MIC_STOP, MIC_FINISH, MIC_SETTINGS, MIC_STATUS, MIC_STATE,
     MIC_MONITOR, MIC_LEVEL, MIC_LOUD, MIC_QUIET, MIC_STARTED, MIC_ENDED,

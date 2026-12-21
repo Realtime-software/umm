@@ -1,5 +1,5 @@
 """
-examples/radio/capture.py
+media/radio/capture.py
 =========================
 Radio Capture Agent - listens to an internet radio station (or plays a file)
 and publishes it as AudioChunk messages, a few seconds each.  What it listens
@@ -25,7 +25,7 @@ Sends:
                         - on every change, and in answer to CaptureStatus
     107  SearchResults  JSON: the stations found that it can play
 
-    python3 -m examples.radio.capture
+    python3 -m media.radio.capture
     Send: Radio,Listen Int[index] 1 Char[url] "http://host/stream.mp3"
     Send: Radio,Listen Int[index] 2 Char[url] "http://other/stream.mp3"
     Send: Radio,Stop Int[index] 2
@@ -76,7 +76,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, CHAR_META_URL, CHAR_META_TEXT
 from umm.types.builtin import BoolType, JsonType
-from examples.radio.common import (MT_RADIO, AUDIO_CHUNK, LISTEN, STOP, CAPTURE_STATUS,
+from media.radio.common import (MT_RADIO, AUDIO_CHUNK, LISTEN, STOP, CAPTURE_STATUS,
                                    CAPTURE_STATE, SEARCH, SEARCH_RESULTS, META_DURATION, META_LOOP, META_SEQ,
                                    META_STATE, META_TITLE, META_STATION_NAME, META_COUNTRY, INT, CHAR,
                                    FrameSplitter, chunk_tlvs, capability, fields)

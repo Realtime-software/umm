@@ -619,9 +619,9 @@ def _setup_names(agent: Optional[UMMAgent] = None, extra_files=(), projects=()) 
             load_project(str(pf), _NAMES)
         except Exception as exc:
             print(f"  WARNING: names in {pf} not loaded: {exc}")
-    # The supplied examples' names (examples/*/*.conf: radio, chess, U, ...),
+    # The supplied examples' names (examples/*/*.conf and media/*/*.conf: radio, chess, U, ...),
     # as the console loads them, so U,Run works without --project
-    for ex in sorted((root / 'examples').glob('*/*.conf')):
+    for ex in sorted([*(root / 'examples').glob('*/*.conf'), *(root / 'media').glob('*/*.conf')]):
         try:
             load_project(str(ex), _NAMES)
         except Exception:
@@ -710,12 +710,12 @@ def _resolve_subtype(mtype: int, text: str) -> int:
 
 
 def _project_with_name(mtype: int, name: str) -> Optional[str]:
-    """The example project file (examples/*/*.conf) whose [names] give
+    """The example project file (examples/*/*.conf, media/*/*.conf) whose [names] give
     mtype's subtype this name, for the hint when a name is not known."""
     import re
     want = re.compile(rf'^\s*{mtype}\s+\d+\s+{re.escape(name)}\s*(#.*)?$', re.I | re.M)
     here = Path(__file__).resolve().parent.parent.parent
-    for conf in sorted((here / 'examples').glob('*/*.conf')):
+    for conf in sorted([*(here / 'examples').glob('*/*.conf'), *(here / 'media').glob('*/*.conf')]):
         try:
             if want.search(conf.read_text(encoding='utf-8', errors='replace')):
                 return conf.relative_to(here).as_posix()   # forward slashes work on Windows too

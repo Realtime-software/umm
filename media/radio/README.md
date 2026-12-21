@@ -36,7 +36,7 @@ Open http://localhost:8900/ and press play: BBC World Service, with the
 transcript under the player. To be told about Australia, from 30 seconds
 before it is mentioned to a minute after:
 
-    ./runumm start send -- --project examples/radio/radio.conf \
+    ./runumm start send -- --project media/radio/radio.conf \
         Clip,ClipRequest Int[index] 7 Char[word] "Australia" Int[before] 30 Int[after] 60
 
 To wait for more words on the same clip, send a ClipRequest for each with
@@ -45,7 +45,7 @@ with a Char[word] removes that word, without one the whole clip.
 
 Listen to clip 7 (its own page on another port, and a file):
 
-    python3 -m examples.radio.player --clip 7 --http 8901 --out australia.mp3
+    python3 -m media.radio.player --clip 7 --http 8901 --out australia.mp3
 
 Or use the console's agents page, http://localhost:8765/agents: each of the
 four agents has a tab there - what the station is playing, the transcript as
@@ -53,7 +53,7 @@ it arrives, the words waited for and their matches, and the player.
 
 Watch the messages with the parser:
 
-    ./runumm start parser -- --project examples/radio/radio.conf
+    ./runumm start parser -- --project media/radio/radio.conf
 
 To listen to another station while it runs, send the capture agent a Listen
 (or use its tab on the agents page, which has Listen and Stop buttons):

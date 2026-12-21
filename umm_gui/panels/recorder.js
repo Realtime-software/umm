@@ -1,4 +1,4 @@
-/* The recorder agent (examples/radio/recorder.py): what it keeps, the files it
+/* The recorder agent (media/radio/recorder.py): what it keeps, the files it
    is writing, the latest it saved, and how long it keeps them. */
 (() => {
   const META = {index: 4, file: 1131, days: 1132, minutes: 1133, duration: 1101, clip: 1134, ok: 1135, text: 11, folder: 1136};

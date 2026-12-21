@@ -12,7 +12,14 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released
 
-- A camera example (examples/camera): the camera agent (mtype 5510) sends
+- The radio (with the microphone, recorder, transcriber and player) and
+  the camera have moved from examples/ to a new folder, media/: media/radio
+  and media/camera. They are agents to use, not examples of how to write
+  one. umm.conf, the agents page and the manuals use the new names. If your
+  umm.local.conf names one of their modules (module = examples.radio....),
+  change it to media.radio...; a --project examples/radio/radio.conf
+  becomes --project media/radio/radio.conf.
+- A camera example (media/camera): the camera agent (mtype 5510) sends
   what a camera sees as messages, and a viewer agent (5511) shows them live
   on a web page (http://localhost:8910/), on this computer or another one
   across a bridge. `runumm start camera` starts both; Camera,Start opens
@@ -24,7 +31,7 @@ UMM Manager Guide, section 1.4, has the details.
   trying it with no camera. On the agents page the camera's tab has its
   buttons and settings, and the viewer's tab shows the pictures. It needs PyAV: runumm setup whisper
   installs it. New meta words: image, width, height, fps, quality, camera,
-  mime, init, video. examples/camera/README.md.
+  mime, init, video. media/camera/README.md.
 - The console's message details show when the message was received: date,
   time and timezone.
 - The parser takes --truncate, the default, so a --dont-truncate in
@@ -970,7 +977,7 @@ Fixed:
 
 ### New
 
-- **Internet radio example** (`./runumm start radio`, examples/radio):
+- **Internet radio example** (`./runumm start radio`, media/radio):
   capture a station as 10-second AudioChunk messages, play it back as one
   unbroken stream on a web page, transcribe each chunk with Whisper, and
   ask for the audio around a word ("send me Australia, from 30 seconds

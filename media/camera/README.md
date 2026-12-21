@@ -134,11 +134,11 @@ run a viewer on that computer with a bridge to the camera's router.
                                    Int[width] Int[height] Char[codec] h264 Char[mime]
                                    Raw[init] Raw[video]
 
-The field names are in examples/camera/camera.conf and project.conf.  Watch
+The field names are in media/camera/camera.conf and project.conf.  Watch
 the messages with the parser, or on the console (which shows a large Raw
 field as its size):
 
-    ./runumm start parser -- --project examples/camera/camera.conf
+    ./runumm start parser -- --project media/camera/camera.conf
 
 
 ## Not yet

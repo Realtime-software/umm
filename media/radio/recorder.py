@@ -1,5 +1,5 @@
 """
-examples/radio/recorder.py
+media/radio/recorder.py
 ==========================
 Recorder Agent - saves stations' audio, and what was said in it, to files:
 a radio station, the microphone agent's recordings, or a clip.  The audio
@@ -50,7 +50,7 @@ number as their title ("R3-2"), so a new title starts a new file even where
 RecordingStarted doesn't come (forwarded from another machine, say).  A gap
 of more than 30 seconds in any station starts a new file too.
 
-    python3 -m examples.radio.recorder [--within DIR]
+    python3 -m media.radio.recorder [--within DIR]
     Send: Recorder,Keep Int[index] 100
 """
 
@@ -70,7 +70,7 @@ from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.types._base import MatchOp
 from umm.types.builtin import BoolType, JsonType
-from examples.radio.common import (
+from media.radio.common import (
     fields, chunk_from, Outbox, INT, CHAR, UTIME, MT_RADIO, MT_TRANSCRIPT, MT_CLIP, MT_MIC,
     MT_RECORDER, AUDIO_CHUNK, TRANSCRIPT, CLIP_AUDIO, CLIP_TEXT, MIC_STARTED, MIC_ENDED,
     REC_KEEP, REC_DROP, REC_KEEP_CLIP, REC_DROP_CLIP, REC_SETTINGS, REC_STATUS, REC_STATE,

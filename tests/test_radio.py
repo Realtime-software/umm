@@ -1,5 +1,5 @@
 """
-tests/test_radio.py - the radio example (examples/radio)
+tests/test_radio.py - the radio example (media/radio)
 
 The frame splitter (chunks must be whole frames that join up to the stream
 exactly), the message fields, the clip agent's before-and-after window, and
@@ -24,8 +24,8 @@ sys.path.insert(0, str(ROOT))
 
 import umm_ctl  # noqa: E402
 from umm.core.meta import INT_META_INDEX  # noqa: E402
-from examples.radio import common  # noqa: E402
-from examples.radio.common import (FrameSplitter, frame_at, frames_of, fields,  # noqa: E402
+from media.radio import common  # noqa: E402
+from media.radio.common import (FrameSplitter, frame_at, frames_of, fields,  # noqa: E402
                                    chunk_from, chunk_tlvs, text_tlvs, INT, CHAR)
 
 
@@ -116,7 +116,7 @@ class FakeAgent:
 class ClipperTest(unittest.TestCase):
 
     def setUp(self):
-        from examples.radio.clipper import Clipper
+        from media.radio.clipper import Clipper
         self.agent = FakeAgent()
         self.clipper = Clipper(self.agent, SimpleNamespace(type=common.MT_CLIP, keep=300))
         for seq in range(1, 6):                              # 10 s chunks from t = 1000
@@ -226,7 +226,7 @@ class CaptureTest(unittest.TestCase):
     """The capture agent: what it plays is set by Listen and Stop messages."""
 
     def setUp(self):
-        from examples.radio.capture import Capture
+        from media.radio.capture import Capture
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.files = Path(self.tmp.name).resolve()
@@ -273,7 +273,7 @@ class CaptureTest(unittest.TestCase):
             self.assertEqual(self.chunks(), [], path)
 
     def test_no_files_at_all_without_a_folder(self):
-        from examples.radio.capture import Capture
+        from media.radio.capture import Capture
         cap = Capture(self.agent, common.MT_RADIO, files=None, quiet=True)
         cap.listen(3, str(self.files / 'talk.aac'))
         self.assertIn('--files', self.failed())
@@ -336,19 +336,19 @@ class SearchTest(unittest.TestCase):
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def test_only_playable_stations_once_each(self):
-        from examples.radio.capture import search
+        from media.radio.capture import search
         got = search(self.url, 'radio one')
         self.assertEqual([(x['name'], x['codec']) for x in got], [('Good MP3', 'MP3'), ('Good AAC', 'AAC+')])
         self.assertIn('name=radio+one', self.asked[0])
 
     def test_no_name_lists_the_most_listened_to(self):
-        from examples.radio.capture import search
+        from media.radio.capture import search
         search(self.url)
         self.assertNotIn('name=', self.asked[0])
         self.assertIn('order=clickcount', self.asked[0])
 
     def test_a_country_by_code_or_by_name(self):
-        from examples.radio.capture import search
+        from media.radio.capture import search
         search(self.url, country='au')
         search(self.url, 'jazz', country='New Zealand')
         self.assertIn('countrycode=AU', self.asked[0])
@@ -356,7 +356,7 @@ class SearchTest(unittest.TestCase):
         self.assertIn('name=jazz', self.asked[1])
 
     def test_search_message_answers_with_json(self):
-        from examples.radio.capture import Capture
+        from media.radio.capture import Capture
         agent = FakeAgent()
         cap = Capture(agent, common.MT_RADIO, directory=self.url)
         cap.on_search(msg([CHAR.make_tlv('one', meta=common.META_TEXT)]))
@@ -374,7 +374,7 @@ class SendProjectMetaTest(unittest.TestCase):
 
     def test_send_tool_knows_a_projects_meta_names(self):
         from umm.tools import send
-        send._setup_names(None, (), [str(ROOT / 'examples' / 'radio' / 'radio.conf')])
+        send._setup_names(None, (), [str(ROOT / 'media' / 'radio' / 'radio.conf')])
         self.assertEqual(send._parse_meta_token('word', 8), common.META_WORD)
         self.assertEqual(send._parse_meta_token('before', 2), common.META_BEFORE)
 
@@ -391,9 +391,9 @@ class AgentPythonTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / 'umm.conf'
             conf.write_text('[settings]\nrouter = localhost\nport = 1\npython = /usr/bin/python3\n\n'
-                            '[agent.own]\nmodule = examples.radio.transcriber\nafter = manual\n'
+                            '[agent.own]\nmodule = media.radio.transcriber\nafter = manual\n'
                             'python = /opt/whisper/bin/python\n\n'
-                            '[agent.plain]\nmodule = examples.radio.player\nafter = manual\n',
+                            '[agent.plain]\nmodule = media.radio.player\nafter = manual\n',
                             encoding='utf-8')
             cfg = umm_ctl.parse_config(conf)
             pm = umm_ctl.ProcessManager(cfg)
@@ -417,7 +417,7 @@ class RadioConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / 'umm.conf'
             conf.write_text('[settings]\nrouter = localhost\nport = 1\n\n'
-                            '[agent.radio-transcriber]\nmodule = examples.radio.transcriber\n'
+                            '[agent.radio-transcriber]\nmodule = media.radio.transcriber\n'
                             'after = manual\n', encoding='utf-8')
             (Path(tmp) / 'umm.local.conf').write_text('[settings]\nport = 2\n', encoding='utf-8')
             cfg = umm_ctl.parse_config(conf, Path(tmp) / 'umm.local.conf')
@@ -434,7 +434,7 @@ class RadioConfigTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             conf = Path(tmp) / 'umm.conf'
             conf.write_text('[settings]\nrouter = localhost\nport = 1\n\n'
-                            '[agent.radio-transcriber]\nmodule = examples.radio.transcriber\n'
+                            '[agent.radio-transcriber]\nmodule = media.radio.transcriber\n'
                             'after = manual\n', encoding='utf-8')
             home = Path(tmp) / 'whisper'
             old = os.environ.get('UMM_WHISPER_HOME')

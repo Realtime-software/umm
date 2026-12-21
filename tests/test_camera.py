@@ -17,10 +17,10 @@ sys.path.insert(0, str(ROOT))
 
 import umm_ctl  # noqa: E402
 from umm.core.meta import INT_META_INDEX  # noqa: E402
-from examples.camera import common as C  # noqa: E402
-from examples.camera.common import fields, INT, CHAR  # noqa: E402
-from examples.camera import camera as K  # noqa: E402
-from examples.camera import viewer as V  # noqa: E402
+from media.camera import common as C  # noqa: E402
+from media.camera.common import fields, INT, CHAR  # noqa: E402
+from media.camera import camera as K  # noqa: E402
+from media.camera import viewer as V  # noqa: E402
 
 
 def msg(tlvs, channel=1) -> SimpleNamespace:
@@ -376,7 +376,7 @@ class CameraConfigTest(unittest.TestCase):
         cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
         self.assertEqual(sorted(a for a, d in cfg.agents.items() if 'camera' in d.groups),
                          ['camera', 'camera-viewer'])
-        self.assertEqual(cfg.agents['camera'].module, 'examples.camera.camera')
+        self.assertEqual(cfg.agents['camera'].module, 'media.camera.camera')
         self.assertEqual(cfg.agents['camera-viewer'].agent_type, 5511)
         (line,) = cfg.agents['camera'].startup_messages
         from umm.tools.send import parse_message

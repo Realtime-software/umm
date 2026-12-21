@@ -1,5 +1,5 @@
 """
-examples/camera/common.py
+media/camera/common.py
 =========================
 What the camera agents share: their message types, the meta words that name
 their fields, and helpers to build and read a Frame.
@@ -35,7 +35,7 @@ MediaSource wants it (avc1.64001F).
 from __future__ import annotations
 
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
-from examples.radio.common import fields, Outbox, INT, CHAR, RAW, UTIME   # noqa: F401
+from media.radio.common import fields, Outbox, INT, CHAR, RAW, UTIME   # noqa: F401
 
 MT_CAMERA  = 5510
 MT_VIEWER  = 5511            # the viewer sends nothing: its mtype only names it
@@ -50,7 +50,7 @@ SNAPSHOT      = 107
 PICTURE       = 108
 SEGMENT       = 109
 
-# Application meta words (named in examples/camera/camera.conf [meta] and
+# Application meta words (named in media/camera/camera.conf [meta] and
 # project.conf).  Int[seq], Int[duration-ms], Char[codec], Char[state] and
 # Char[device] are the radio example's, the same words for the same things.
 META_SEQ       = 1100   # Int: frame number, from 1, per Start

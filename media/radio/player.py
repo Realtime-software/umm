@@ -1,5 +1,5 @@
 """
-examples/radio/player.py
+media/radio/player.py
 ========================
 Radio Player Agent - puts AudioChunk messages back together as unbroken
 streams, one per station, and plays them out of a small web page (or a file,
@@ -12,11 +12,11 @@ Receives:
     5502,105  ClipAudio    one clip's (Int[index] = --clip)
     5501,101  Transcript   / 5502,106 ClipText, shown on the page
 
-    python3 -m examples.radio.player
+    python3 -m media.radio.player
         then open http://localhost:8900/ and press play; choose the station
         on the page, or open http://localhost:8900/?station=2
-    python3 -m examples.radio.player --clip 7 --out australia.mp3
-    python3 -m examples.radio.player --only 1 --pipe "ffplay -nodisp -"
+    python3 -m media.radio.player --clip 7 --out australia.mp3
+    python3 -m media.radio.player --only 1 --pipe "ffplay -nodisp -"
 
 A station appears on the page as soon as its first chunk arrives, so a new
 station started with a Listen message needs nothing done here.  The chunks are
@@ -47,7 +47,7 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.core.meta import INT_META_INDEX
 from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
-from examples.radio.common import (MT_RADIO, MT_TRANSCRIPT, MT_CLIP, AUDIO_CHUNK, TRANSCRIPT,
+from media.radio.common import (MT_RADIO, MT_TRANSCRIPT, MT_CLIP, AUDIO_CHUNK, TRANSCRIPT,
                                    CLIP_AUDIO, CLIP_TEXT, CLIP_MATCH, META_TEXT, META_SEQ,
                                    META_WORD, MT_PLAYER, INT, fields, chunk_from,
                                    capability)

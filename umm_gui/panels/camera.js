@@ -1,8 +1,8 @@
-/* The camera example (examples/camera): the camera's tab (Start / Stop /
+/* The camera example (media/camera): the camera's tab (Start / Stop /
    Snapshot, what it is sending, its settings) and the viewer's tab, which
    shows the pictures it receives.  The camera's tab shows no picture: the
    camera sends its messages to whoever wants them, and the viewer is one of
-   those.  Fields are named by the meta words in examples/camera/camera.conf. */
+   those.  Fields are named by the meta words in media/camera/camera.conf. */
 (() => {
   const META = {index: 4, seq: 1100, state: 1112, device: 1124, width: 1201, fps: 1203,
                 quality: 1204, camera: 1205};

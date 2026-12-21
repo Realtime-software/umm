@@ -1,7 +1,7 @@
-/* The microphone agent (examples/radio/mic.py): its level against the trigger,
+/* The microphone agent (media/radio/mic.py): its level against the trigger,
    Wait / Record / Finish / Stop, its settings, a schedule (two timer messages),
    and the recordings it makes while the tab is open.  Fields are named by the
-   meta words in examples/radio/radio.conf. */
+   meta words in media/radio/radio.conf. */
 (() => {
   const META = {index: 4, state: 1112, trigger: 1115, mode: 1116, length: 1117, threshold: 1118,
                 countdown: 1119, pre: 1120, trim: 1121, retrigger: 1122, every: 1123,
