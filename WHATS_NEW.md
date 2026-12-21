@@ -12,6 +12,16 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released
 
+- Bridge: a ForwardRequest may say which channel its copies arrive on,
+  with Int[channel]. Int[channel] 1 delivers them on the app bus, where the
+  agents there receive them as if sent there, so bringing a camera or the
+  radio across a bridge is one line and needs no relay rule:
+  Bridge,ForwardRequest Int 5510 Int 0 Int[channel] 1. Without it they
+  arrive on channel 7 as before. 7 to 255 are allowed too; 0 and 2-6 are the
+  system's and refused. A copy is still never forwarded again, so forwards
+  both ways onto channel 1 cannot loop. The bridge's tab has "Arrive on",
+  channel 1 unless you choose 7, and lists each forward's channel. Worked
+  Examples sections 3.5 and 3.6 use it.
 - The radio (with the microphone, recorder, transcriber and player) and
   the camera have moved from examples/ to a new folder, media/: media/radio
   and media/camera. They are agents to use, not examples of how to write

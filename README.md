@@ -545,7 +545,11 @@ supervisor sends each time the bridge attaches.
 
 **Copies** arrive on channel 7 (BRIDGE) of the receiving router: the original
 fields, then the source router's `RouterId[source-router]`. Watch them with
-`./runumm start parser -- --channel 7`, or subscribe on channel 7.
+`./runumm start parser -- --channel 7`, or subscribe on channel 7. With
+`Int[channel] 1` on the ForwardRequest they arrive on channel 1 instead, where
+the agents there receive them as if sent there, with no relay rule:
+`Bridge,ForwardRequest Int 5510 Int 0 Int[channel] 1` brings a far camera to a
+viewer here. A copy is never forwarded again, so this cannot loop.
 
 **The SERVICE channel.** Channel 8 has the same meanings as channel 1: a
 request asked on 8 is answered on 8. The router's questions (ListAgents,

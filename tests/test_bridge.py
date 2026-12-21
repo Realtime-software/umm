@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import struct
 import subprocess
 import sys
 import time
@@ -369,6 +370,57 @@ class BridgeTests(_BridgeFixture):
         self.assertEqual(got_a, [])
         asker.send(11, ST_FORWARD_CANCEL, [_i(900), _i(0), out])
         self.assertTrue(_wait_until(lambda: not br.status()['forwards'], SETTLE))
+
+
+    # ── Int[channel]: copies delivered straight onto the app bus ─────────────
+
+    def _ch(self, n):
+        from umm.core.tlv import TLV
+        from umm.core.meta import INT_META_CHANNEL
+        return TLV(type_id=2, value=struct.pack('!i', n), meta=INT_META_CHANNEL)
+
+    def test_channel_1_delivers_onto_the_app_bus(self) -> None:
+        br = self.bridge()
+        on_1 = self.watch(self.ra, 950, channel=1, name='On1')
+        on_7 = self.watch(self.ra, 950, name='On7')
+        asker = self.agent(self.ra, 'Asker')
+        asker.send(11, ST_FORWARD_REQ, [_i(950), _i(0), self._ch(1)])
+        self.assertTrue(_wait_until(lambda: self.active(br), SETTLE))
+        self.assertEqual(br.status()['forwards'][0]['channel'], 1)
+        self.agent(self.rb, 'PubB').send(950, 3, [_i(42)])
+        self.assertTrue(_wait_until(lambda: on_1, SETTLE), "nothing on channel 1")
+        time.sleep(0.3)
+        self.assertEqual(on_7, [])
+        self.assertEqual(on_1[0].channel, 1)
+        self.assertEqual(_ints(on_1[0]), [42])            # Int[channel] was not taken as seconds
+        self.assertIsNotNone(split_source_router(decode_all(on_1[0].tdata.value))[1])
+
+    def test_a_system_channel_is_refused(self) -> None:
+        br = self.bridge()
+        asker = self.agent(self.ra, 'Asker')
+        for bad in (0, 2, 5, 6, 256):
+            asker.send(11, ST_FORWARD_REQ, [_i(951), _i(0), self._ch(bad)])
+        asker.send(11, ST_FORWARD_REQ, [_i(952), _i(0), self._ch(9)])
+        self.assertTrue(_wait_until(lambda: self.active(br), SETTLE))
+        time.sleep(0.3)
+        self.assertEqual([(f['mtype'], f['channel']) for f in br.status()['forwards']], [(952, 9)])
+
+    def test_both_ways_onto_channel_1_does_not_loop(self) -> None:
+        from umm.core.tlv import TLV
+        from umm.core.meta import BOOL_META_OUTGOING
+        out = TLV(type_id=7, value=b'\x00\x00\x00\x01', meta=BOOL_META_OUTGOING)
+        br = self.bridge()
+        on_a = self.watch(self.ra, 953, channel=1, name='OnA')
+        on_b = self.watch(self.rb, 953, channel=1, name='OnB')
+        asker = self.agent(self.ra, 'Asker')
+        asker.send(11, ST_FORWARD_REQ, [_i(953), _i(0), self._ch(1)])        # B -> A
+        asker.send(11, ST_FORWARD_REQ, [_i(953), _i(0), self._ch(1), out])   # A -> B
+        self.assertTrue(_wait_until(lambda: len(self.active(br)) == 2, SETTLE))
+        self.agent(self.ra, 'PubA').send(953, 1, [_i(7)])
+        self.assertTrue(_wait_until(lambda: on_b, SETTLE))
+        time.sleep(0.8)
+        self.assertEqual(len(on_b), 1)                    # once across
+        self.assertEqual(len(on_a), 1)                    # the original only: never back
 
 
 class PythonRouterBridgeTest(BridgeTests, unittest.TestCase):

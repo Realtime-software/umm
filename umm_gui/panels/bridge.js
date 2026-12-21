@@ -35,14 +35,20 @@ UMM.panel({
           <option value="out">From this router to the far one</option></select></div>
         <div class="field"><label for="bt">For (seconds, empty = until cancelled)</label><input id="bt" class="mono"></div>
       </div>
+      <div class="fr">
+        <div class="field" style="flex:2"><label for="bc">Arrive on</label>
+          <select id="bc"><option value="1">Channel 1: agents there receive them as if sent there</option>
+          <option value="7">Channel 7: kept apart, for a relay rule or a watcher on channel 7</option></select></div>
+      </div>
       <div class="line"></div>
       <div class="br"><button class="btn p">Forward</button><span class="res"></span></div>
       <p class="hint" style="margin-top:8px">A forward lasts until the bridge stops. To have it every time the
       bridge starts, add the line above to the bridge's <code>[startup.NAME]</code> section in umm.local.conf,
       one message per line, NAME being its <code>[agent.NAME]</code> (as <code>[startup.bridge-pi]</code>).</p></div>`);
     cards.appendChild(add);
-    const fwd = (mtype, subtype, out, secs) =>
-      `${M},101 Int ${mtype} Int ${subtype}` + (secs ? ` Int ${secs}` : '') + (out ? ' Bool[outgoing] true' : '');
+    const fwd = (mtype, subtype, out, secs, ch) =>
+      `${M},101 Int ${mtype} Int ${subtype}` + (secs ? ` Int ${secs}` : '') + (out ? ' Bool[outgoing] true' : '')
+      + (ch && ch !== '7' ? ` Int[channel] ${ch}` : '');
     const v = id => add.querySelector(id).value.trim();
     // names are turned into numbers here: a ForwardRequest carries plain Ints
     const nums = () => {
@@ -55,14 +61,14 @@ UMM.panel({
     const line = () => {
       if (!v('#bm')) return '';
       const n = nums();
-      return n.err ? '' : fwd(n.mt, n.st, v('#bd') === 'out', v('#bt'));
+      return n.err ? '' : fwd(n.mt, n.st, v('#bd') === 'out', v('#bt'), v('#bc'));
     };
     const showLine = () => {
       const n = v('#bm') ? nums() : null;
       add.querySelector('.line').textContent = !v('#bm') ? 'Give the mtype.' : n.err ? n.err
         : `${line()}   (${ctx.typeText(n.mt, n.st)})`;
     };
-    add.addEventListener('input', showLine); add.querySelector('#bd').onchange = showLine; showLine();
+    add.addEventListener('input', showLine); add.addEventListener('change', showLine); showLine();
     add.querySelector('button').onclick = async () => {
       const res = add.querySelector('.res');
       if (!line()) return ctx.result(res, {ok: false, msg: v('#bm') ? nums().err : 'Give the mtype to forward'});
@@ -71,8 +77,8 @@ UMM.panel({
     };
 
     const list = h(`<div class="card"><h3>Forwards</h3>
-      <table class="tbl"><thead><tr><th>Messages</th><th>Direction</th><th>Made by</th><th>Left</th><th></th></tr></thead>
-      <tbody><tr><td colspan="5" class="hint">Asking…</td></tr></tbody></table></div>`);
+      <table class="tbl"><thead><tr><th>Messages</th><th>Direction</th><th>Arrive on</th><th>Made by</th><th>Left</th><th></th></tr></thead>
+      <tbody><tr><td colspan="6" class="hint">Asking…</td></tr></tbody></table></div>`);
     cards.appendChild(list);
 
     const seen = h(`<div class="card wide"><h3>Routers whose messages cross the bridge</h3>
@@ -95,12 +101,12 @@ UMM.panel({
       sides.querySelector('.keep').textContent = st.keepalive ? `TCP keepalive: ${st.keepalive} s.` : '';
       const fb = list.querySelector('tbody'); fb.innerHTML = '';
       const fws = st.forwards || [];
-      if (!fws.length) fb.innerHTML = '<tr><td colspan="5" class="hint">None: nothing crosses the bridge.</td></tr>';
+      if (!fws.length) fb.innerHTML = '<tr><td colspan="6" class="hint">None: nothing crosses the bridge.</td></tr>';
       for (const f of fws) {
         const out = here ? f.to !== here : false;
         const dir = here ? (out ? 'from here, out' : 'to here, in') : `to side ${f.to}`;
         const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td><td>${esc(dir)}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
-          <td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
+          <td>channel ${esc(f.channel ?? 7)}</td><td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
           <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : ''}</td></tr>`);
         const b = tr.querySelector('button');
         if (b) b.onclick = async () => {

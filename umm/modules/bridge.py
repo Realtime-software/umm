@@ -29,7 +29,10 @@ asked:
       Bridge,ForwardRequest Int 9300 Int 101 Bool[outgoing] true
 
 Each forwarded copy is published on the destination router's channel 7
-(BRIDGE), its fields as sent followed by the source router's RouterId, named
+(BRIDGE), or on the channel the ForwardRequest's Int[channel] gives: 1, the
+app bus, delivers it to the agents there as if sent there, with no relay
+rule (7 to 255 are allowed too; 0 and 2-6 are the system's and refused).
+Its fields are as sent, followed by the source router's RouterId, named
 "source-router" (meta 1).  Receivers that match or read fields by position
 see the message as it was sent; one that cares where it came from looks at
 the named field.  Anything subscribed there receives it — a parser with
@@ -125,12 +128,31 @@ def _outgoing(msg: UMMMsg) -> bool:
 
 
 def _ints(msg: UMMMsg) -> List[int]:
+    """The Ints given by position: mtype, subtype, seconds (Int[channel] is not one)."""
+    from ..core.meta import INT_META_CHANNEL
     out: List[int] = []
     if msg.tdata.value:
         for t in decode_all(msg.tdata.value):
-            if t.type_id == TLV_INT and len(t.value) >= 4:
+            if t.type_id == TLV_INT and len(t.value) >= 4 and t.meta != INT_META_CHANNEL:
                 out.append(struct.unpack_from('!i', t.value)[0])
     return out
+
+
+def _channel(msg: UMMMsg) -> Optional[int]:
+    """Int[channel]: the channel forwarded copies are published on (None: not given)."""
+    from ..core.meta import INT_META_CHANNEL
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        if t.type_id == TLV_INT and t.meta == INT_META_CHANNEL and len(t.value) >= 4:
+            return struct.unpack_from('!i', t.value)[0]
+    return None
+
+
+def channel_ok(ch: int) -> bool:
+    """A channel copies may be delivered on: 1 (the app bus, where agents
+    listen) or 7 and up (7, the bridge's own, is the default).  0 is not a
+    channel to send on, and 2-6 are the system's (confirmations, debug,
+    capabilities, heartbeats, the supervisor)."""
+    return ch == APP_CH or BRIDGE_CH <= ch <= 255
 
 
 
@@ -317,6 +339,7 @@ class Forward:
     source:  str                    # 'program' (made by an embedding program) or 'request'
     expires: Optional[float] = None  # monotonic time; None = until cancelled
     reg_id:  Optional[int] = None    # the bridge's subscription on the other side
+    channel: int = BRIDGE_CH         # where the copies are published: 7, or 1 (the app bus)
 
     @property
     def key(self) -> Tuple[str, int, int]:
@@ -325,6 +348,7 @@ class Forward:
     def describe(self) -> dict:
         left = None if self.expires is None else max(0, round(self.expires - time.monotonic()))
         return {'to': self.to, 'mtype': self.mtype, 'subtype': self.subtype,
+                'channel': self.channel,
                 'from': self.source, 'seconds_left': left, 'active': self.reg_id is not None}
 
 
@@ -488,16 +512,17 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         f.reg_id = None
 
     def add_forward(self, to: str, mtype: int, subtype: int, seconds: int = 0,
-                    source: str = 'request') -> Forward:
+                    source: str = 'request', channel: int = BRIDGE_CH) -> Forward:
         with self._lock:
             f = self._forwards.get((to, mtype, subtype))
             expires = time.monotonic() + seconds if seconds > 0 else None
             if f is None:
-                f = Forward(to, mtype, subtype, source, expires)
+                f = Forward(to, mtype, subtype, source, expires, channel=channel)
                 self._forwards[f.key] = f
                 self._activate(f)
             elif f.source == 'request':
-                f.expires = expires                       # a repeat renews it
+                f.expires = expires                       # a repeat renews it,
+                f.channel = channel                       # and says where the copies go
             return f
 
     def cancel_forward(self, to: str, mtype: int, subtype: int) -> bool:
@@ -515,8 +540,15 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         mtype, subtype, seconds = ints[0], ints[1], max(0, ints[2])
         if mtype == 0:
             return                                       # "everything" is not a forward
+        channel = _channel(msg)
+        if channel is None:
+            channel = BRIDGE_CH
+        elif not channel_ok(channel):
+            logger.warning("Bridge: ForwardRequest %d,%d refused: Int[channel] %d is the "
+                           "system's; give 1 (the app bus) or 7 to 255", mtype, subtype, channel)
+            return
         to = self._other(label) if _outgoing(msg) else label
-        self.add_forward(to, mtype, subtype, seconds)
+        self.add_forward(to, mtype, subtype, seconds, channel=channel)
         far = self._sides[self._other(label)]
         side = self._sides[label]
         side.send_async(side.mtype, ST_FORWARD_ACK,
@@ -547,7 +579,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         # router reuses attach ids, and message ids start again with each
         # connection, so without it a new sender's first messages would match
         # an old sender's and be dropped.
-        ident = (msg.origin.router, msg.origin.id, msg.msg_id, msg.tm.pack())
+        ident = (msg.origin.router, msg.origin.id, msg.msg_id, msg.tm.pack(), f.channel)
         recent = self._recent[f.to]
         if ident in recent:
             return
@@ -562,7 +594,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             # Nothing says that router checks who its agents are (an Open-mode
             # router checks nobody), so what comes from it counts as tier open
             tier = 'open'
-        dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], BRIDGE_CH,
+        dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], f.channel,
                        with_relay_tier(0, tier))
         self._note_router((site, node), src.label)
 

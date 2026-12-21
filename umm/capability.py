@@ -865,15 +865,17 @@ BRIDGE_CAPABILITY = make_capability(
     what        = 'Bridge',
     mtype       = 11,
     description = 'Joins two routers by forwarding the messages ForwardRequests from any '
-                  'agent ask for. Copies arrive on channel 7: the fields as sent, then '
-                  'RouterId[source-router].',
+                  'agent ask for. Copies arrive on channel 7, or on channel 1 with '
+                  'Int[channel] 1: the fields as sent, then RouterId[source-router].',
     subtypes    = [
         SubtypeSpec(subtype=101, name='ForwardRequest', direction='in',
                     description='Fetch: the far router\'s app-bus messages Int(mtype) '
                                 'Int(subtype) (0 = any) come to this router, on channel 7, '
                                 'for Int(seconds) (optional; 0 = until cancelled). With '
                                 'Bool[outgoing] true, send instead: this router\'s go to '
-                                'the far one. Repeating renews it.',
+                                'the far one. Int[channel] 1 delivers them on channel 1, '
+                                'where agents listen, with no relay rule (1, or 7 to 255; '
+                                'default 7). Repeating renews it.',
                     response_subtype=102),
         SubtypeSpec(subtype=102, name='ForwardAck', direction='out',
                     description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
