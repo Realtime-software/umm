@@ -2,7 +2,7 @@
 
 **Small programs, in any language, on any machine, joined only by typed messages.**
 
-![One tick of the tank demo: the tank's level goes to the router, which hands a copy to the screen, the controller and the database](docs/one-tick.gif)
+![One tick of the tank demo: the tank's level goes to the router, which hands a copy to the screen, the controller and the database](images/one-tick.gif)
 
 *One tick of the tank demo. The tank sends its level to the router; the router hands a
 copy to each agent that asked for it. None of the agents knows the others exist.*
