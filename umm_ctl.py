@@ -3663,8 +3663,8 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
         if sv is not None:
             import types
             src = types.SimpleNamespace(module=sv['module'], options=sv['options'], binary=False,
-                                        foreground=False, restart='on-failure', restart_delay=3.0,
-                                        python=None, is_router=False)
+                                        foreground=False, start_from='', restart='on-failure',
+                                        restart_delay=3.0, python=None, is_router=False)
             source = sv['name']
     if src is None:
         err(f"No agent named {source!r}")

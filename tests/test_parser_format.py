@@ -34,8 +34,8 @@ class CopyFieldTest(unittest.TestCase):
 
     def test_copy_from_another_field(self):
         out = self.show('Relay,RelayReplace Msg{2000,103} '
-                        'Msg{5100,101 Int[index] <- Int[1001] Bool true}')
-        self.assertIn('Int[index] <- Int[1001]', out)
+                        'Msg{5100,101 Int[index] <- Int[1999] Bool true}')
+        self.assertIn('Int[index] <- Int[1999]', out)
 
     def test_ordinary_values_unchanged(self):
         out = self.show('Relay,RelayRequest Msg{5000,102 Float[level] >= 90} '
