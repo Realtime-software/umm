@@ -12,6 +12,20 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Not released
 
+- start_from = terminal, for an agent that connects to another computer
+  (a bridge to a Pi, say). On a Mac, macOS's Local Network privacy blocks
+  agents started from the UMM Manager from reaching other computers ("No
+  route to host"), and the Manager cannot be allowed it; agents started
+  from Terminal are not blocked. With start_from = terminal, runumm starts
+  the agent by way of Terminal: a window opens briefly, and the agent runs
+  in the background as usual, restarted as usual. Ignored elsewhere.
+- runumm gives the agents it starts no input. An agent restarted after the
+  terminal that started it had closed could not start ("Fatal Python
+  error: init_sys_streams ... Bad file descriptor") and gave up after five
+  restarts.
+- The bridge says why it cannot reach a router, in its log and on its tab
+  (under that router), with the Local Network hint on a Mac. The Agents page also finds a bridge (it attaches as
+  NAME-A) for its tab in the Manager.
 - Bridge: a ForwardRequest may say which channel its copies arrive on,
   with Int[channel]. Int[channel] 1 delivers them on the app bus, where the
   agents there receive them as if sent there, so bringing a camera or the

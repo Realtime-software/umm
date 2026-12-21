@@ -423,6 +423,21 @@ class BridgeTests(_BridgeFixture):
         self.assertEqual(len(on_a), 1)                    # the original only: never back
 
 
+    def test_says_why_it_cannot_reach_a_router(self) -> None:
+        with socket.socket() as sk:                       # a port nobody listens on
+            sk.bind(('127.0.0.1', 0))
+            port = sk.getsockname()[1]
+        br = BridgeModule(host_a='127.0.0.1', port_a=self.ra.port, host_b='127.0.0.1',
+                          port_b=port, reconnect_delay=0.2)
+        self.bridges.append(br)
+        br.start()
+        self.assertTrue(_wait_until(lambda: br.status()['sides']['B']['error'], 5.0))
+        side = br.status()['sides']['B']
+        self.assertFalse(side['connected'])
+        self.assertIn('refused', side['error'].lower())
+        self.assertEqual(br.status()['sides']['A']['error'], '')
+
+
 class PythonRouterBridgeTest(BridgeTests, unittest.TestCase):
     pass
 

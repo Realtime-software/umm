@@ -340,10 +340,11 @@ function gotCapability(m) {
 const capOf = a => caps[a.mtype] || null;
 
 // an agent in the confs, and the running agent that is it (by mtype, or by
-// its name on the bus)
+// its name on the bus; a bridge attaches to this router as NAME-A)
 const confOf = name => configured.find(c => c.name === name) || null;
 function runningAs(c) {
-  return agents.find(a => (c.mtype && a.mtype === c.mtype) || a.name === c.display_name || a.name === c.name) || null;
+  return agents.find(a => (c.mtype && a.mtype === c.mtype) || a.name === c.display_name || a.name === c.name)
+      || agents.find(a => a.name === `${c.display_name}-A`) || null;
 }
 function pickWanted() {
   const c = confOf(want.name) || {name: want.name, display_name: want.name, mtype: want.mtype};

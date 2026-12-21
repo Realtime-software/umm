@@ -74,6 +74,7 @@ import configparser
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -478,6 +479,7 @@ class AgentDef:
     agent_type:    Optional[int] # --type mtype argument
     options:       List[str]     # extra CLI arguments
     foreground:    bool          = False  # run in terminal, not background
+    start_from:    str           = ''     # 'terminal': on a Mac, started by way of Terminal
     binary:        bool          = False  # True → run as a compiled binary, not python3 -m
     is_router:     bool          = False  # True → this agent IS the router (gets --port/--id/--host instead of --router/--port)
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
@@ -1294,6 +1296,10 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         options_str  = s.get('options', '').strip()
         options      = split_options(options_str)
         foreground   = s.get('foreground', 'false').lower() in ('true','1','yes')
+        start_from   = s.get('start_from', '').strip().lower()
+        if start_from not in ('', 'terminal'):
+            raise ValueError(f"[agent.{aname}] start_from: give terminal, or leave it out "
+                             f"(not {start_from!r})")
         binary       = s.get('binary',     'false').lower() in ('true','1','yes')
         # is_router: explicit in config, or auto-detected for the built-in Python router
         is_router    = s.get('router',     'false').lower() in ('true','1','yes')
@@ -1324,6 +1330,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             agent_type    = agent_type,
             options       = options,
             foreground    = foreground,
+            start_from    = start_from,
             binary        = binary,
             is_router     = is_router,
             pid_file      = pid_file,
@@ -1992,6 +1999,47 @@ class ProcessManager:
             note_pid(os.getpid())
             os.execvp(cmd[0], cmd)
 
+    def start_by_terminal(self, agent: AgentDef, extra_args: Optional[List[str]] = None,
+                          opener=subprocess.run, timeout: float = 30.0) -> bool:
+        """Start AGENT by way of Terminal (start_from = terminal, on a Mac).
+
+        macOS's Local Network privacy blocks an agent started from the UMM
+        Manager from reaching other computers ("No route to host"), and
+        cannot be told to allow it; one started from Terminal may.  So a
+        script that runs 'runumm start NAME' is opened in Terminal: the agent
+        runs in the background as usual, restarted by its launcher (which
+        Terminal started too), and the window closes."""
+        folder = Path(__file__).resolve().parent
+        self.cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+        script = self.cfg.pid_dir / f"{agent.name}.start.command"
+        argv = ['./runumm', *_global_args(), 'start', agent.name]
+        if extra_args:
+            argv += ['--', *extra_args]
+        script.write_text("#!/bin/sh\n"
+                          f"# Made by runumm: starts {agent.name} from Terminal "
+                          f"(start_from = terminal).\n"
+                          f"cd {shlex.quote(str(folder))} || exit 1\n"
+                          f"{' '.join(shlex.quote(a) for a in argv)}\n"
+                          "exit 0\n", encoding='utf-8')
+        script.chmod(0o755)
+        info(f"Starting {agent.display_name} from Terminal (start_from = terminal), "
+             f"so that macOS lets it use the local network")
+        self._log(agent.display_name, "Starting from Terminal (start_from = terminal)")
+        try:
+            opener(['open', '-a', 'Terminal', str(script)], check=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            err(f"Could not open Terminal to start {agent.display_name}: {exc}")
+            return False
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            if agent.status() == 'running':
+                ok(f"{agent.display_name} started from Terminal (PID {agent.pid})")
+                return True
+            time.sleep(0.5)
+        err(f"{agent.display_name} did not start from Terminal within {timeout:g} s: "
+            f"see its Terminal window, or run {' '.join(argv)} there")
+        return False
+
     def start(self, agent: AgentDef, wait: float = 1.0,
               extra_args: Optional[List[str]] = None) -> bool:
         """
@@ -2007,6 +2055,8 @@ class ProcessManager:
                  f"will start it in {agent.restart_delay:g} s); "
                  f"'runumm stop {agent.name}' stops it")
             return True
+        if from_terminal(agent):
+            return self.start_by_terminal(agent, extra_args)
 
         # A router of ours is not running (checked above), so anything
         # answering on the port belongs to someone else — most often another
@@ -2093,7 +2143,10 @@ stopped()
 restarts = []
 total = 0
 while True:
-    proc = subprocess.Popen(args, stdout=subprocess.PIPE,
+    # no input: what started the launcher (a Terminal window, say) may be
+    # gone by the time it restarts the agent, and Python cannot start with
+    # a closed stdin ("init_sys_streams: Bad file descriptor")
+    proc = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT)
     with open(pid_file, "w", encoding='utf-8') as f:
         f.write(str(proc.pid))
@@ -2140,6 +2193,7 @@ while True:
         # stop and killall later decide what to clean up.
         proc = subprocess.Popen(
             launcher,
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             cwd=str(Path(__file__).resolve().parent),
@@ -2424,6 +2478,32 @@ def _reload_settings(cfg: Config) -> None:
             agent.disconnect()
     except Exception as exc:
         warn(f"The supervisor was not asked to read the settings again: {exc}")
+
+
+def from_terminal(agent: AgentDef, system: str = sys.platform, env=os.environ) -> bool:
+    """Whether AGENT is to be started by way of Terminal: start_from =
+    terminal, on a Mac, by a runumm not already running in a terminal app
+    (TERM_PROGRAM is set in Terminal, iTerm and the like)."""
+    return agent.start_from == 'terminal' and system == 'darwin' and not env.get('TERM_PROGRAM')
+
+
+def _global_args(argv: Optional[List[str]] = None) -> List[str]:
+    """The options this runumm was given that say which configuration and
+    machine it uses (--config, --local-conf, --no-local-conf, --node), to
+    pass on to another runumm."""
+    argv = sys.argv[1:] if argv is None else argv
+    out: List[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a in ('--config', '--local-conf', '--node') and i + 1 < len(argv):
+            out += [a, argv[i + 1]]
+            i += 2
+            continue
+        if a == '--no-local-conf' or a.startswith(('--config=', '--local-conf=', '--node=')):
+            out.append(a)
+        i += 1
+    return out
 
 
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
@@ -3624,6 +3704,8 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
         keys.append(('binary', 'true'))
     if src.foreground:
         keys.append(('foreground', 'true'))
+    if src.start_from:
+        keys.append(('start_from', src.start_from))
     if src.restart != 'never':
         keys += [('restart', src.restart), ('restart_delay', f"{src.restart_delay:g}")]
     if src.python:

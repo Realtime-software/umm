@@ -67,10 +67,12 @@ Running standalone::
 from __future__ import annotations
 
 import collections
+import errno
 import json
 import logging
 import socket
 import struct
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -194,6 +196,7 @@ class RouterSide:
         self.trusted = True          # pass on its agents' tiers (set by the bridge)
         self.agent: Optional[UMMAgent] = None
         self.on_reconnect = None
+        self.error = ''                 # why the router cannot be reached, if it cannot
         # Each agent's tier on this router (attach id → tier), to mark copies
         self.tiers: Dict[int, str] = {}
         self._tiers_lock = threading.Lock()
@@ -202,8 +205,19 @@ class RouterSide:
     def reachable(self) -> bool:
         try:
             with socket.create_connection((self.host, self.port), timeout=1.0):
+                self.error = ''
                 return True
-        except OSError:
+        except OSError as exc:
+            why = exc.strerror or str(exc) or exc.__class__.__name__
+            if (sys.platform == 'darwin' and exc.errno in (errno.EHOSTUNREACH, errno.ENETUNREACH,
+                                                          errno.EPERM, errno.EACCES)
+                    and not self.host.startswith(('127.', 'localhost', '::1'))):
+                why += (' (on a Mac, allow Local Network for the app that started UMM: '
+                        'System Settings, Privacy & Security, Local Network)')
+            if why != self.error:                   # say it once, and again if it changes
+                logger.warning("Bridge side %s: cannot reach %s:%d: %s",
+                               self.label, self.host, self.port, why)
+            self.error = why
             return False
 
     def connect(self) -> bool:
@@ -641,7 +655,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                          'connected': s.connected,
                          'router_id': '%d.%d' % _router_tuple(s.router_id) if s.connected
                          else None,
-                         'identity': s.identity}
+                         'identity': s.identity,
+                         'error': '' if s.connected else s.error}
                  for label, s in self._sides.items()}
         with self._lock:
             forwards = [f.describe() for f in sorted(self._forwards.values(),

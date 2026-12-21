@@ -97,6 +97,7 @@ UMM.panel({
         sb.appendChild(h(`<tr><td>${esc(label)}${label === here ? ' (this router)' : ''}</td>
           <td class="mono">${esc(s.address)}</td><td>${pill(s.connected, 'connected', 'not connected')}</td>
           <td class="mono">${esc(s.router_id || '')}</td><td>${esc(s.identity || 'open')}</td></tr>`));
+        if (!s.connected && s.error) sb.appendChild(h(`<tr><td></td><td colspan="4" class="hint">Cannot reach it: ${esc(s.error)}</td></tr>`));
       }
       sides.querySelector('.keep').textContent = st.keepalive ? `TCP keepalive: ${st.keepalive} s.` : '';
       const fb = list.querySelector('tbody'); fb.innerHTML = '';
