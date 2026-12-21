@@ -178,6 +178,22 @@ class CameraTest(unittest.TestCase):
         self.assertEqual(state, 'off')
         self.assertIn('busy', doc['note'])
 
+    def test_a_stuck_camera_is_given_up_and_its_late_frames_ignored(self):
+        self.cam.start({'fps': 5, 'device': 'test'})
+        stuck = FakeSource.made[-1]
+        self.cam.opened_at -= K.OPEN_WAIT + 1           # no picture for too long
+        self.cam.tick()
+        self.assertFalse(stuck.running)
+        self.assertEqual(self.cam.state, 'off')
+        self.assertIn('no picture', self.cam.note)
+        self.cam.start({})                              # try again: a new camera
+        self.assertIsNot(FakeSource.made[-1], stuck)
+        n = len(self.sent(C.FRAME))
+        stuck.on_frame(FRAME, 100.0)                    # the old one wakes up at last
+        self.assertEqual(len(self.sent(C.FRAME)), n)
+        self.feed(100.0, 3, 0.2)                        # the new one is used
+        self.assertEqual(len(self.sent(C.FRAME)), n + 3)
+
     def test_messages_read_their_settings(self):
         m = msg([INT.make_tlv(4, meta=C.META_FPS), CHAR.make_tlv('test', meta=C.META_DEVICE),
                  INT.make_tlv(2, meta=C.META_CAMERA)])
@@ -250,14 +266,28 @@ class H264ModeTest(unittest.TestCase):
         (pic,) = self.sent(C.PICTURE)
         self.assertTrue(pic[2][('Raw', C.META_IMAGE)].startswith(b'\xff\xd8'))
 
-    def test_switching_codec_while_on_reopens(self):
+    def test_switching_codec_while_on_keeps_the_camera_open(self):
         self.cam.start({})
+        camera = FakeSource.made[-1]
         self.assertEqual(FakeVideo.made, [])
         self.cam.change({'codec': 'h264'})
         self.assertEqual(len(FakeVideo.made), 1)
         self.cam.change({'codec': 'jpeg'})
         self.assertTrue(FakeVideo.made[0].closed)
         self.assertIsNone(self.cam.video)
+        self.assertIs(FakeSource.made[-1], camera)      # never reopened
+        self.assertTrue(camera.running)
+
+    def test_a_camera_reopened_waits_for_the_last_one(self):
+        self.cam.start({})
+        first = FakeSource.made[-1]
+        self.cam.change({'fps': 5})                     # needs the camera opened again
+        second = FakeSource.made[-1]
+        self.assertIsNot(second, first)
+        self.assertIs(second.after, first)
+        self.cam.stop()
+        self.cam.start({})
+        self.assertIs(FakeSource.made[-1].after, second)
 
     def test_refusals(self):
         for bad in ({'codec': 'vp9'}, {'segment': 100}, {'bitrate': 50}):

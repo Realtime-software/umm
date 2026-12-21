@@ -21,12 +21,14 @@ UMM Manager Guide, section 1.4, has the details.
   agent can use them) or, with Char[codec] "h264", H.264 Segments of about
   a second (a tenth of the size, a second or two behind; one after another
   they make an MP4 file). Char[device] "test" is a moving test picture for
-  trying it with no camera. The camera has a tab on the agents page with
-  its picture, buttons and settings. It needs PyAV: runumm setup whisper
+  trying it with no camera. On the agents page the camera's tab has its
+  buttons and settings, and the viewer's tab shows the pictures. It needs PyAV: runumm setup whisper
   installs it. New meta words: image, width, height, fps, quality, camera,
   mime, init, video. examples/camera/README.md.
 - The console's message details show when the message was received: date,
   time and timezone.
+- The parser takes --truncate, the default, so a --dont-truncate in
+  umm.conf can be overridden for one run: runumm start parser -- --truncate.
 - The switch agent's supplied pins are now for a 4-channel opto-isolated
   relay module on jumper wires (--pins 17,27,22,23 --active-low: IN1-IN4 on
   GPIO 17, 27, 22, 23), with its wiring and the config.txt line that keeps

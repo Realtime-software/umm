@@ -24,12 +24,15 @@ transcriber), and runumm gives the camera that Python by itself.
     ./runumm start camera
 
 The camera starts closed.  Start it from its tab on the agents page
-(http://localhost:8765/agents), which also shows the picture, or with a
+(http://localhost:8765/agents, or Agents in the UMM Manager), or with a
 message:
 
     ./runumm start send -- 'Camera,Start'
 
-Then open http://localhost:8910/.  To try it with no camera at all, use the
+Then watch it on the viewer's tab, beside the camera's, or at
+http://localhost:8910/.  The camera's tab has no picture, by design: the
+camera sends its messages to whoever wants them and doesn't know who that
+is, and the viewer is just one of those.  To try it with no camera at all, use the
 moving test picture:
 
     ./runumm start send -- 'Camera,Start Char[device] "test"'
@@ -38,8 +41,8 @@ moving test picture:
 opens the camera for a moment if it is off) and answers with a Picture.
 
 On a Mac, the first time the camera opens, macOS asks to let the app that
-started UMM use the camera (System Settings, Privacy & Security, Camera).  A
-Mac with no camera lists only its screens: the camera agent then says so,
+started UMM use the camera (see "JPEG or H.264" below for more).  A Mac with
+no camera lists only its screens: the camera agent then says so,
 and `Char[device] "Capture screen 0"` sends the screen instead.
 
 
@@ -84,7 +87,24 @@ it, else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows' Media
 Foundation).  A Snapshot is a JPEG in either mode.
 
 The viewer plays H.264 with the browser's MediaSource (an iPhone's
-ManagedMediaSource), keeping to the live end.
+ManagedMediaSource), keeping to the live end.  H.264's delay is mostly the
+segment, which goes only when its last frame is in: Int[duration-ms] 250 or
+500 shortens it, but uses more of the link, as each segment starts with a
+whole picture.
+
+Changing the codec, quality, segment or bitrate while the camera runs keeps
+it open and changes only the encoder.  Changing the device, width or fps
+opens it again; the new open waits for the last one to let go of the
+camera, as a Mac camera opened twice at once waits for ever.
+
+If a camera sends no picture within 20 seconds of Start (it is stuck, or
+another app has it), the camera agent gives up, says so in CameraState's
+note, and goes back to off.  Unplug the camera and plug it in again; if it
+still sticks, restart the camera agent.
+
+On a Mac, macOS lets the camera agent use the camera only if the app that
+started UMM may (System Settings, Privacy & Security, Camera): start the
+camera group from the UMM Manager, or allow the terminal you start it from.
 
 
 ## The viewer

@@ -1434,6 +1434,10 @@ def _main() -> None:
                    default=True,
                    help='Do not truncate long lines to the terminal width '
                         '(default: truncate with … so the header stays visible)')
+    p.add_argument('--truncate', action='store_true', dest='truncate',
+                   help='Truncate long lines to the terminal width (the default): '
+                        'overrides a --dont-truncate in umm.conf, as the last one '
+                        'given wins')
     p.add_argument('--no-color', '--no-colour', '--no-colors', '--no-colours',
                    action='store_const', const=False, default=None, dest='color',
                    help='Disable colour even on a terminal. All other formatting '

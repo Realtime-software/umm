@@ -1,6 +1,8 @@
-/* The camera example (examples/camera): the camera's picture (through a
-   running viewer), Start / Stop / Snapshot, and its settings; and the viewer's
-   own tab.  Fields are named by the meta words in examples/camera/camera.conf. */
+/* The camera example (examples/camera): the camera's tab (Start / Stop /
+   Snapshot, what it is sending, its settings) and the viewer's tab, which
+   shows the pictures it receives.  The camera's tab shows no picture: the
+   camera sends its messages to whoever wants them, and the viewer is one of
+   those.  Fields are named by the meta words in examples/camera/camera.conf. */
 (() => {
   const META = {index: 4, seq: 1100, state: 1112, device: 1124, width: 1201, fps: 1203,
                 quality: 1204, camera: 1205};
@@ -11,9 +13,6 @@
   const reach = url => (url && /^http:\/\/localhost[:/]/.test(url) &&
     !['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))
     ? url.replace('localhost', location.hostname) : url;
-  const viewers = ctx => ctx.agents().map(a => ctx.capOf(a))
-                            .filter(c => c && c.what === 'CameraViewer' && c.instance)
-                            .map(c => reach(c.instance));
 
   UMM.panel({
     name: 'camera', what: ['Camera'], handles: [102, 103, 104, 105, 107],
@@ -25,47 +24,25 @@
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
       let settings = {}, state = 'off', cameras = [];
 
-      // ── the picture and the controls ──────────────────────────────────────
+      // ── the controls ──────────────────────────────────────────────────────
       const run = h(`<div class="card wide"><h3>Camera <span class="pill st">asking…</span></h3>
-        <p class="d">The camera is open only while it sends frames, or for a moment to take a snapshot.
-        The picture comes through a viewer agent (runumm start camera starts one).</p>
-        <div class="pic" style="background:#000;border-radius:6px;overflow:hidden;min-height:120px;display:flex;
-          align-items:center;justify-content:center;color:#98a1b3;font-size:12px;margin:4px 0 6px"></div>
+        <p class="d">The camera is open only while it sends, or for a moment to take a snapshot.
+        It sends its pictures as messages to whoever wants them: to see them, open a viewer's tab
+        (runumm start camera starts one with the camera).</p>
         <p class="hint stats" style="margin:0 0 6px"></p>
         <div class="br"><button class="btn p go">Start</button><button class="btn d stop">Stop</button>
           <button class="btn snap">Take a snapshot</button><span class="res"></span></div>
-        <p class="hint note"></p></div>`);
+        <p class="hint note"></p><p class="hint shot"></p></div>`);
       cards.appendChild(run);
-      const pill = run.querySelector('.st'), pic = run.querySelector('.pic'), res = run.querySelector('.res');
-      let shown = '';
-      // the viewer's own page, without its heading: it shows JPEG and H.264 alike
-      function picture() {
-        const v = viewers(ctx)[0], cam = settings.camera ?? 1;
-        const want = v && state === 'on' ? `${v}?camera=${cam}&embed` : '';
-        if (want === shown) return;
-        shown = want;
-        pic.innerHTML = want ? `<iframe title="The camera's picture" src="${esc(want)}"
-            style="display:block;width:100%;aspect-ratio:16/9;border:0"></iframe>`
-          : `<span>${v ? (state === 'on' ? '' : 'The camera is off: Start to see its picture.')
-                       : 'No viewer is running: start one (runumm start camera-viewer) to see the picture here.'}</span>`;
-      }
+      const pill = run.querySelector('.st'), res = run.querySelector('.res');
       const go = async line => ctx.result(res, await ctx.send(line));
       run.querySelector('.go').onclick = () => go(`${M},102`);
       run.querySelector('.stop').onclick = () => go(`${M},103`);
       run.querySelector('.snap').onclick = () => go(`${M},107`);
-
-      // the latest snapshot, from the viewer, which receives the Picture too
-      const snaps = h(`<div class="card"><h3>Snapshots</h3>
-        <p class="d">Pictures taken while this tab is open. A Picture message goes to whoever asked; the viewer keeps the latest.</p>
-        <div class="shot"><p class="hint">None yet.</p></div></div>`);
-      cards.appendChild(snaps);
+      // a snapshot's Picture comes back to whoever asked: say it came
       ctx.subscribe(M, 108, [], msg => {
-        const v = viewers(ctx)[0], cam = msg.get('Int', META.index) ?? 1;
-        const shot = snaps.querySelector('.shot');
-        shot.innerHTML = v ? `<a href="${esc(v)}frame.jpg?camera=${cam}" target="_blank" rel="noopener">
-          <img alt="Snapshot" style="display:block;width:100%;height:auto;border-radius:4px" src="${esc(v)}frame.jpg?camera=${cam}&t=${Date.now()}"></a>
-          <p class="hint">${esc(msg.ts || '')} · ${esc(msg.get('Int', META.width))}×${esc(msg.get('Int', 1202))} · click to open it</p>`
-          : `<p class="hint">A picture came at ${esc(msg.ts || '')}; start a viewer to see it here.</p>`;
+        run.querySelector('.shot').textContent = `Snapshot received at ${msg.ts || 'now'}: `
+          + `${msg.get('Int', META.width)}×${msg.get('Int', 1202)}. A viewer shows the latest.`;
       });
 
       // ── settings ──────────────────────────────────────────────────────────
@@ -139,15 +116,12 @@
           ? `Frame ${msg.get('Int', META.seq)} · ${doc.fps || '–'} fps · ${doc.kbps ? Math.round(doc.kbps / 8) + ' KB/s' : '–'}`
             + (settings.codec === 'h264' ? ` · H.264 (${doc.encoder || '?'}), ${doc.segments || 0} segments` : ' · JPEG')
             + (doc.dropped ? ` · ${doc.dropped} dropped (the router was behind)` : '') : '';
-        if (state === 'on' && shown && !shown.includes(`camera=${settings.camera ?? 1}&`)) shown = 'x';   // the camera number changed
-        picture();
         if (first || !set.contains(document.activeElement)) fill();
       }).then(() => ctx.send(`${M},105`));
       // ask again now and then while it runs, for its rate
       const timer = setInterval(() => {
         if (!el.isConnected) return clearInterval(timer);
         if (state === 'on') ctx.send(`${M},105`);
-        picture();
       }, 5000);
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
@@ -162,26 +136,56 @@
       const url = reach(ctx.cap && ctx.cap.instance);
       el.appendChild(h(`<div><h1>${esc(ctx.agent.name)}</h1>
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : '')}<br><code>mtype ${ctx.agent.mtype}</code></p></div>`));
-      const card = h(`<div class="cards"><div class="card wide"><h3>Watch</h3>
-        ${url ? `<p class="d">Its page shows every camera that sends to it; choose one there.</p>
-          <div class="br"><a class="btn p" href="${esc(url)}" target="_blank" rel="noopener">Open the viewer's page</a></div>
-          <div class="cams hint" style="margin-top:6px">Asking which cameras there are…</div>`
+      const card = h(`<div class="cards"><div class="card wide"><h3>Watching <span class="pill which">—</span></h3>
+        ${url ? `<div class="pic" style="background:#000;border-radius:6px;overflow:hidden;min-height:120px;display:flex;
+            align-items:center;justify-content:center;color:#98a1b3;font-size:12px;margin:4px 0 6px"><span>Waiting for a camera…</span></div>
+          <div class="cams hint">Asking which cameras there are…</div>
+          <p class="hint" style="margin-top:6px">What it receives from every camera, JPEG or H.264.
+            <a class="out" href="${esc(url)}" target="_blank" rel="noopener">Open it in a browser</a>
+            to watch it on its own, or from another computer.</p>`
               : '<p class="hint">This viewer has no web page.</p>'}</div></div>`);
       el.appendChild(card);
       if (!url) return;
-      const cams = card.querySelector('.cams');
+      const cams = card.querySelector('.cams'), pic = card.querySelector('.pic');
+      const which = card.querySelector('.which'), out = card.querySelector('.out');
+      let chosen = null, shown = '';
+      function show(key) {
+        chosen = String(key);
+        const want = `${url}?camera=${encodeURIComponent(chosen)}&embed`;
+        if (want === shown) return;
+        shown = want;
+        which.textContent = `camera ${chosen}`;
+        out.href = `${url}?camera=${encodeURIComponent(chosen)}`;
+        pic.innerHTML = `<iframe title="Camera ${esc(chosen)}" src="${esc(want)}"
+            style="display:block;width:100%;aspect-ratio:16/9;border:0"></iframe>`;
+      }
+      cams.addEventListener('click', e => {
+        const a = e.target.closest('a[data-cam]');
+        if (a) { e.preventDefault(); show(a.dataset.cam); poll.list && list(poll.list); }
+      });
+      function list(cs) {
+        cams.innerHTML = cs.map(c => {
+          const tag = String(c.key) === chosen ? `<b>Camera ${c.key}</b>`
+            : `<a href="#" data-cam="${esc(c.key)}">Camera ${c.key}</a>`;
+          return `${tag}: ${c.codec === 'h264' ? 'H.264' : 'JPEG'}, ${c.width}×${c.height}, ${c.fps} fps, `
+            + `${c.frames} received` + (c.age < 5 ? '' : `, last ${Math.round(c.age)} s ago`);
+        }).join('<br>');
+      }
       const poll = async () => {
         if (!el.isConnected) return;
         try {
           const s = await (await fetch(`${url}status`)).json();
-          cams.innerHTML = s.cameras.length ? s.cameras.map(c =>
-            `<a href="${esc(url)}?camera=${c.key}" target="_blank" rel="noopener">Camera ${c.key}</a>: ${c.width}×${c.height}, ${c.fps} fps, ${c.frames} received`
-            + (c.age < 5 ? '' : `, last ${Math.round(c.age)} s ago`)).join('<br>')
-            : 'No camera has sent it anything yet.';
+          poll.list = s.cameras;
+          if (s.cameras.length) {
+            if (chosen === null || !s.cameras.some(c => String(c.key) === chosen)) show(s.cameras[0].key);
+            list(s.cameras);
+          } else cams.textContent = 'No camera has sent it anything yet.';
         } catch { cams.textContent = 'The viewer\'s page could not be reached.'; }
         setTimeout(poll, 3000);
       };
       poll();
+      const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
+      el.appendChild(more); ctx.generic(more);
     },
   });
 })();

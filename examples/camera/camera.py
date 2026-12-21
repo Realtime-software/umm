@@ -87,6 +87,10 @@ _FIELDS = [('camera', 'Int', META_CAMERA), ('device', 'Char', META_DEVICE),
            ('segment', 'Int', META_DURATION), ('bitrate', 'Int', META_BITRATE)]
 WARM_UP = 0.8          # seconds a camera opened for a Snapshot settles its exposure
 SNAP_WAIT = 15.0       # seconds a Snapshot waits for a picture
+OPEN_WAIT = 20.0       # seconds Start waits for the camera's first picture
+CLOSE_WAIT = 5.0       # seconds a camera reopened waits for the last open to let go
+# settings that need the camera opened again; the others only change the encoders
+REOPEN = ('device', 'fps', 'width')
 BACKLOG = 3            # frames waiting to go before new ones are dropped
 
 
@@ -169,6 +173,7 @@ class Source:
         self.on_frame, self.on_end = on_frame, on_end
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
+        self.after = None          # the camera before this one, still letting go
 
     def start(self) -> None:
         self.thread.start()
@@ -178,7 +183,14 @@ class Source:
 
     def run(self) -> None:
         why = ''
+        # a Mac camera opened again before the last open has let go of it
+        # waits for ever: wait for that one to finish first
+        before, self.after = self.after, None
+        if before is not None and before.thread.is_alive():
+            before.thread.join(CLOSE_WAIT)
         try:
+            if self.stopping.is_set():
+                return
             self.read()
         except Exception as exc:
             why = str(exc) or exc.__class__.__name__
@@ -282,28 +294,66 @@ class Source:
 
 class Jpeg:
     """Encodes frames as JPEG pictures of a given width (the height keeps the
-    frame's shape) and quality."""
+    frame's shape) and quality.
+
+    Each picture has an encoder of its own (about 1.5 ms to open): a JPEG
+    needs nothing from the one before, and a long-lived encoder refused some
+    cameras' frames after the first few.  It tries yuvj420p, the usual way,
+    then yuv420p marked as full range; a way that fails is not tried again,
+    and if both fail the error says what the camera's frames are like."""
+
+    WAYS = ('yuvj420p', 'yuv420p')
 
     def __init__(self, width: int, quality: int) -> None:
         self.width, self.quality = width, quality
-        self.ctx, self.size = None, None
+        self.way = 0
+
+    def _open(self, w: int, h: int):
+        import av
+        ctx = av.CodecContext.create('mjpeg', 'w')
+        ctx.width, ctx.height, ctx.pix_fmt = w, h, self.WAYS[self.way]
+        ctx.time_base = Fraction(1, 30)
+        q = str(qscale(self.quality))
+        options = {'qmin': q, 'qmax': q}
+        if self.way:
+            options['strict'] = '-1'                # yuv420p for a JPEG is non-standard
+            try:
+                ctx.color_range = 2                 # full range, as a JPEG is
+            except Exception:
+                pass
+        ctx.options = options
+        ctx.open()
+        return ctx
+
+    def _encode(self, frame, w: int, h: int) -> bytes:
+        ctx = self._open(w, h)
+        fmt = self.WAYS[self.way]
+        try:
+            out = frame.reformat(width=w, height=h, format=fmt,
+                                 dst_color_range=2 if self.way else None)
+        except TypeError:                           # an older PyAV
+            out = frame.reformat(width=w, height=h, format=fmt)
+        out.pts = 0
+        data = b''.join(bytes(p) for p in ctx.encode(out))
+        data += b''.join(bytes(p) for p in ctx.encode(None))
+        return data
 
     def encode(self, frame) -> tuple:
-        import av
         w = min(self.width, frame.width) & ~1
         h = max(2, round(w * frame.height / frame.width) & ~1)
-        if self.ctx is None or self.size != (w, h):
-            ctx = av.CodecContext.create('mjpeg', 'w')
-            ctx.width, ctx.height, ctx.pix_fmt = w, h, 'yuvj420p'
-            ctx.time_base = Fraction(1, 30)
-            q = str(qscale(self.quality))
-            ctx.options = {'qmin': q, 'qmax': q}
-            ctx.open()
-            self.ctx, self.size = ctx, (w, h)
-        out = frame.reformat(width=w, height=h, format='yuvj420p')
-        out.pts = None
-        data = b''.join(bytes(p) for p in self.ctx.encode(out))
-        return data, w, h
+        while True:
+            try:
+                return self._encode(frame, w, h), w, h
+            except Exception as exc:
+                if self.way + 1 < len(self.WAYS):
+                    self.way += 1
+                    continue
+                fmt = getattr(getattr(frame, 'format', None), 'name', '?')
+                raise RuntimeError(
+                    f'the JPEG encoder refused the camera\'s frames ({exc}): they are '
+                    f'{frame.width}x{frame.height} {fmt}, colour range '
+                    f'{getattr(frame, "color_range", "?")}, colour space '
+                    f'{getattr(frame, "colorspace", "?")}') from None
 
 
 # encoders to try for H.264, best first: libx264 sends each segment as soon as
@@ -481,7 +531,8 @@ class Camera:
         self.state = 'off'             # off, starting, on (failed: off with a note)
         self.note = ''
         self.sending = False           # Start asked for frames
-        self.source = None
+        self.source, self.token = None, None
+        self.last_source = None        # the camera closed last, maybe still letting go
         self.jpeg = None
         self.seq = 0
         self.next_due = 0.0
@@ -508,17 +559,30 @@ class Camera:
     def settle(self) -> None:
         if self.want_open() and self.source is None:
             s = self.settings
-            self.jpeg = self.make_encoder(s['width'], s['quality'])
-            self.video = (self.make_video(s['width'], s['fps'], s['segment'], s['bitrate'],
-                                          self.on_segment) if s['codec'] == 'h264' else None)
+            self.encoders()
             self.opened_at, self.next_due, self.last_t = time.time(), 0.0, 0.0
             self.state = 'starting'
+            # frames from a camera given up on (still stuck opening) are ignored
+            token = object()
+            self.token = token
             self.source = self.make_source(s['device'], s['fps'], s['width'],
-                                           self.on_frame, self.ended)
+                                           lambda f, t: self.on_frame(f, t, token),
+                                           self.ended)
+            self.source.after, self.last_source = self.last_source, None
             self.source.start()
         elif not self.want_open() and self.source is not None:
             self.close()
             self.state = 'off'
+
+    def encoders(self) -> None:
+        """New encoders for the settings; an H.264 one sends what it has first."""
+        s = self.settings
+        video, self.video = self.video, None
+        if video is not None:
+            video.close()
+        self.jpeg = self.make_encoder(s['width'], s['quality'])
+        self.video = (self.make_video(s['width'], s['fps'], s['segment'], s['bitrate'],
+                                      self.on_segment) if s['codec'] == 'h264' else None)
 
     def ended(self, src, why: str) -> None:
         """The camera stopped by itself, or could not be opened."""
@@ -538,9 +602,9 @@ class Camera:
 
     # ── each frame ────────────────────────────────────────────────────────────
 
-    def on_frame(self, frame, t: float) -> None:
+    def on_frame(self, frame, t: float, token=None) -> None:
         with self.lock:
-            if self.source is None:
+            if self.source is None or (token is not None and token is not self.token):
                 return
             if self.state == 'starting':
                 self.state = 'on' if self.sending else 'starting'
@@ -645,6 +709,7 @@ class Camera:
         src, self.source = self.source, None
         if src is not None:
             src.stop()
+            self.last_source = src
         video, self.video = self.video, None
         if video is not None:
             video.close()                      # the last segment goes too
@@ -661,13 +726,14 @@ class Camera:
         if why:
             return self.refuse(why)
         with self.lock:
-            reopen = self.source is not None and any(
-                new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
+            differs = [k for k in DEFAULTS if new.get(k, self.settings[k]) != self.settings[k]]
             self.settings.update(new)
             self.note = ''
-            if reopen:
+            if self.source is not None and any(k in REOPEN for k in differs):
                 self.close()
                 self.settle()
+            elif self.source is not None and differs:
+                self.encoders()             # the camera stays open
         self.send_state()
 
     def snapshot(self, channel: int) -> None:
@@ -677,7 +743,18 @@ class Camera:
             self.settle()
 
     def tick(self) -> None:
-        """Once a second: give up a Snapshot the camera never answered."""
+        """Once a second: give up a camera that opened but sends no pictures
+        (a camera that is stuck waits for ever inside FFmpeg), and a Snapshot
+        the camera never answered."""
+        with self.lock:
+            stuck = (self.source is not None and self.state == 'starting' and self.sending
+                     and time.time() - self.opened_at > OPEN_WAIT)
+            src = self.source if stuck else None
+        if stuck:
+            src.stop()
+            self.ended(src, f'the camera sent no picture in {OPEN_WAIT:.0f} s. Unplug it and '
+                            'plug it in again, and check no other app is using it; if it '
+                            'still sticks, restart the camera agent')
         with self.lock:
             late = self.snaps and time.time() > self.snap_until
             if late:
