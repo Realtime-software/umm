@@ -78,7 +78,20 @@ class DescriptionTest(unittest.TestCase):
                    if not x['description']]
         self.assertEqual(without, [])
 
-    def test_a_node_report_leaves_them_out(self):
+    def test_a_node_report_has_the_machines_own(self):
+        (self.dir / 'umm.local.conf').write_text(
+            '[startup.near]\nRelay,RelayRequest Msg{5001,0,7} Msg{5002,0}\n'
+            '[agent.near]\ndescription = My own words   # not the usual ones\n'
+            '[agent.mine]\nmodule = umm.modules.relay\nafter = manual\ngroup = shed\n'
+            'description = Opens the shed\n[group.shed]\ndescription = The shed\n')
+        cfg = self.load()
+        me = SimpleNamespace(_ctl=lambda: umm_ctl, config=lambda: cfg, node='x')
+        rep = nodes.NodeService.report(me)
+        said = lambda what: {x['name']: x['description'] for x in rep[what] if 'description' in x}
+        self.assertEqual(said('agents'), {'near': 'My own words', 'mine': 'Opens the shed'})
+        self.assertEqual(said('groups'), {'shed': 'The shed'})
+
+    def test_a_node_report_leaves_the_supplied_ones_out(self):
         # it must stay within the C router's 32 KB message
         cfg = self.load(ROOT / 'umm.conf', local=False)
         me = SimpleNamespace(_ctl=lambda: umm_ctl, config=lambda: cfg, node='x')

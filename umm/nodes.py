@@ -257,10 +257,15 @@ class NodeService:
         keep = ('name', 'display_name', 'groups', 'mtype', 'manual', 'foreground',
                 'supervisor', 'router', 'state', 'pid', 'since', 'exit')
         elsewhere = not ctl.router_here(cfg)
+        # Only the descriptions this machine alone has: the reader has the
+        # supplied ones, and the report must fit the C router's 32 KB message.
+        own = ctl.own_descriptions(cfg)
         agents = []
         for a in data.get('agents', []):
             d = {k: a.get(k) for k in keep}
             d['why'] = ctl._exit_text(a.get('exit'))
+            if own.get('agent.' + a['name']):
+                d['description'] = own['agent.' + a['name']]
             if a.get('router') and elsewhere and d['state'] != 'running':
                 d['state'] = 'elsewhere'        # this node uses the main node's router
                 d['why'] = f"this node uses the router at {cfg.router}:{cfg.port}"
@@ -271,7 +276,9 @@ class NodeService:
                 'agents': agents,
                 'groups': [{'name': g['name'], 'agents': g['agents'],
                             'startup_messages': g.get('startup_messages', 0),
-                            'stop_messages': g.get('stop_messages', 0)}
+                            'stop_messages': g.get('stop_messages', 0),
+                            **({'description': own['group.' + g['name']]}
+                               if own.get('group.' + g['name']) else {})}
                            for g in data.get('groups', [])]}
 
     def _on_status(self, msg) -> None:

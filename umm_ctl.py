@@ -2960,6 +2960,26 @@ def _library_summary(entry: Optional[str]) -> str:
         return ''
 
 
+def own_descriptions(cfg: Config) -> Dict[str, str]:
+    """The descriptions only this machine has: those in umm.local.conf, by
+    section name ('agent.x', 'group.y'), and those of its library agents.
+    The ones in umm.conf come with UMM, so other machines have them too."""
+    own = {f'agent.{a.name}': _library_summary(a.library)
+           for a in cfg.agents.values() if a.library}
+    for path in cfg.config_files[1:]:
+        p = configparser.ConfigParser(allow_no_value=True, interpolation=None,
+                                      inline_comment_prefixes=('#',))
+        try:
+            # without its message sections, whose lines are not key = value
+            p.read_string(_message_sections(Path(path).read_text(encoding='utf-8'))[0])
+        except (configparser.Error, OSError, UnicodeDecodeError):
+            continue
+        for sec in p.sections():
+            if p.has_option(sec, 'description'):
+                own[sec] = (p.get(sec, 'description') or '').strip()
+    return {k: v for k, v in own.items() if v}
+
+
 def _group_data(cfg: Config, name: str) -> dict:
     gdef = cfg.groups.get(name)
     return {'name': name, 'agents': [a.name for a in cfg.get_group(name)],
