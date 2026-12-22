@@ -125,6 +125,9 @@ dialog.wide{max-width:640px}
 .mono{font-family:var(--mono);font-size:12px}
 .why{color:var(--danger);font-size:13px;margin-top:6px}
 .hint{color:var(--text3);font-size:12px}
+.about{color:var(--text3);font-size:12.5px;margin:4px 0 0}
+.card.folded .about{display:none}
+.what{font-size:13.5px;margin:6px 0 10px}
 .issues div{font-size:13px;margin:3px 0}
 .issues .e{color:var(--danger)}.issues .w{color:var(--warn)}
 pre.log{background:var(--surface2);border-radius:8px;padding:10px;font:12px/1.4 var(--mono);white-space:pre-wrap;word-break:break-all;max-height:60vh;overflow:auto;margin:6px 0}
@@ -967,10 +970,15 @@ function loadSetup(force) {
     .catch(err => { if (n === setupAsked) toast(err.message); });
 }
 
+// What an agent or a group does, in a line (description = in umm.conf).
+// Another machine's report leaves it out, to stay small: this machine's agent
+// or group of the same name says it.
+const agentAbout = a => a.description || (S.agents.find(x => x.name === a.name) || {}).description || '';
+const groupAbout = g => g.description || (S.groups.find(x => x.name === g.name) || {}).description || '';
 // The cards for one machine's agents: core, then each group, then the rest.
 function cardsFor(agents, groupList) {
   const by = n => agents.find(a => a.name === n);
-  const groups = groupList.filter(g => g.agents.length).map(g => ({name: g.name, agents: g.agents.map(by).filter(Boolean)}));
+  const groups = groupList.filter(g => g.agents.length).map(g => ({name: g.name, about: groupAbout(g), agents: g.agents.map(by).filter(Boolean)}));
   const core = groups.find(g => g.name === 'core');
   const rest = groups.filter(g => g.name !== 'core').sort((a, b) => a.name.localeCompare(b.name));
   const grouped = new Set(groups.flatMap(g => g.agents.map(a => a.name)));
@@ -982,12 +990,12 @@ function cardsFor(agents, groupList) {
   // a group of messages only ([group.NAME] with startup_msg, no agents): a card
   // of its own, whose Start group sends its lines and Stop group undoes them
   const msgs = groupList.filter(g => !g.agents.length && g.startup_messages)
-    .map(g => ({name: g.name, agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0}))
+    .map(g => ({name: g.name, about: groupAbout(g), agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0}))
     .sort((a, b) => a.name.localeCompare(b.name));
   // core, then the tools used most (the parser, send), then the rest; or the
   // order the cards have been dragged into
-  return orderCards([...(core ? [core] : []), ...(term.length ? [{name: 'terminal', agents: term, plain: true}] : []),
-    ...rest, ...msgs, ...(lib.length ? [{name: 'library', agents: lib, plain: true}] : []),
+  return orderCards([...(core ? [core] : []), ...(term.length ? [{name: 'terminal', about: 'Tools that each open in a terminal window of their own', agents: term, plain: true}] : []),
+    ...rest, ...msgs, ...(lib.length ? [{name: 'library', about: 'Agents you added from the Agent Library', agents: lib, plain: true}] : []),
     ...(other.length ? [{name: 'other', agents: other, plain: true}] : [])]);
 }
 // The cards' order, as dragged, kept between visits: cards named there come
@@ -1047,7 +1055,7 @@ function card(g, enabled, node, groupList) {
     ${canGroup && g.name !== 'core' ? (anyUp
       ? `<button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${busy() || (node && !enabled) ? 'disabled' : ''}>Stop group</button>`
       : `<button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${!enabled || busy() ? 'disabled' : ''}>Start group</button>`) : ''}
-    </div><div class="chips">${g.agents.map(a => chip(a, enabled, node)).join('')}</div></div>`;
+    </div>${g.about ? `<p class="about">${esc(g.about)}</p>` : ''}<div class="chips">${g.agents.map(a => chip(a, enabled, node)).join('')}</div></div>`;
 }
 // the demos' own pages on the console: the chess board for the chess agents...
 const DEMO_PAGES = [
@@ -1068,7 +1076,7 @@ function msgCard(g, enabled, node) {
       title="Sends its [startup.${esc(g.name)}] lines">Start group</button>
     <button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${off}
       title="Sends its stop lines and cancels the rules it made">Stop group</button>
-    </div><p class="hint" style="margin:8px 0 0">No agents: Start group sends ${n(g.nstart, '')}${g.nstop
+    </div>${g.about ? `<p class="about">${esc(g.about)}</p>` : ''}<p class="hint" style="margin:8px 0 0">No agents: Start group sends ${n(g.nstart, '')}${g.nstop
       ? `; Stop group sends ${g.nstop} that undo ${g.nstart === 1 ? 'it' : 'them'}` : ''}. ${enabled ? '' : 'UMM must be running to hear them.'}</p></div>`;
 }
 function title(n) { return n === 'other' ? 'Other' : n === 'terminal' ? 'In a terminal'
@@ -1077,7 +1085,7 @@ function chip(a, enabled, node) {
   const st = a.state === 'finished' || a.state === 'elsewhere' ? 'stopped' : a.state;
   const why = a.exit ? exitText(a.exit) : a.why || '';
   return `<button class="chip ${st} ${sel === a.name && selNode === (node || null) ? 'sel' : ''} ${busy() ? 'busy' : ''}" data-sel="${esc(a.name)}"${node ? ` data-node="${esc(node)}"` : ''}
-    title="${esc(a.display_name || a.name)}: ${esc(STATE_WORD[a.state] || a.state)}${why ? ' - ' + esc(why) : ''}"
+    title="${esc(a.display_name || a.name)}: ${esc(STATE_WORD[a.state] || a.state)}${why ? ' - ' + esc(why) : ''}${agentAbout(a) ? '\n' + esc(agentAbout(a)) : ''}"
     ${!enabled && a.state !== 'running' ? 'data-off="1"' : ''}><span class="dot ${st}"></span>${esc(a.name)}</button>`;
 }
 
@@ -1092,6 +1100,7 @@ function nodeSide(side) {
   const html = `<div class="row"><div class="dot ${a.state === 'finished' || a.state === 'elsewhere' ? '' : a.state}"></div><h2>${esc(a.name)}</h2>
       <div class="grow"></div><button class="btn sm" id="sclose">&times;</button></div>
     <p class="hint">${esc(a.display_name || a.name)} &middot; on <b>${esc(e.node)}</b> (${esc(e.host || '')})</p>
+    ${agentAbout(a) ? `<p class="what">${esc(agentAbout(a))}</p>` : ''}
     <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${on && a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
     ${a.why ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(a.why)}</div>` : ''}
     ${on ? '' : `<div class="why">${esc(e.node)} has not answered since ${clock(e.seen)}: this is how it was then.</div>`}
@@ -1126,6 +1135,7 @@ function sidePanel() {
   const html = `<div class="row"><div class="dot ${a.state === 'finished' ? '' : a.state}"></div><h2>${esc(a.name)}</h2>
       <div class="grow"></div><button class="btn sm" id="sclose">&times;</button></div>
     <p class="hint">${esc(a.display_name)} &middot; ${esc(a.module)}</p>
+    ${a.description ? `<p class="what">${esc(a.description)}</p>` : ''}
     <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
     ${a.exit ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(exitText(a.exit))}</div>` : ''}
     <div class="row" style="margin:12px 0">

@@ -488,6 +488,7 @@ class AgentDef:
     copy_of:       Optional[str] = None   # made by runumm copy (UMM Manager's Add another)
     library:       Optional[str] = None   # added by runumm library add: the entry's name
     needs:         list          = field(default_factory=list)  # Needs from its needs = line
+    description:   str           = ''     # what it does, in a line: shown by the Manager
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
     # Runtime state
@@ -593,6 +594,7 @@ class GroupDef:
     stop_messages:    List[StartupMessage] = field(default_factory=list)
     # cancel each relay the group's startup_msg lines made when it stops
     cancel_relays:    bool  = True
+    description:      str   = ''    # what it is for, in a line: shown by the Manager
 
     def stop_lines(self) -> List[str]:
         """What stopping the group sends: its stop_msg lines, then a
@@ -1339,6 +1341,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             copy_of       = s.get('copy_of', '').strip() or None,
             library       = s.get('library', '').strip() or None,
             needs         = agent_needs,
+            description   = s.get('description', '').strip(),
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
             startup_messages = [v.strip() for k, v in s.items()
@@ -1383,6 +1386,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         gdef.startup_delay = float(s.get('startup_delay', '0.5'))
         gdef.cancel_relays = s.get('cancel_relays', 'yes').strip().lower() not in (
             'no', 'false', 'off', '0')
+        gdef.description = s.get('description', '').strip()
 
         # startup_msg lines — same syntax as the Send tool interactive mode:
         #   mtype subtype [TLV spec]
@@ -2937,15 +2941,29 @@ def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
          'mtype': agent.agent_type, 'restart': agent.restart,
          'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity,
          'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor',
-         'copy_of': agent.copy_of, 'library': agent.library}
+         'copy_of': agent.copy_of, 'library': agent.library,
+         'description': agent.description or _library_summary(agent.library)}
     if with_state:
         d.update(agent.state())
     return d
 
 
+def _library_summary(entry: Optional[str]) -> str:
+    """The summary in a library entry's entry.conf, for an agent added from it."""
+    if not entry:
+        return ''
+    p = configparser.ConfigParser(interpolation=None)
+    try:
+        p.read(UMM_ROOT / 'library' / entry / 'entry.conf', encoding='utf-8')
+        return p.get('entry', 'summary', fallback='').strip()
+    except (configparser.Error, OSError, UnicodeDecodeError):
+        return ''
+
+
 def _group_data(cfg: Config, name: str) -> dict:
     gdef = cfg.groups.get(name)
     return {'name': name, 'agents': [a.name for a in cfg.get_group(name)],
+            'description': gdef.description if gdef else '',
             'startup_messages': len(gdef.startup_messages) if gdef else 0,
             'stop_messages': len(gdef.stop_lines()) if gdef else 0}
 
@@ -2955,6 +2973,9 @@ def _group_data(cfg: Config, name: str) -> dict:
 # and the Manager show them there, and runumm copy can make another of one.
 SERVICE_MTYPES = {'umm.modules.timer': 2, 'umm.modules.typedir': 10}
 SERVICE_NAMES = {'umm.modules.timer': 'Timer', 'umm.modules.typedir': 'TypeDirectory'}
+SERVICE_DESCRIPTIONS = {
+    'umm.modules.timer': 'Sends messages at the times you ask for: once, or again and again',
+    'umm.modules.typedir': 'Keeps the list of value types that agents use, and gives out numbers for new ones'}
 _START_LINE = re.compile(r"""^\s*start\s+(["'])(.+?)\1\s*(.*)$""", re.I)
 
 
@@ -3014,6 +3035,7 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
         out.append({'name': name, 'display_name': SERVICE_NAMES.get(module, _display_from(name)),
                     'module': module, 'groups': ['core'], 'after': 'supervisor', 'manual': False,
                     'mtype': SERVICE_MTYPES.get(module),
+                    'description': SERVICE_DESCRIPTIONS.get(module, ''),
                     'restart': 'always' if ('C' in flags or 'E' in flags) else 'never',
                     'router': False, 'binary': False, 'identity': None, 'foreground': False,
                     'supervisor': False, 'copy_of': None, 'library': None,
@@ -3663,7 +3685,8 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
         if sv is not None:
             import types
             src = types.SimpleNamespace(module=sv['module'], options=sv['options'], binary=False,
-                                        foreground=False, start_from='', restart='on-failure',
+                                        foreground=False, start_from='',
+                                        description=sv['description'], restart='on-failure',
                                         restart_delay=3.0, python=None, is_router=False)
             source = sv['name']
     if src is None:
@@ -3706,6 +3729,8 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
         keys.append(('foreground', 'true'))
     if src.start_from:
         keys.append(('start_from', src.start_from))
+    if src.description:
+        keys.append(('description', src.description))
     if src.restart != 'never':
         keys += [('restart', src.restart), ('restart_delay', f"{src.restart_delay:g}")]
     if src.python:

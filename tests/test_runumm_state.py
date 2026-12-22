@@ -156,7 +156,7 @@ class StateTest(unittest.TestCase):
         self.assertEqual((crash['state'], crash['exit']['code']), ('failed', 3))
         self.assertFalse(data['router']['running'])
         self.assertIn({'name': 'tests', 'agents': ['crash', 'done', 'long'],
-                       'startup_messages': 0, 'stop_messages': 0}, data['groups'])
+                       'description': '', 'startup_messages': 0, 'stop_messages': 0}, data['groups'])
         json.dumps(data)                             # all of it is JSON
 
 

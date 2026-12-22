@@ -57,6 +57,11 @@ UMM Manager Guide, section 1.4, has the details.
   buttons and settings, and the viewer's tab shows the pictures. It needs PyAV: runumm setup whisper
   installs it. New meta words: image, width, height, fps, quality, camera,
   mime, init, video. media/camera/README.md.
+- The Agents page in the Manager says what each group is for, on its card,
+  and what each agent does, when you click it, whether or not it is
+  running. The words are a new line, description = ..., in an agent's
+  [agent.NAME] or a group's [group.NAME] section, so your own agents and
+  groups can have one too. An agent from the library shows its summary.
 - The console's message details show when the message was received: date,
   time and timezone.
 - The parser takes --truncate, the default, so a --dont-truncate in
