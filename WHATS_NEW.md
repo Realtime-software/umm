@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released
+## 1.8.1 - 24 December 2026
 
 - The Manager and runumm nodes no longer warn when the same agent runs on
   several machines, such as a camera viewer on each: that is deliberate.
