@@ -10,7 +10,7 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Not released
+## 1.8.0 - 24 December 2026
 
 - Print on any machine's printer, by message: umm_printer (mtype 27) runs
   on the machine that has the printer, and prints a PDF, a JPEG or PNG
