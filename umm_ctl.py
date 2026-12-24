@@ -3128,6 +3128,8 @@ def status_data(cfg: Config) -> dict:
             'groups': [_group_data(cfg, g) for g in _all_groups(cfg)],
             # the timer, type directory and console: started by the supervisor, with core
             'services': supervisor_services(cfg),
+            # what each does, for those of other machines, whose reports leave it out
+            'service_about': {SERVICE_NAMES[m]: d for m, d in SERVICE_DESCRIPTIONS.items()},
             'bridges': [{'name': b.name, 'router_b': _bridge_target(cfg, b)}
                         for b in cfg.agents.values() if b.module == 'umm.modules.bridge']}
 

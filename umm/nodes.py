@@ -272,7 +272,7 @@ class NodeService:
             agents.append(d)
         # what the supervisor itself starts (timer, type directory, console)
         services = [{**{k: a.get(k) for k in ('name', 'display_name', 'groups', 'mtype', 'state',
-                                               'pid', 'description')},
+                                               'pid')},
                      'service': True} for a in data.get('services', [])]
         agents += services
         core = [a['name'] for a in services]

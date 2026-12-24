@@ -1089,7 +1089,7 @@ function loadSetup(force) {
 // What an agent or a group does, in a line (description = in umm.conf).
 // Another machine's report has only those of its own (its umm.local.conf), to
 // stay small: for the rest, this machine's agent or group of that name says it.
-const agentAbout = a => a.description || (S.agents.find(x => x.name === a.name) || {}).description || '';
+const agentAbout = a => a.description || (a.service && (S.service_about || {})[a.display_name || a.name]) || (S.agents.find(x => x.name === a.name) || {}).description || '';
 const groupAbout = g => g.description || (S.groups.find(x => x.name === g.name) || {}).description || '';
 // The cards for one machine's agents: core, then each group, then the rest.
 function cardsFor(agents, groupList) {

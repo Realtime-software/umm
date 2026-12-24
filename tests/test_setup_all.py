@@ -41,6 +41,8 @@ class SetupAllTest(unittest.TestCase):
         def run(cmd, *a, **kw):
             if cmd[0] == 'xattr':                 # UMM Manager.app's download mark: none
                 return subprocess.CompletedProcess(cmd, 1)
+            if '-c' in cmd and 'version_info' in cmd[-1]:   # which Python the .venv has
+                return subprocess.CompletedProcess(cmd, 0, stdout=b'3 12')
             did['built'].append(cmd[0])
             return subprocess.CompletedProcess(cmd, 0)
 
