@@ -3297,9 +3297,8 @@ def cmd_nodes(cfg: Config, as_json: bool = False) -> int:
     _warn_releases(found)
     for mtype, who in nodes.shared_mtypes([e.get('report') for e in found]).items():
         listed = ', '.join(f"{agent} on {node}" for node, agent in who)
-        warn(f"mtype {mtype} is used on more than one node ({listed}): each gets every "
-             f"message sent to {mtype}.  If they should be separate, give one another "
-             f"mtype (runumm copy, or type = in its section)")
+        warn(f"Different agents use mtype {mtype} ({listed}): each gets the messages "
+             f"meant for the other.  Give one another mtype (type = in its section)")
     if found:
         print()
     return 0

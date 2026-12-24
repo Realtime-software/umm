@@ -518,23 +518,20 @@ def fill_mtypes(report: dict, attached: List[dict]) -> None:
             a['mtype'] = seen.pop()
 
 
-# Agents every machine may run one of, each answering for its own machine
-SHARED_ON_PURPOSE = {27}        # umm_printer
-
-
 def shared_mtypes(reports: List[dict]) -> Dict[int, List[Tuple[str, str]]]:
-    """mtype -> [(node, agent)] for each mtype that running agents on more
-    than one node have: every message on it goes to all of them.  The
-    supervisors (mtype 12 on every node, by design) are left out, and so are
-    the printers: a Print names its machine."""
-    by: Dict[int, List[Tuple[str, str]]] = {}
+    """mtype -> [(node, agent)] for each mtype that different agents on more
+    than one node have: each gets the messages meant for the other.  The same
+    agent (by its name in the configuration) on several machines is not one:
+    a viewer, a printer or a speaker on each is started there on purpose.
+    The supervisors (mtype 12 on every node) are left out too."""
+    by: Dict[int, List[Tuple[str, str, str]]] = {}
     for rep in reports:
         for a in (rep or {}).get('agents', []) or []:
-            if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor') \
-                    and int(a['mtype']) not in SHARED_ON_PURPOSE:
+            if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor'):
                 by.setdefault(int(a['mtype']), []).append(
-                    (rep.get('node', '?'), a.get('display_name') or a.get('name')))
-    return {m: v for m, v in sorted(by.items()) if len({n for n, _ in v}) > 1}
+                    (rep.get('node', '?'), a.get('display_name') or a.get('name'), a.get('name')))
+    return {m: [(node, shown) for node, shown, _ in v] for m, v in sorted(by.items())
+            if any(x[0] != y[0] and x[2] != y[2] for x in v for y in v)}
 
 
 def ask(host: str, port: int, node: str, action: str, name: str = '',

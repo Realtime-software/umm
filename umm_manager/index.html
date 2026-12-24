@@ -262,16 +262,17 @@ function nodeWarnings() {
   for (const n of new Set(names.filter((x, i) => names.indexOf(x) !== i)))
     out.push(`Two machines answer as node '${n}': set node = NAME in [settings] of each one's umm.local.conf ('runumm set node=NAME')`);
   const by = {};
-  const add = (node, a) => { // (27, umm_printer: every machine may run one, each printing for itself)
-    if (a.state === 'running' && a.mtype != null && !a.supervisor && a.mtype !== 27) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name]); };
+  const add = (node, a) => {
+    if (a.state === 'running' && a.mtype != null && !a.supervisor) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name, a.name]); };
   for (const e of others)
     if ((e.release || '') !== (S.release || ''))
       out.push(`${e.node} has UMM ${e.release || '?'}, this machine ${S.release}: update one of them (modules and options can differ between releases).`);
   S.agents.forEach(a => add(S.node, a));
   others.forEach(e => ((e.report || {}).agents || []).forEach(a => add(e.node, a)));
   for (const [mt, who] of Object.entries(by))
-    if (new Set(who.map(w => w[0])).size > 1)
-      out.push(`mtype ${mt} is used on more than one node (${who.map(w => w[1] + ' on ' + w[0]).join(', ')}): each gets every message sent to ${mt}. If they should be separate, give one another mtype.`);
+    // the same agent on several machines (a viewer, a printer) is there on purpose
+    if (who.some(x => who.some(y => x[0] !== y[0] && x[2] !== y[2])))
+      out.push(`Different agents use mtype ${mt} (${who.map(w => w[1] + ' on ' + w[0]).join(', ')}): each gets the messages meant for the other. Give one another mtype.`);
   return out;
 }
 

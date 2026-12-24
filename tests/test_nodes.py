@@ -471,11 +471,11 @@ class MtypeTest(unittest.TestCase):
                 {'name': 'relay', 'display_name': 'Relay', 'state': 'running', 'mtype': 1200},
                 {'name': 'supervisor', 'state': 'running', 'mtype': 12, 'supervisor': True},
                 {'name': 'gpio', 'state': 'running', 'mtype': 1300},
+                {'name': 'mine', 'display_name': 'Mine', 'state': 'running', 'mtype': 1050},
                 {'name': 'old', 'state': 'stopped', 'mtype': 1300}]}]
-        for r in reports:               # each prints for its own machine
-            r['agents'].append({'name': 'printer', 'state': 'running', 'mtype': 27})
+        # the same agent on both (relay) is there on purpose; different ones are not
         self.assertEqual(nodes.shared_mtypes(reports),
-                         {1200: [('mac', 'Relay'), ('pi', 'Relay')]})
+                         {1050: [('mac', 'timer'), ('mac', 'timer-2'), ('pi', 'Mine')]})
 
 
 class ReleaseTest(unittest.TestCase):

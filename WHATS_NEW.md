@@ -10,6 +10,14 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released
+
+- The Manager and runumm nodes no longer warn when the same agent runs on
+  several machines, such as a camera viewer on each: that is deliberate.
+  They still warn when different agents use the same mtype.
+- The camera's tab: Start is greyed out while the camera runs, and Stop
+  while it is off, so the buttons show which it is.
+
 ## 1.8.0 - 24 December 2026
 
 - Print on any machine's printer, by message: umm_printer (mtype 27) runs

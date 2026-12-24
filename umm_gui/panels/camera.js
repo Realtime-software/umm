@@ -36,6 +36,13 @@
       cards.appendChild(run);
       const pill = run.querySelector('.st'), res = run.querySelector('.res');
       const go = async line => ctx.result(res, await ctx.send(line));
+      // the button to press next is the solid one, and the other is greyed
+      function buttons() {
+        const start = run.querySelector('.go'), stop = run.querySelector('.stop'), off = state === 'off';
+        start.disabled = !off; stop.disabled = off;
+        start.textContent = off ? 'Start' : state === 'starting' ? 'Starting…' : 'Running';
+        start.classList.toggle('p', off); stop.classList.toggle('on', !off);
+      }
       run.querySelector('.go').onclick = () => go(`${M},102`);
       run.querySelector('.stop').onclick = () => go(`${M},103`);
       run.querySelector('.snap').onclick = () => go(`${M},107`);
@@ -111,6 +118,7 @@
         cameras = doc.cameras || cameras;
         pill.textContent = state;
         pill.className = 'pill st' + (state === 'on' ? ' on' : state === 'starting' ? ' warn' : '');
+        buttons();
         run.querySelector('.note').textContent = doc.note || '';
         run.querySelector('.stats').textContent = state === 'on'
           ? `Frame ${msg.get('Int', META.seq)} · ${doc.fps || '–'} fps · ${doc.kbps ? Math.round(doc.kbps / 8) + ' KB/s' : '–'}`
@@ -121,7 +129,7 @@
       // ask again now and then while it runs, for its rate
       const timer = setInterval(() => {
         if (!el.isConnected) return clearInterval(timer);
-        if (state === 'on') ctx.send(`${M},105`);
+        if (state !== 'off') ctx.send(`${M},105`);
       }, 5000);
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
