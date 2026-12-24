@@ -58,7 +58,7 @@ SETUP_JOBS = {'setup': ['setup', '--defaults'], 'setup-all': ['setup', 'all']}
 SUDO_ASKS = 'sudo needs a password'
 # the Manager's own jobs, run as umm_manager.py --FLAG
 MANAGER_JOBS = {'install-window': '--install-window', 'install-desktop': '--install-desktop'}
-# under pythonw (UMM Manager.cmd) every console program would flash a window
+# under pythonw (UMM Manager for Windows.cmd) every console program would flash a window
 NO_WINDOW = {'creationflags': 0x08000000} if sys.platform == 'win32' else {}   # CREATE_NO_WINDOW
 # web browsers to look for on Linux when the desktop names no default one
 LINUX_BROWSERS = ('firefox', 'google-chrome', 'google-chrome-stable', 'chromium',
@@ -195,7 +195,7 @@ LOG_LINES_MAX = 2000
 
 
 def console_python(exe: str = sys.executable) -> str:
-    """The Python to run runumm with: under pythonw (UMM Manager.cmd) the
+    """The Python to run runumm with: under pythonw (UMM Manager for Windows.cmd) the
     python.exe beside it, so runumm and its agents get the usual one."""
     path = Path(exe)
     if path.name.lower() == 'pythonw.exe' and (path.parent / 'python.exe').exists():
@@ -838,9 +838,10 @@ class Runumm:
         if window:
             # the app window's system packages and pywebview, where sudo can
             # ask for the password
-            launcher = self.folder / ('umm-manager.cmd' if system == 'win32' else 'umm-manager')
-            script = self.terminal_script('window', system, argv=[str(launcher), '--install-window'])
-            typed = './umm-manager --install-window'
+            run = ([self.python, str(self.folder / 'umm_manager.py')] if system == 'win32'
+                   else [str(manager_script(self.folder))])
+            script = self.terminal_script('window', system, argv=[*run, '--install-window'])
+            typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + 'manager --install-window'
             target = 'window'
         elif setup:
             # Set up (everything) again, where sudo can ask for the password
@@ -1375,22 +1376,65 @@ def desktop_entry_path() -> Path:
     return Path(data) / 'applications' / 'umm-manager.desktop'
 
 
+def manager_script(folder: Path) -> Path:
+    return folder / 'umm_manager' / 'umm-manager'
+
+
+def desktop_quote(p: Path) -> str:
+    return '"' + str(p).replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def desktop_entry(folder: Path) -> str:
+    icon = folder / 'umm_manager' / 'icon.png'
+    return "\n".join([
+        '[Desktop Entry]', 'Type=Application', 'Name=UMM Manager',
+        'Comment=Start, stop and look after UMM', f'Exec={desktop_quote(manager_script(folder))}', f'Path={folder}',
+        *( [f'Icon={icon}'] if icon.exists() else [] ),
+        'Terminal=false', 'Categories=Utility;Network;', ''])
+
+
+def refresh_desktop(folder: Path) -> bool:
+    """Linux: an applications-menu entry made for this folder by an older
+    UMM, whose script was in the folder itself and which had no icon."""
+    path = desktop_entry_path()
+    try:
+        old = f"Exec={desktop_quote(folder / 'umm-manager')}"
+        if old not in path.read_text(encoding='utf-8').splitlines():
+            return False
+        path.write_text(desktop_entry(folder), encoding='utf-8')
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def install_desktop(folder: Path) -> int:
     """Linux: UMM Manager in the applications menu, for this folder."""
-    launcher = folder / 'umm-manager'
-    icon = folder / 'umm_manager' / 'icon.png'
-    q = lambda p: '"' + str(p).replace('\\', '\\\\').replace('"', '\\"') + '"'
-    text = "\n".join([
-        '[Desktop Entry]', 'Type=Application', 'Name=UMM Manager',
-        'Comment=Start, stop and look after UMM', f'Exec={q(launcher)}', f'Path={folder}',
-        *( [f'Icon={icon}'] if icon.exists() else [] ),
-        'Terminal=false', 'Categories=Utility;Network;', '']) 
     path = desktop_entry_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding='utf-8')
+    path.write_text(desktop_entry(folder), encoding='utf-8')
     path.chmod(0o755)
     print(f"Added UMM Manager to the applications menu ({path}).", flush=True)
     return 0
+
+
+def mac_identity() -> None:
+    """macOS: the Manager's own name in the menu bar and icon in the Dock.  The
+    program macOS sees running is Python, with Python's name and icon.  Before
+    the window library is started: it makes the menu from this name."""
+    if sys.platform != 'darwin':
+        return
+    try:
+        from AppKit import NSApplication, NSBundle, NSImage     # pywebview brings it
+        bundle = NSBundle.mainBundle()
+        for info in (bundle.localizedInfoDictionary(), bundle.infoDictionary()):
+            if info:
+                info['CFBundleName'] = info['CFBundleDisplayName'] = 'UMM Manager'
+        icon = NSImage.alloc().initWithContentsOfFile_(
+            str(Path(__file__).resolve().parent / 'umm_manager' / 'icon.png'))
+        if icon is not None:
+            NSApplication.sharedApplication().setApplicationIconImage_(icon)
+    except Exception:
+        pass                                 # a name and an icon are not worth a failure
 
 
 def open_window(url: str, runumm: 'Runumm') -> bool:
@@ -1492,6 +1536,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
         opts = {'private_mode': False, 'storage_path': str(store)}
     except OSError:
         opts = {}
+    mac_identity()
     try:
         webview.start(menu=menu, **opts) if menu else webview.start(**opts)
     except TypeError:                      # an older pywebview
@@ -1953,6 +1998,8 @@ def main() -> None:
                    help='Print the address instead of opening it')
     p.add_argument('--browser', action='store_true',
                    help='Open in the browser even when the window (pywebview) is installed')
+    p.add_argument('--terminal', action='store_true',
+                   help='macOS: run in this terminal, not as UMM Manager for Mac.app')
     p.add_argument('--install-window', action='store_true',
                    help="Install pywebview into the folder's .venv, for a window of its own")
     p.add_argument('--install-desktop', action='store_true',
@@ -1970,6 +2017,8 @@ def main() -> None:
         sys.exit(install_window(folder))
     if args.install_desktop:
         sys.exit(install_desktop(folder))
+    if sys.platform.startswith('linux'):
+        refresh_desktop(folder)
     if end_older_manager(folder):
         print("Closed the UMM Manager that was running here: it was an older version.",
               flush=True)

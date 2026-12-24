@@ -1,4 +1,4 @@
-/* UMM Manager.app's executable: runs Contents/Resources/launch.sh.  A
+/* UMM Manager for Mac.app's executable: runs Contents/Resources/launch.sh.  A
    compiled program, not the script itself, so that macOS asks for (and
    remembers) access to the folder the app is in. */
 #include <mach-o/dyld.h>

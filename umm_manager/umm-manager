@@ -1,0 +1,70 @@
+#!/bin/sh
+# umm-manager -- open the UMM Manager for the UMM folder above this one.
+#
+# runumm manager runs it too, with the same options:
+#
+#     umm_manager/umm-manager             its own window, or the browser
+#     umm_manager/umm-manager --browser   the browser even with the window installed
+#     umm_manager/umm-manager --terminal  macOS: run here, not as the Mac app
+#
+# The Python: the folder's .venv first (where Install the app window puts
+# pywebview), then python3, python and python3.20 ... python3.7, as runumm.
+# UMM Manager for Mac.app, UMM Manager for Linux and Pi, and the Linux
+# applications-menu entry run this script.
+
+DIR=$(cd "$(dirname "$0")/.." && pwd)
+
+# a program started from the Finder or a desktop menu gets a short PATH
+PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
+export PATH
+
+python_ok() {
+    "$1" -c 'import sys; sys.exit(sys.version_info[:2] < (3, 7))' >/dev/null 2>&1
+}
+
+PYTHON=
+if python_ok "$DIR/.venv/bin/python3"; then
+    PYTHON="$DIR/.venv/bin/python3"
+else
+    for p in python3 python $(n=20; while [ $n -ge 7 ]; do echo python3.$n; n=$((n-1)); done); do
+        if command -v "$p" >/dev/null 2>&1 && python_ok "$p"; then PYTHON=$p; break; fi
+    done
+fi
+
+if [ -z "$PYTHON" ]; then
+    msg="UMM Manager needs Python 3.7 or later. Install it from https://www.python.org/downloads/ (or with: brew install python; on Linux: sudo apt-get install python3), then open UMM Manager again."
+    if [ -t 2 ]; then
+        echo "$msg" >&2
+    elif [ "$(uname -s)" = Darwin ]; then
+        osascript -e "display alert \"UMM Manager\" message \"$msg\"" >/dev/null 2>&1
+    elif command -v zenity >/dev/null 2>&1; then
+        zenity --error --title="UMM Manager" --text="$msg"
+    else
+        echo "$msg" >&2
+    fi
+    exit 1
+fi
+
+# On a Mac, started by hand (typed, or double-clicked in the Finder, which opens
+# a terminal for it): open UMM Manager for Mac.app instead, so that no terminal
+# is left holding it.  Not over SSH, not with options, not without the app window, and
+# not if macOS would refuse the app because it is marked as downloaded.  The app
+# itself runs this script with no terminal, and goes straight on.
+APP="$DIR/UMM Manager for Mac.app"
+if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "$(uname -s)" = Darwin ] \
+        && [ -z "$SSH_CONNECTION" ] && [ -d "$APP" ] \
+        && ! xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1 \
+        && "$PYTHON" -c 'import webview' >/dev/null 2>&1; then
+    # an app does not see the terminal's settings: hand over UMM's, and the PATH
+    set -- --env "PATH=$PATH"
+    for v in $(env | sed -n 's/^\(UMM_[A-Z0-9_]*\)=.*/\1/p'); do
+        eval "set -- \"\$@\" --env \"$v=\$$v\""
+    done
+    if open "$@" "$APP" 2>/dev/null; then
+        echo "UMM Manager is open. (To run it in this terminal: ./runumm manager --terminal)"
+        exit 0
+    fi
+    set --                                # it did not open: run it here
+fi
+
+exec "$PYTHON" "$DIR/umm_manager.py" "$@"

@@ -4244,6 +4244,40 @@ def cmd_print(args) -> int:
     return print_file.main(['--router', cfg.router, '--port', str(cfg.port), *words])
 
 
+def cmd_manager(args) -> int:
+    """runumm manager [OPTIONS]: the UMM Manager, by this system's launcher.
+    With no options it opens and the terminal is free again; with options
+    (the Manager's own) it runs here, so that what it prints is seen."""
+    words = sys.argv[sys.argv.index(args.command) + 1:]
+    if '--config' not in words and args.config != 'umm.conf':
+        words += ['--config', args.config]               # given before the command
+    if os.name == 'nt':
+        if words:
+            return subprocess.call([sys.executable, str(UMM_ROOT / 'umm_manager.py'), *words])
+        return subprocess.call([str(UMM_ROOT / 'UMM Manager for Windows.cmd')])
+    run = ['/bin/sh', str(UMM_ROOT / 'umm_manager' / 'umm-manager'), *words]
+    screen = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
+    if words or sys.platform == 'darwin' or not screen:
+        # on a Mac the script opens the app; with no screen, the Manager
+        # prints its address, so it stays here
+        sys.stdout.flush()
+        os.execv(run[0], run)
+    log = UMM_ROOT / '.pids' / 'manager.log'
+    log.parent.mkdir(exist_ok=True)
+    with open(os.open(str(log), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), 'ab') as out:
+        p = subprocess.Popen(run, stdin=subprocess.DEVNULL, stdout=out, stderr=out,
+                             start_new_session=True)
+    try:
+        rc = p.wait(2)                                   # it ends at once only if it failed,
+    except subprocess.TimeoutExpired:                    # or another one is open already
+        rc = 0
+    if rc:
+        err(f"UMM Manager did not open: see {log}, or run it here: ./runumm manager --terminal")
+        return 1
+    print("UMM Manager is open. (To run it in this terminal: ./runumm manager --terminal)")
+    return 0
+
+
 def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     """runumm u PROGRAM... [--trace]: run programs in U, the language
     prototype, by sending them to its interpreter (the u group's U agent),
@@ -4848,8 +4882,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     # 2  Launchers
     if os.name == 'posix':
         head("Launchers")
-        files = [UMM_ROOT / 'runumm', UMM_ROOT / 'umm-manager',
-                 UMM_ROOT / 'UMM Manager.app' / 'Contents' / 'MacOS' / 'UMM Manager'] \
+        files = [UMM_ROOT / 'runumm', UMM_ROOT / 'umm_manager' / 'umm-manager',
+                 UMM_ROOT / 'UMM Manager for Linux and Pi',
+                 UMM_ROOT / 'UMM Manager for Mac.app' / 'Contents' / 'MacOS' / 'UMM Manager'] \
             + sorted((UMM_ROOT / 'bin').glob('*')) + sorted(UMM_ROOT.glob('umm-*/**/*.sh'))
         fixed = []
         for f in files:
@@ -4875,21 +4910,21 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         else:
             ok(f"Made executable: {names}")
         # macOS runs a downloaded app from a hidden copy (App Translocation),
-        # where UMM Manager.app cannot find its folder, until the quarantine
+        # where UMM Manager for Mac.app cannot find its folder, until the quarantine
         # mark the download left is cleared
-        app = UMM_ROOT / 'UMM Manager.app'
+        app = UMM_ROOT / 'UMM Manager for Mac.app'
         if sys.platform == 'darwin' and app.exists():
             marked = subprocess.run(['xattr', '-p', 'com.apple.quarantine', str(app)],
                                     capture_output=True).returncode == 0
             if not marked:
-                ok("UMM Manager.app is ready to open")
+                ok("UMM Manager for Mac.app is ready to open")
             elif check:
-                warn("UMM Manager.app still has the download's quarantine mark: runumm setup clears it")
+                warn("UMM Manager for Mac.app still has the download's quarantine mark: runumm setup clears it")
             elif subprocess.run(['xattr', '-dr', 'com.apple.quarantine', str(app)],
                                 capture_output=True).returncode == 0:
-                ok("Cleared the download's quarantine mark from UMM Manager.app")
+                ok("Cleared the download's quarantine mark from UMM Manager for Mac.app")
             else:
-                warn("Could not clear the quarantine mark from UMM Manager.app")
+                warn("Could not clear the quarantine mark from UMM Manager for Mac.app")
 
     # 2b  System packages (Linux): all that needs sudo, so one password does
     # it: venv support where Python packages have to go into a .venv, the
@@ -5445,7 +5480,7 @@ def _cmd_agent_help(args, p) -> None:
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
             'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u',
-            'print']
+            'print', 'manager']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -6031,6 +6066,10 @@ Commands:
                       saves a PDF file there. No FILE lists the printers.
                       Also --copies N, --sides one|long|short, --pages 1-3,
                       --paper A4, --title TEXT, --no-wait
+  manager [OPTIONS]   Open the UMM Manager, on any system: the Mac app, or the
+                      launcher for Windows or Linux.  With options it runs in
+                      this terminal: --terminal, --browser, --no-browser
+                      --port N (over SSH: prints its address)
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
@@ -6134,7 +6173,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','copy','nodes','needs',
-                            'library','wrap','u','print'],
+                            'library','wrap','u','print','manager','umm-manager'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -6152,6 +6191,10 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if args.command == 'print':          # its own options and --help
         sys.exit(cmd_print(args))
+    if args.command in ('manager', 'umm-manager'):       # the same
+        sys.exit(cmd_manager(args))
+    if args.command == 'help' and args.target == 'umm-manager':
+        args.target = 'manager'
 
     # 'help' command or --help after a command: show the agent's own --help
     if args.command == 'help' or args.help:

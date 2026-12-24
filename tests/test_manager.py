@@ -532,9 +532,81 @@ foreground = true
                 del os.environ['XDG_DATA_HOME']
             else:
                 os.environ['XDG_DATA_HOME'] = old
-        self.assertIn('Exec="/opt/my umm/umm-manager"', text)
+        self.assertIn('Exec="/opt/my umm/umm_manager/umm-manager"', text)
         self.assertIn('Path=/opt/my umm', text)
         self.assertIn('Terminal=false', text)
+
+    def test_runumm_manager_opens_this_systems_launcher(self):
+        import argparse
+        from unittest import mock
+        import umm_ctl
+
+        def run(words, platform, env=None, rc=None):
+            calls = []
+            def execv(prog, argv):
+                calls.append(('exec', argv))
+                raise SystemExit(0)
+            class P:
+                def __init__(self, argv, **kw): calls.append(('spawn', argv, kw))
+                def wait(self, t):
+                    if rc is None:
+                        raise subprocess.TimeoutExpired('x', t)
+                    return rc
+            args = argparse.Namespace(command=words[0], config='umm.conf')
+            got = None
+            with mock.patch.object(sys, 'argv', ['umm_ctl.py', *words]), \
+                    mock.patch.object(umm_ctl.sys, 'platform', platform), \
+                    mock.patch.object(umm_ctl, 'UMM_ROOT', self.d), \
+                    mock.patch.dict(os.environ, env or {}, clear=True), \
+                    mock.patch.object(umm_ctl.os, 'execv', execv), \
+                    mock.patch.object(umm_ctl.subprocess, 'Popen', P), \
+                    mock.patch('sys.stdout'), mock.patch('sys.stderr'):
+                try:
+                    got = umm_ctl.cmd_manager(args)
+                except SystemExit:
+                    pass
+            return got, calls[0]
+
+        import subprocess
+        script = str(self.d / 'umm_manager' / 'umm-manager')
+        self.assertEqual(run(['manager'], 'darwin')[1], ('exec', ['/bin/sh', script]))
+        self.assertEqual(run(['umm-manager', '--no-browser', '--port', '8790'], 'linux',
+                             env={'DISPLAY': ':0'})[1],
+                         ('exec', ['/bin/sh', script, '--no-browser', '--port', '8790']))
+        self.assertEqual(run(['manager'], 'linux')[1][0], 'exec')          # no screen: here
+        got, call = run(['manager'], 'linux', env={'DISPLAY': ':0'})
+        self.assertEqual((got, call[0], call[1]), (0, 'spawn', ['/bin/sh', script]))
+        self.assertTrue(call[2]['start_new_session'])
+        self.assertEqual(run(['manager'], 'linux', env={'DISPLAY': ':0'}, rc=3)[0], 1)
+        # Windows' branch: pathlib cannot make a Windows path here, so the text
+        src = (ROOT / 'umm_ctl.py').read_text(encoding='utf-8')
+        self.assertIn("UMM_ROOT / 'UMM Manager for Windows.cmd'", src)
+        self.assertTrue((ROOT / 'UMM Manager for Windows.cmd').is_file())
+
+    def test_older_desktop_entry_is_refreshed(self):
+        from unittest import mock
+        with mock.patch.dict(os.environ, {'XDG_DATA_HOME': str(self.d / 'xdg2')}):
+            path = umm_manager.desktop_entry_path()
+            here, other = Path('/opt/my umm'), Path('/opt/other')
+            self.assertFalse(umm_manager.refresh_desktop(here))      # none: none is made
+            self.assertFalse(path.exists())
+            path.parent.mkdir(parents=True)
+            path.write_text('[Desktop Entry]\nExec="/opt/my umm/umm-manager"\n')
+            self.assertFalse(umm_manager.refresh_desktop(other))     # another folder's
+            self.assertTrue(umm_manager.refresh_desktop(here))
+            self.assertIn('Exec="/opt/my umm/umm_manager/umm-manager"', path.read_text())
+            self.assertFalse(umm_manager.refresh_desktop(here))      # already done
+
+    def test_window_install_on_windows_runs_python(self):
+        rn = self.runumm_here('C:/py/python.exe')
+        try:
+            rn.terminal('', system='win32', window=True, launch=lambda argv, **kw: None)
+        except (OSError, AttributeError):
+            pass                                  # opening it needs Windows itself
+        text = (self.d / '.pids' / 'terminal-window.cmd').read_text()
+        self.assertIn('C:/py/python.exe', text)
+        self.assertIn('umm_manager.py', text)
+        self.assertIn('--install-window', text)
 
     def test_one_manager_per_folder(self):
         f = self.d / 'one'
@@ -576,39 +648,101 @@ foreground = true
         import subprocess
         f = self.d / 'launch'
         (f / '.venv' / 'bin').mkdir(parents=True, exist_ok=True)
-        shutil.copy(ROOT / 'umm-manager', f / 'umm-manager')
+        (f / 'umm_manager').mkdir()
+        shutil.copy(ROOT / 'umm_manager' / 'umm-manager', f / 'umm_manager' / 'umm-manager')
         (f / 'umm_manager.py').write_text('import sys; print("RAN", *sys.argv[1:])\n')
         vpy = f / '.venv' / 'bin' / 'python3'
         vpy.write_text(f'#!/bin/sh\necho VENV\nexec "{sys.executable}" "$@"\n')
         vpy.chmod(0o755)
-        out = subprocess.run(['sh', str(f / 'umm-manager'), '--browser'], capture_output=True,
+        out = subprocess.run(['sh', str(f / 'umm_manager' / 'umm-manager'), '--browser'], capture_output=True,
                              text=True, timeout=30).stdout
         self.assertIn('VENV', out)
         self.assertIn('RAN --browser', out)
         vpy.unlink()                                  # no .venv: python3 from PATH
-        out = subprocess.run(['sh', str(f / 'umm-manager')], capture_output=True,
+        out = subprocess.run(['sh', str(f / 'umm_manager' / 'umm-manager')], capture_output=True,
                              text=True, timeout=30).stdout
         self.assertNotIn('VENV', out)
         self.assertIn('RAN', out)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'macOS only')
+    def test_launcher_opens_the_app_from_a_terminal(self):
+        import pty
+        import subprocess
+        f = self.d / 'a folder'
+        (f / '.venv' / 'bin').mkdir(parents=True)
+        (f / 'UMM Manager for Mac.app').mkdir()
+        (f / 'bin').mkdir()
+        (f / 'umm_manager').mkdir()
+        shutil.copy(ROOT / 'umm_manager' / 'umm-manager', f / 'umm_manager' / 'umm-manager')
+        (f / 'umm_manager.py').write_text('import sys; print("RAN", *sys.argv[1:])\n')
+        vpy = f / '.venv' / 'bin' / 'python3'
+        vpy.write_text('#!/bin/sh\ncase "$*" in *webview*) exit ${NO_WEBVIEW:-0};; esac\n'
+                       f'exec "{sys.executable}" "$@"\n')
+        vpy.chmod(0o755)
+        opener = f / 'bin' / 'open'                   # stands in for macOS's
+        opener.write_text('#!/bin/sh\nfor a in "$@"; do echo "OPEN<$a>"; done\nexit ${OPEN_FAILS:-0}\n')
+        opener.chmod(0o755)
+
+        def run(*args, **env):
+            e = {k: v for k, v in os.environ.items()
+                 if not k.startswith(('UMM_', 'SSH_'))}
+            e.update(env, PATH=f"{f / 'bin'}:{os.environ['PATH']}")
+            fd, tty = pty.openpty()
+            p = subprocess.Popen(['/bin/sh', str(f / 'umm_manager' / 'umm-manager'), *args], env=e,
+                                 stdin=tty, stdout=tty, stderr=tty)
+            os.close(tty)
+            out = b''
+            while True:
+                try:
+                    got = os.read(fd, 4096)
+                except OSError:
+                    break
+                if not got:
+                    break
+                out += got
+            p.wait(30)
+            os.close(fd)
+            return out.decode()
+
+        out = run(UMM_RESTRICTED_MODE='OPEN', UMM_NOTE='two "words" $HOME `id`')
+        self.assertIn('OPEN<UMM_RESTRICTED_MODE=OPEN>', out)
+        self.assertIn('OPEN<UMM_NOTE=two "words" $HOME `id`>', out)
+        self.assertIn(f"OPEN<{f / 'UMM Manager for Mac.app'}>", out)
+        self.assertNotIn('RAN', out)
+        # run here instead: with an option, over SSH, with no app window
+        # installed, or when the app does not open
+        for args, env in ((('--terminal',), {}), (('--browser',), {}),
+                          ((), {'SSH_CONNECTION': 'a b'}), ((), {'NO_WEBVIEW': '1'})):
+            out = run(*args, **env)
+            self.assertIn('RAN', out, (args, env))
+            self.assertNotIn('OPEN<', out, (args, env))
+        self.assertRegex(run(OPEN_FAILS='1'), r'RAN\s*$')
+        (f / 'UMM Manager for Mac.app').rmdir()
+        self.assertNotIn('OPEN<', run())
+
     def test_launchers_are_there(self):
-        app = ROOT / 'UMM Manager.app' / 'Contents'
+        app = ROOT / 'UMM Manager for Mac.app' / 'Contents'
         exe = app / 'MacOS' / 'UMM Manager'
         self.assertTrue(exe.exists())
         if sys.platform != 'win32':
             self.assertTrue(os.access(exe, os.X_OK))
-            self.assertTrue(os.access(ROOT / 'umm-manager', os.X_OK))
+            self.assertTrue(os.access(ROOT / 'umm_manager' / 'umm-manager', os.X_OK))
+            self.assertTrue(os.access(ROOT / 'UMM Manager for Linux and Pi', os.X_OK))
         import plistlib
         info = plistlib.loads((app / 'Info.plist').read_bytes())
         self.assertEqual(info['CFBundleExecutable'], 'UMM Manager')
+        self.assertEqual(info['CFBundleIconFile'], 'AppIcon')
+        self.assertEqual((app / 'Resources' / 'AppIcon.icns').read_bytes()[:4], b'icns')
+        self.assertEqual((ROOT / 'umm_manager' / 'icon.png').read_bytes()[1:4], b'PNG')
         # a compiled program that runs the script, so that macOS asks to let
         # it use the folder (a script app is refused without asking)
         self.assertEqual(exe.read_bytes()[:4], bytes.fromhex('cafebabe'))   # universal
         self.assertIn(b'Resources/launch.sh', exe.read_bytes())
-        self.assertIn('exec "$DIR/umm-manager"', (app / 'Resources' / 'launch.sh').read_text())
-        self.assertIn('NSDocumentsFolderUsageDescription', info)
+        self.assertIn('exec "$DIR/umm_manager/umm-manager"', (app / 'Resources' / 'launch.sh').read_text())
+        for why in ('DocumentsFolder', 'Camera', 'Microphone', 'LocalNetwork'):
+            self.assertIn(f'NS{why}UsageDescription', info)
         self.assertTrue((app / '_CodeSignature' / 'CodeResources').exists())
-        cmd = (ROOT / 'UMM Manager.cmd').read_bytes()
+        cmd = (ROOT / 'UMM Manager for Windows.cmd').read_bytes()
         self.assertIn(b'\r\n', cmd)
         self.assertNotIn(b'\n', cmd.replace(b'\r\n', b''))    # CRLF throughout
         self.assertIn(b'pythonw', cmd)
@@ -1015,7 +1149,7 @@ foreground = true
         r = rn.terminal('', system='linux', window=True,
                         launch=lambda argv, **kw: launched.append(argv))
         if not r['opened']:                     # no terminal program on this machine
-            self.assertEqual(r['command'], './umm-manager --install-window')
+            self.assertEqual(r['command'], './runumm manager --install-window')
             return
         self.assertTrue(launched)
         script = self.d / '.pids' / 'install-window.sh'
@@ -1037,6 +1171,9 @@ foreground = true
             shutil.rmtree(folder, ignore_errors=True)
 
     def test_web_pages_open_in_the_browser_without_a_window(self):
+        was = umm_manager.console_state            # whether or not UMM runs here now
+        umm_manager.console_state = lambda rn: {'up': True, 'why': ''}
+        self.addCleanup(setattr, umm_manager, 'console_state', was)
         code, d = self.req('POST', '/api/open-web', {'path': '/agents'})
         self.assertEqual(code, 200)
         self.assertFalse(d['window'])                  # no window here: the page opens it

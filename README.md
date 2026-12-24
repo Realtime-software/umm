@@ -28,8 +28,8 @@ the message contains ("tank 2's level, when it is below 20").
 **The easy way: the UMM Manager.** The Manager is a desktop app that sets UMM up,
 starts and stops it and the demos, and shows every agent with its messages and logs.
 Get the latest release from [umm.braham.net/download](https://umm.braham.net/download/)
-(or clone this repository), then double-click `UMM Manager.app` (macOS) or
-`UMM Manager.cmd` (Windows), or run `./umm-manager` (Linux). The UMM Manager Guide,
+(or clone this repository), then double-click `UMM Manager for Mac.app`,
+`UMM Manager for Windows.cmd` or `UMM Manager for Linux and Pi`. The UMM Manager Guide,
 one of the manuals on the same page, walks through a first session.
 
 **From a terminal:**
@@ -136,8 +136,8 @@ folder, unzip the new one beside it, and copy across `umm.local.conf`, your own
 files and, if you want its records, `umm_data.db`. The UMM Manager Guide, section 1.4, has the
 steps.
 
-**The easy way: the UMM Manager.** Double-click `UMM Manager.app` (macOS) or
-`UMM Manager.cmd` (Windows) in the folder, or run `./umm-manager` (Linux). It
+**The easy way: the UMM Manager.** Double-click `UMM Manager for Mac.app`,
+`UMM Manager for Windows.cmd` or `UMM Manager for Linux and Pi` in the folder. It
 sets UMM up, starts and stops it, and shows the agents, logs and settings, in a
 window or in your browser. The UMM Manager Guide describes it. The
 steps below do the same from a terminal, as the runumm Reference does.
@@ -321,7 +321,7 @@ version it loaded in its startup banner if you ever need to check.
 | `runumm stop` | Stop everything this copy of UMM started, including the agents the supervisor runs. Other UMM systems on the machine are left alone. |
 | `runumm restart` | Stop then start. |
 | `runumm status` | Show running processes, the router address/port, and GUI port. Each agent is running, stopped, restarting, finished or failed, with why it stopped (exit code, signal, gave up after 5 restarts). |
-| `./umm-manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager.app` (macOS) or `UMM Manager.cmd` (Windows). UMM Manager Guide, chapter 3. |
+| `./runumm manager` | The UMM Manager: start, stop, set up and watch UMM in a window instead of these commands; or double-click `UMM Manager for Mac.app`, `UMM Manager for Windows.cmd` or `UMM Manager for Linux and Pi`. UMM Manager Guide, chapter 3. |
 | `runumm --json status` | The same as JSON, for scripts; also `show`, `validate`, `mode` and `version`. |
 | `runumm agents` | Query the live router/supervisor for every attached agent (including plugins). |
 | `runumm logs` | Show recent log output. |

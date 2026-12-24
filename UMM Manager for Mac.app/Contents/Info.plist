@@ -6,6 +6,8 @@
 	<string>UMM Manager</string>
 	<key>CFBundleExecutable</key>
 	<string>UMM Manager</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>net.braham.umm.manager</string>
 	<key>CFBundleName</key>
@@ -13,11 +15,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>1.1</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>10.13</string>
+	<key>NSCameraUsageDescription</key>
+	<string>UMM's camera agent sends what the camera sees as messages, when you start it.</string>
 	<key>NSDesktopFolderUsageDescription</key>
 	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
 	<key>NSDocumentsFolderUsageDescription</key>
@@ -26,6 +30,10 @@
 	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>UMM's agents exchange messages with UMM on your other computers.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>UMM's microphone agent listens or records when you start it.</string>
 	<key>NSNetworkVolumesUsageDescription</key>
 	<string>UMM Manager runs UMM from the folder it is in, and keeps its log there.</string>
 	<key>NSRemovableVolumesUsageDescription</key>

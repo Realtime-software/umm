@@ -2,7 +2,7 @@
 setlocal EnableExtensions
 
 rem ===========================================================================
-rem  UMM Manager.cmd  --  open the UMM Manager for this UMM folder (Windows)
+rem  UMM Manager for Windows.cmd  --  open the UMM Manager for this UMM folder
 rem
 rem  Double-click it.  It runs umm_manager.py with pythonw, so no console
 rem  window stays open: the Manager opens in its own window (once Install

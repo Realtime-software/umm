@@ -17,6 +17,18 @@ UMM Manager Guide, section 1.4, has the details.
   They still warn when different agents use the same mtype.
 - The camera's tab: Start is greyed out while the camera runs, and Stop
   while it is off, so the buttons show which it is.
+- UMM Manager has an icon of its own, on macOS and in the Linux applications
+  menu, and on macOS its own name in the menu bar in place of Python.
+- The Manager's launchers say which system they are for: UMM Manager for
+  Mac.app, UMM Manager for Windows.cmd, and UMM Manager for Linux and Pi in
+  place of umm-manager. An applications-menu entry that names the old script
+  is put right when the Manager is next opened. If UMM Manager is in your
+  Mac's Dock, add the new one in its place.
+- runumm manager opens the UMM Manager from a terminal on any system, and
+  leaves the terminal free; it takes the place of ./umm-manager. On macOS it
+  hands over UMM's settings in that terminal, such as UMM_RESTRICTED_MODE.
+  With options it runs in the terminal: runumm manager --terminal, or
+  runumm manager --no-browser --port 8790 over SSH.
 
 ## 1.8.0 - 24 December 2026
 
