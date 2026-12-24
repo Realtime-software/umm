@@ -2883,7 +2883,7 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
         for agent in group_agents:
             show_agent(agent)
         if group_name == 'core' and not target:
-            # the timer and type directory, which the supervisor starts
+            # the timer, type directory and console, which the supervisor starts
             for sv in supervisor_services(cfg):
                 st = sv['state']
                 colour = GREEN if st == 'running' else ''
@@ -2988,14 +2988,17 @@ def _group_data(cfg: Config, name: str) -> dict:
             'stop_messages': len(gdef.stop_lines()) if gdef else 0}
 
 
-# The services the supervisor starts from supervisor.conf (the core timer and
-# the type directory) are not agents of umm.conf, but they run with core: status
+# The services the supervisor starts from supervisor.conf (the core timer, the
+# type directory and the web console) are not agents of umm.conf, but they run with core: status
 # and the Manager show them there, and runumm copy can make another of one.
 SERVICE_MTYPES = {'umm.modules.timer': 2, 'umm.modules.typedir': 10}
-SERVICE_NAMES = {'umm.modules.timer': 'Timer', 'umm.modules.typedir': 'TypeDirectory'}
+CONSOLE = 'umm_gui.server'              # run as a script, umm_gui/server.py
+SERVICE_NAMES = {'umm.modules.timer': 'Timer', 'umm.modules.typedir': 'TypeDirectory',
+                 CONSOLE: 'Console'}
 SERVICE_DESCRIPTIONS = {
     'umm.modules.timer': 'Sends messages at the times you ask for: once, or again and again',
-    'umm.modules.typedir': 'Keeps the list of value types that agents use, and gives out numbers for new ones'}
+    'umm.modules.typedir': 'Keeps the list of value types that agents use, and gives out numbers for new ones',
+    CONSOLE: 'The web console: shows the messages, and the panels of the agents'}
 _START_LINE = re.compile(r"""^\s*start\s+(["'])(.+?)\1\s*(.*)$""", re.I)
 
 
@@ -3016,8 +3019,11 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
     """The UMM modules supervisor.conf starts (Start "python3 -m umm.modules.X
     ... --name N"), each as status shows an agent, with service = True, in
     core; running when a process of that module and name is on this router's
-    port.  The console (a script) and one-off tools are left out.  procs: the
-    UMM processes, if already listed; [] skips looking (no state)."""
+    port.  The web console (Start "python3 umm_gui/server.py ...") is one too;
+    one-off tools are left out.  On a node (its router elsewhere) the console
+    is the only one the supervisor starts, so the only one listed.  procs:
+    the UMM processes, if already listed; [] skips looking (no state), and
+    lists them all."""
     path = _supervisor_conf(cfg)
     try:
         lines = path.read_text(encoding='utf-8', errors='replace').splitlines() if path else []
@@ -3033,11 +3039,18 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
             words = split_options(m.group(2))     # Windows paths keep their backslashes
         except ValueError:
             continue
-        if '-m' not in words:
+        i = next((k for k, w in enumerate(words)
+                  if w.replace('\\', '/').endswith('umm_gui/server.py')), None)
+        if i is not None:
+            module, words = CONSOLE, words[:i] + ['-m'] + words[i:]
+        elif '-m' in words:
+            i = words.index('-m')
+            module = words[i + 1] if i + 1 < len(words) else ''
+        else:
             continue
-        i = words.index('-m')
-        module = words[i + 1] if i + 1 < len(words) else ''
-        if not module.startswith('umm.modules.'):
+        if module != CONSOLE and not module.startswith('umm.modules.'):
+            continue
+        if module != CONSOLE and procs != [] and not router_here(cfg):
             continue
         rest, name, opts, j = words[i + 2:], None, [], 0
         while j < len(rest):
@@ -3048,7 +3061,7 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
                 continue
             opts.append(rest[j])
             j += 1
-        name = name or module.rsplit('.', 1)[-1]
+        name = name or ('console' if module == CONSOLE else module.rsplit('.', 1)[-1])
         if name in cfg.agents or any(x['name'] == name for x in out):
             continue
         flags = m.group(3).upper().split()
@@ -3064,7 +3077,13 @@ def supervisor_services(cfg: Config, procs: Optional[List[tuple]] = None) -> Lis
     if out and procs != []:
         procs = _list_umm_processes() if procs is None else procs
         port = re.compile(rf"--port\s+{int(cfg.port)}(\s|$)")
+        gui = re.compile(rf"umm_gui[/\\]server\.py.*--gui-port\s+{int(cfg.gui_port)}(\s|$)")
         for x in out:
+            if x['module'] == CONSOLE:
+                pid = next((p for p, c in procs if gui.search(c) and port.search(c)), None)
+                if pid:
+                    x.update(state='running', pid=pid)
+                continue
             named = re.compile(rf"--name\s+{re.escape(x['name'])}(\s|$)")
             pid = next((p for p, c in procs if f"-m {x['module']}" in c
                         and named.search(c) and port.search(c)), None)
@@ -3107,7 +3126,7 @@ def status_data(cfg: Config) -> dict:
             'mode': mode_data(cfg),
             'agents': [_agent_data(a) for a in cfg.agents.values()],
             'groups': [_group_data(cfg, g) for g in _all_groups(cfg)],
-            # the timer and type directory: started by the supervisor, with core
+            # the timer, type directory and console: started by the supervisor, with core
             'services': supervisor_services(cfg),
             'bridges': [{'name': b.name, 'router_b': _bridge_target(cfg, b)}
                         for b in cfg.agents.values() if b.module == 'umm.modules.bridge']}
@@ -3121,7 +3140,8 @@ def show_data(cfg: Config) -> dict:
                  startup_messages=list(a.startup_messages), python=a.python)
         agents.append(d)
     return {'config': [str(p) for p in cfg.config_files],
-            'settings': {'router': cfg.router, 'port': cfg.port, 'router_id': cfg.router_id,
+            'settings': {'router': cfg.router, 'port': cfg.port, 'node': node_name(cfg),
+                         'router_id': cfg.router_id,
                          'gui_port': cfg.gui_port, 'gui_host': cfg.gui_host,
                          'auth_port': cfg.auth_port, 'log_dir': str(cfg.log_dir),
                          'pid_dir': str(cfg.pid_dir), 'python': cfg.python},
@@ -3712,7 +3732,7 @@ def cmd_copy(cfg: Config, source: Optional[str], extra: List[str]) -> int:
     if src is None:
         err(f"No agent named {source!r}")
         return 1
-    if src.is_router or src.module in ('umm.modules.supervisor', 'umm.modules.bridge'):
+    if src.is_router or src.module in ('umm.modules.supervisor', 'umm.modules.bridge', CONSOLE):
         err(f"{source} is not one to copy: there is one of it")
         return 1
     if not COPY_NAME.match(name):
@@ -4205,6 +4225,18 @@ def cmd_wrap(cfg: Config, target: Optional[str], extra: List[str]) -> int:
 
 def _u_programs(root: Path) -> List[str]:
     return sorted(p.stem for p in (root / 'examples' / 'u').glob('*.u'))
+
+
+def cmd_print(args) -> int:
+    """runumm print [FILE...]: umm.tools.print_file, on this UMM's router.
+    Run here, not started: a FILE is named from the user's own folder."""
+    # its words as typed: --printer's value must not be taken for a file
+    words = sys.argv[sys.argv.index('print') + 1:]
+    from umm.tools import print_file
+    if '--help' in words or '-h' in words:
+        return print_file.main(['--help'])
+    cfg = load_config(args)
+    return print_file.main(['--router', cfg.router, '--port', str(cfg.port), *words])
 
 
 def cmd_u(cfg: Config, target: Optional[str], extra: List[str]) -> int:
@@ -5407,7 +5439,8 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u']
+            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u',
+            'print']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -5986,6 +6019,13 @@ Commands:
                       that watches for messages runs until Ctrl-C (--leave:
                       it goes on); runumm u --status lists them, and
                       runumm u --halt PROGRAM ends one
+  print [FILE...] [--printer NAME] [--on MACHINE]
+                      Print a PDF, a JPEG or PNG picture or plain text on any
+                      machine's printer, by message (its umm_printer must be
+                      running: runumm start printer); a printer called PDF
+                      saves a PDF file there. No FILE lists the printers.
+                      Also --copies N, --sides one|long|short, --pages 1-3,
+                      --paper A4, --title TEXT, --no-wait
   nodes               The machines (nodes) whose supervisors answer on this
                       router, with their agents running
   --node NAME status|start|stop|restart [target]
@@ -6089,7 +6129,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','copy','nodes','needs',
-                            'library','wrap','u'],
+                            'library','wrap','u','print'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -6105,6 +6145,9 @@ This machine's own settings (router_id, a bridge address, ...):
         p.print_help()
         return
 
+    if args.command == 'print':          # its own options and --help
+        sys.exit(cmd_print(args))
+
     # 'help' command or --help after a command: show the agent's own --help
     if args.command == 'help' or args.help:
         _cmd_agent_help(args, p)
@@ -6112,7 +6155,7 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
                                            'console-password', 'set', 'copy', 'needs',
-                                           'library', 'wrap', 'u'):
+                                           'library', 'wrap', 'u', 'print'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)

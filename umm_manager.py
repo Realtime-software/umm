@@ -1249,6 +1249,18 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     return {'window': True, 'url': url}
 
 
+def close_web(path: str) -> dict:
+    """Close the window an agent's panel (or a console page) has."""
+    with WEB_LOCK:
+        w = WEB_WINDOWS.pop(path, None)
+    if w is not None:
+        try:
+            w.destroy()
+        except Exception:
+            pass                             # closed already
+    return {'closed': w is not None}
+
+
 def venv_python(folder: Path) -> Path:
     """The UMM folder's own Python (.venv), where the window's pywebview goes."""
     return folder / '.venv' / ('Scripts/python.exe' if sys.platform == 'win32' else 'bin/python3')
@@ -1676,6 +1688,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, self.runumm.status())
             elif url.path == '/api/console':
                 self._json(200, console_state(self.runumm))
+            elif url.path == '/api/windows':
+                self._json(200, {'open': list(WEB_WINDOWS)})
             elif url.path == '/api/validate':
                 self._json(200, self.runumm.json('validate'))
             elif url.path == '/api/setup':
@@ -1863,8 +1877,35 @@ def reopen_in_window(rn: Runumm) -> None:
 REOPEN = {'do': reopen_in_window}     # tests put something harmless here
 
 
+def _router_check(rn: Runumm, body: dict) -> dict:
+    """Whether a router answers at an address, before UMM is told to join it."""
+    import socket
+    host = _text(body, 'host')
+    try:
+        port = int(body.get('port') or 5300)
+    except (TypeError, ValueError):
+        raise ValueError('the port is a number')
+    try:
+        found = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except (OSError, UnicodeError, OverflowError):
+        return {'here': False, 'answers': False}
+    for family, kind, proto, _name, addr in found:
+        try:                             # only an address of this machine can be bound
+            with socket.socket(family, kind, proto) as sk:
+                sk.bind((addr[0], 0, *addr[2:]))
+            return {'here': True, 'answers': False}
+        except OSError:
+            pass
+    try:
+        socket.create_connection((host, port), timeout=3).close()
+        return {'here': False, 'answers': True}
+    except (OSError, OverflowError):
+        return {'here': False, 'answers': False}
+
+
 POST_NOW = {
     '/api/set': _set,
+    '/api/router-check': _router_check,
     '/api/copy': _copy,
     '/api/uncopy': _uncopy,
     '/api/console-password': _console_password,
@@ -1879,6 +1920,7 @@ POST_NOW = {
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
     '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),
+    '/api/close-web': lambda rn, body: close_web(str(body.get('path') or '')),
     '/api/library-add': lambda rn, body: rn.library_add(str(body.get('upload') or ''),
                                                         bool(body.get('open_permissions'))),
     '/api/library-cancel': lambda rn, body: rn.library_cancel(str(body.get('upload') or '')),

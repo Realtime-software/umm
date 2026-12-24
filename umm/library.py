@@ -538,9 +538,10 @@ def installed_entries(project_root: Path) -> List[Tuple[Path, dict]]:
     return found
 
 
-def load_library_names(project_root: Path, names=None, color_rules=None) -> List[str]:
+def load_library_names(project_root: Path, names=None, color_rules=None,
+                       metas=None) -> List[str]:
     """Load every installed entry's names.conf into NAMES (and the meta
-    registry, and COLOR_RULES if given), only inside each entry's block.
+    registry, or METAS if given, and COLOR_RULES if given), only inside each entry's block.
     Returns warnings (lines left out)."""
     from umm.project import load_project
     warns = []
@@ -562,9 +563,9 @@ def load_library_names(project_root: Path, names=None, color_rules=None) -> List
                 if names_reg is not None:
                     names_reg.load_file(tmp)
                 from umm.core.meta import meta_registry
-                meta_registry.load_file(tmp)
+                (metas or meta_registry).load_file(tmp)
             else:
-                load_project(tmp, names, color_rules)
+                load_project(tmp, names, color_rules, metas)
         except Exception as exc:                 # a bad file never stops UMM
             warns.append(f'library/{d.name}/names.conf not loaded: {exc}')
         finally:

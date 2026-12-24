@@ -182,6 +182,9 @@ document.addEventListener('focusin', e => {
    ctx gives:  el, agent {name, mtype, attach_id}, cap (or null),
      send(line)                 - a message as the send tool writes it;
                                   resolves to {ok, msg}
+     sendFields(mtype, subtype, fields)
+                                - the same from fields, for bytes a line cannot
+                                  hold: [{type_id, meta, value}], a Raw's in hex
      subscribe(mtype, subtype, criteria, callback)
                                 - criteria: [{type:'Int', meta:4, op:'=', value:'1'}]
                                   callback(msg) with msg.fields, msg.get(type, meta)
@@ -286,6 +289,10 @@ function connect() {
                                                                                  : ' · watch only: log in on the console to send') : '')
                                           : `not connected to ${m.router}`;
         if (connected) listAgents();
+        break;
+      case 'names':                 // a names file or a conf changed
+        metaNames = m.metas; typeNames = m.names; configured = m.configured;
+        if (connected) drawList();
         break;
       case 'list_agents_response': gotAgents(m); break;
       case 'capability_response': gotCapability(m); break;
@@ -553,6 +560,11 @@ function makeCtx(agent, el) {
         wsSend({action: 'send_text', id, line});
         setTimeout(() => { if (sendWaiters[id]) { delete sendWaiters[id]; resolve({ok: false, msg: 'No answer from the console server'}); } }, 5000);
       });
+    },
+    sendFields(mtype, subtype, fields) {
+      if (!connected) return false;
+      wsSend({action: 'send', mtype, subtype, tlvs: fields});
+      return true;
     },
     subscribe(mtype, subtype, criteria, callback) {
       return new Promise(resolve => {

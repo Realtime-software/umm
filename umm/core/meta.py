@@ -73,6 +73,12 @@ CHAR_META_MACHINE    = 19  # a processor: arm64, x86_64, ...
 CHAR_META_PATH       = 20  # a folder or a disk
 CHAR_META_PYTHON     = 21  # Python's version
 CHAR_META_UMM        = 22  # UMM's version
+# The printer agent's (umm_printer)
+CHAR_META_PRINTER    = 23  # a printer's name
+CHAR_META_SIDES      = 24  # which sides of the paper: one, long or short (the edge it turns on)
+CHAR_META_PAGES      = 25  # which pages: 1-3,5
+CHAR_META_PAPER      = 26  # a paper size: A4, Letter
+CHAR_META_STATUS     = 27  # how something is going, in a word: printing, done
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -120,6 +126,8 @@ INT_META_CPUS        = 21  # how many processors (umm_system)
 INT_META_TOTAL       = 22  # a size in all: memory or a disk, in MB (umm_system)
 INT_META_FREE        = 23  # what is free of it, in MB (umm_system)
 INT_META_UPTIME      = 24  # seconds since the machine started (umm_system)
+INT_META_COPIES      = 25  # how many copies (umm_printer)
+INT_META_SIZE        = 26  # a size in bytes (umm_printer)
 
 # Meta values for UTime (type_id = 9)
 UTIME_META_START = 1   # when a timer starts: seconds from now, or an absolute time
@@ -192,6 +200,11 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_PATH,        "path")
         self.register(TLV_STRING, CHAR_META_PYTHON,      "python")
         self.register(TLV_STRING, CHAR_META_UMM,         "umm")
+        self.register(TLV_STRING, CHAR_META_PRINTER, "printer")
+        self.register(TLV_STRING, CHAR_META_SIDES, "sides")
+        self.register(TLV_STRING, CHAR_META_PAGES, "pages")
+        self.register(TLV_STRING, CHAR_META_PAPER, "paper")
+        self.register(TLV_STRING, CHAR_META_STATUS, "status")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")
@@ -237,6 +250,8 @@ class MetaRegistry:
             self.register(tid, INT_META_TOTAL, "total")
             self.register(tid, INT_META_FREE, "free")
             self.register(tid, INT_META_UPTIME, "uptime")
+            self.register(tid, INT_META_COPIES, "copies")
+            self.register(tid, INT_META_SIZE, "size")
 
         # UTime meta
         from ..core.tlv import TLV_UTIME

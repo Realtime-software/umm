@@ -62,41 +62,85 @@ logger = logging.getLogger(__name__)
 for _cls in MANUFACTURING_TYPES:
     registry.register_class(_cls)
 
+from umm.core.meta import MetaRegistry as _MetaRegistry
+from umm.library import load_library_names as _load_library_names
 from umm.names import NameRegistry as _NameRegistry, channel_subtype_name
+from umm.project import load_project as _load_project
+
+_NAMES_ROOT = Path(__file__).resolve().parents[1]
 _names = _NameRegistry()
-_names.load_capabilities()
-# Site-specific names — auto-load umm_names.conf from the working directory,
-# exactly like the parser does, so custom mtype/subtype names appear in the GUI.
-for _names_cand in ('umm_names.conf', 'names.conf'):
-    if Path(_names_cand).exists():
-        _names.load_file(_names_cand)
-        break
-# The top-level project.conf (next to umm.conf at the project root) is always
-# loaded, exactly like the parser: [names] and [meta] apply to the GUI's
-# message display ([colors] is parser-only and ignored here).
-_default_project = Path(__file__).resolve().parents[1] / 'project.conf'
-if _default_project.exists():
-    from umm.project import load_project as _load_project
-    _load_project(_default_project, names=_names)
-# The supplied examples' and media agents' names and field names (radio.conf,
-# camera.conf, chess.conf, ...),
-# so the agents page shows and sends their fields by name - Int[index],
-# Char[word] - without the user naming a project file.
-_root = Path(__file__).resolve().parents[1]
-for _example_conf in sorted([*(_root / 'examples').glob('*/*.conf'), *(_root / 'media').glob('*/*.conf')]):
+_own_metas = dict(meta_registry._table)      # the field words UMM itself has
+_extra_names: List[str] = []                 # --names and --project
+_extra_projects: List[str] = []
+
+
+def names_files() -> List[Path]:
+    """The files message and field names come from, the last winning:
+    umm_names.conf in the working directory (as the parser reads it),
+    project.conf beside umm.conf, and the supplied examples' and media
+    agents' own (radio.conf, chess.conf, ...), so the agents page shows and
+    sends their fields by name without --project."""
+    site = next((p for p in (Path('umm_names.conf'), Path('names.conf')) if p.exists()), None)
+    return ([site] if site else []) + [p for p in (_NAMES_ROOT / 'project.conf',) if p.exists()] \
+        + sorted([*(_NAMES_ROOT / 'examples').glob('*/*.conf'),
+                  *(_NAMES_ROOT / 'media').glob('*/*.conf')])
+
+
+def names_key() -> tuple:
+    """Changes when any of the names files, or the confs' agents, change."""
+    out = []
+    lib = _NAMES_ROOT / 'library'
+    for p in [*names_files(), *sorted([*lib.glob('*/*.conf'), *lib.glob('*/*.json')]),
+              *map(Path, _extra_names + _extra_projects), *(c for c in _conf_paths() if c)]:
+        try:
+            st = p.stat()
+            out.append((str(p), st.st_mtime_ns, st.st_size))
+        except OSError:                      # gone, or being saved
+            out.append((str(p), 0, 0))
+    return tuple(out)
+
+
+def read_names():
+    """(names, field words) read afresh; a file that cannot be read raises
+    if it is one of the site's own."""
+    names, metas = _NameRegistry(), _MetaRegistry()
+    names.load_capabilities()
+    metas._table = dict(_own_metas)
+    for f in names_files():
+        try:
+            if f.name in ('umm_names.conf', 'names.conf'):
+                names.load_file(str(f))
+            else:
+                _load_project(f, names=names, metas=metas)
+        except Exception as exc:
+            if f.resolve().parent == _NAMES_ROOT:
+                raise ValueError(f'{f.name}: {exc}') from exc
+            logger.debug("names in %s not loaded: %s", f, exc)
+    # Agent Library entries' names (library/*/names.conf), each only inside
+    # its own mtypes, so their messages show by name without --project.
     try:
-        from umm.project import load_project as _load_project
-        _load_project(_example_conf, names=_names)
-    except Exception as _exc:
-        logger.debug("names in %s not loaded: %s", _example_conf, _exc)
-# Agent Library entries' names (library/*/names.conf), each only inside its
-# own mtypes, so their messages show by name without --project.
-try:
-    from umm.library import load_library_names as _load_library_names
-    for _w in _load_library_names(Path(__file__).resolve().parents[1], _names):
-        logger.warning("%s", _w)
-except Exception as _exc:
-    logger.debug("library names not loaded: %s", _exc)
+        for w in _load_library_names(_NAMES_ROOT, names, metas=metas):
+            logger.warning("%s", w)
+    except Exception as exc:
+        logger.debug("library names not loaded: %s", exc)
+    for f in _extra_names:
+        names.load_file(f)
+    for pf in _extra_projects:
+        for w in _load_project(pf, names=names, metas=metas)[2]:
+            logger.warning('project %s: %s', pf, w)
+    return names, metas
+
+
+def use_names(names, metas) -> None:
+    """Show messages by these names from now on.  Whole tables change at
+    once: a message arriving meanwhile is shown by the old or the new."""
+    _names._mtype, _names._subtype = names._mtype, names._subtype
+    meta_registry._table = metas._table
+    from umm.tools import send as _send
+    _send._NAMES = None                      # the forms' own: read when next needed
+
+
+use_names(*read_names())
 
 
 # ── the confs runumm uses: agents that are not running, kept capabilities ──
@@ -692,6 +736,40 @@ class GUIServer:
         except Exception:
             pass
 
+    @staticmethod
+    def _names_doc() -> dict:
+        return {
+            # meta word names by type id, so pages can show Int[index], not Int[4]
+            "metas":         {str(t): {str(m): n for m, n in meta_registry.entries_for_type(t)}
+                              for t in sorted({t for t, _, _ in meta_registry.all_entries()})},
+            # mtype and subtype names (the supplied agents', project.conf and
+            # the examples'), so panels can show and take names
+            "names":         {"mtypes":   {str(m): n for m, n in _names._mtype.items() if m > 0},
+                              "subtypes": {f"{m},{s}": n for (m, s), n in _names._subtype.items()
+                                           if m > 0}},
+            # the agents in the confs, so the Agents page can say which are not running
+            "configured":    configured_agents(),
+        }
+
+    async def watch_names(self, every: float = 2.0) -> None:
+        """A new agent's names, and the agent itself, show without a restart:
+        when a names file or a conf changes, read them again and tell the
+        open pages.  A file that cannot be read leaves the names as they were."""
+        loop = asyncio.get_event_loop()
+        key = await loop.run_in_executor(None, names_key)
+        while True:
+            await asyncio.sleep(every)
+            try:
+                now = await loop.run_in_executor(None, names_key)
+                if now == key:
+                    continue
+                key = now
+                use_names(*await loop.run_in_executor(None, read_names))
+                for ws in list(self._clients):
+                    await self._send_to(ws, {"type": "names", **self._names_doc()})
+            except Exception as exc:
+                logger.warning("names not read again: %s", exc)
+
     async def handle_ws(self, ws, path=None) -> None:
         # `path` is passed positionally by legacy websockets (<=10.x, Python 3.7)
         # and omitted by modern websockets (>=11); accept and ignore it so the
@@ -715,18 +793,9 @@ class GUIServer:
             "router":        f"{self.umm_host}:{self.umm_port}",
             "attach_id":     str(session.agent.attach_id.id) if session.connected else "—",
             "types":         registry.directory_entries(),
-            # meta word names by type id, so pages can show Int[index], not Int[4]
-            "metas":         {str(t): {str(m): n for m, n in meta_registry.entries_for_type(t)}
-                              for t in sorted({t for t, _, _ in meta_registry.all_entries()})},
-            # mtype and subtype names (the supplied agents', project.conf and
-            # the examples'), so panels can show and take names
-            "names":         {"mtypes":   {str(m): n for m, n in _names._mtype.items() if m > 0},
-                              "subtypes": {f"{m},{s}": n for (m, s), n in _names._subtype.items()
-                                           if m > 0}},
             "registrations": [],
             "msg_count":     0,
-            # the agents in the confs, so the Agents page can say which are not running
-            "configured":    configured_agents(),
+            **self._names_doc(),
             **self._who(session),
         }))
         try:
@@ -1550,7 +1619,7 @@ class GUIServer:
         async with websockets.serve(self.handle_ws, bind, self.gui_port,
                                     process_request=process_request,
                                     reuse_address=True):
-            await asyncio.Future()
+            await self.watch_names()
 
 
 def main() -> None:
@@ -1588,14 +1657,10 @@ def main() -> None:
     if args.version:
         print(UMM_VERSION_STR)
         return
-    if args.names:
-        _names.load_file(args.names)
-    if args.project:
-        from umm.project import load_project
-        for pf in args.project:
-            _, _, warns = load_project(pf, names=_names)
-            for w in warns:
-                logger.warning('project %s: %s', pf, w)
+    if args.names or args.project:
+        _extra_names.extend([args.names] if args.names else [])
+        _extra_projects.extend(args.project or [])
+        use_names(*read_names())
     if args.debug:
         logging.getLogger().setLevel(logging.DEBUG)
     password_hash = ''

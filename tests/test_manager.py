@@ -178,6 +178,29 @@ class ManagerTest(unittest.TestCase):
         self.assertFalse(st['router']['running'])
         self.assertTrue(next(a for a in st['agents'] if a['name'] == 'lister')['foreground'])
 
+    def test_router_check(self):
+        import socket
+        code, d = self.req('POST', '/api/router-check', {'host': '127.0.0.1', 'port': '5300'})
+        self.assertEqual((code, d), (200, {'here': True, 'answers': False}))
+        code, d = self.req('POST', '/api/router-check', {'host': 'no-such-host.invalid', 'port': 5300})
+        self.assertEqual((code, d), (200, {'here': False, 'answers': False}))
+        self.assertEqual(self.req('POST', '/api/router-check', {'host': 'x', 'port': 'y'})[0], 400)
+
+    def test_windows_and_closing_one(self):
+        class Win:
+            gone = False
+
+            def destroy(self):
+                self.gone = True
+        w, path = Win(), '/agents?embed=1&agent=timer&mtype=2'
+        umm_manager.WEB_WINDOWS[path] = w
+        self.addCleanup(umm_manager.WEB_WINDOWS.pop, path, None)
+        self.assertEqual(self.req('GET', '/api/windows'), (200, {'open': [path]}))
+        self.assertEqual(self.req('POST', '/api/close-web', {'path': path}), (200, {'closed': True}))
+        self.assertTrue(w.gone)
+        self.assertEqual(self.req('GET', '/api/windows'), (200, {'open': []}))
+        self.assertEqual(self.req('POST', '/api/close-web', {'path': path}), (200, {'closed': False}))
+
     def test_message_only_group(self):
         # a group of messages only is in the status, for its card, and may be started
         st = self.req('GET', '/api/status')[1]

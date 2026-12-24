@@ -139,9 +139,21 @@ class NodesTest(unittest.TestCase):
             cls.logs.append(log)
             (d / 'startup-messages').write_text(
                 compiled({'Listener': [f'{MTYPE[name]},1 Char "from-{name}"']}))
-            (d / 'supervisor.conf').write_text('# nothing\n')
-            # alpha is a node; beta is the main node's supervisor
-            mode = ['--node-only'] if name == 'alpha' else ['--config', str(d / 'supervisor.conf')]
+            # alpha is a node; beta is the main node's supervisor.  A node
+            # starts the console from its supervisor.conf and nothing else
+            mode = ['--config', str(d / 'supervisor.conf')]
+            if name == 'alpha':
+                mode.append('--node-only')
+                (d / 'umm_gui').mkdir()
+                for stub in ('umm_gui/server.py', 'other.py'):
+                    (d / stub).write_text('import pathlib, sys, time\n'
+                                          'pathlib.Path(sys.argv[0] + ".ran").write_text(" ".join(sys.argv[1:]))\n'
+                                          'time.sleep(120)\n')
+                (d / 'supervisor.conf').write_text(
+                    'Start "python3 other.py"  E\n'
+                    'Start "python3 umm_gui/server.py --router {router} --gui-port {gui_port}"\n')
+            else:
+                (d / 'supervisor.conf').write_text('# nothing\n')
             cls.procs.append(subprocess.Popen(
                 [sys.executable, '-m', 'umm.modules.supervisor', '--port', str(cls.port),
                  '--node', name, '--name', 'supervisor', '--umm-conf', str(d / 'umm.conf'),
@@ -214,6 +226,21 @@ class NodesTest(unittest.TestCase):
         noise = [x for x in seen if x[0] == 12 and x[1] in (110, nodes.ST_NODE_REPORT, -113)
                  or x[0] == 1 and x[1] in (110, 111)]
         self.assertEqual(noise, [])
+
+    def test_report_has_what_the_supervisor_starts(self):
+        rep = self.ask('alpha', 'status')['report']
+        names = [a['name'] for a in rep['agents'] if a.get('service')]
+        self.assertEqual(names, ['timer', 'typedir', 'console'])
+        core = next(g for g in rep['groups'] if g['name'] == 'core')
+        self.assertEqual(core['agents'][-3:], names)
+
+    def test_a_node_runs_its_own_console_only(self):
+        d = self.dirs['alpha']
+        ran = d / 'umm_gui' / 'server.py.ran'
+        self.assertTrue(wait_until(ran.exists, 10), 'the console was not started')
+        time.sleep(0.5)
+        self.assertIn('--gui-port 8765', ran.read_text())
+        self.assertFalse((d / 'other.py.ran').exists(), 'started more than the console')
 
     def test_status_answers_for_its_node_only(self):
         got = self.ask('beta', 'status')
@@ -445,6 +472,8 @@ class MtypeTest(unittest.TestCase):
                 {'name': 'supervisor', 'state': 'running', 'mtype': 12, 'supervisor': True},
                 {'name': 'gpio', 'state': 'running', 'mtype': 1300},
                 {'name': 'old', 'state': 'stopped', 'mtype': 1300}]}]
+        for r in reports:               # each prints for its own machine
+            r['agents'].append({'name': 'printer', 'state': 'running', 'mtype': 27})
         self.assertEqual(nodes.shared_mtypes(reports),
                          {1200: [('mac', 'Relay'), ('pi', 'Relay')]})
 

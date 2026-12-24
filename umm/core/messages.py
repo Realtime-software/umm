@@ -239,6 +239,7 @@ class MType(IntEnum):
     SPEAKER     = 24   # umm_speaker — text spoken aloud on this machine's speaker
     DIALOG      = 25   # umm_dialog — a window on the screen: a message, buttons, a text box
     SYSTEM      = 26   # umm_system — about this machine: which system, disk space, load
+    PRINTER     = 27   # umm_printer — documents printed on this machine's printers, or saved as PDF
 
     # Manufacturing block
     SENSOR      = 100

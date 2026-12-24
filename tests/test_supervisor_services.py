@@ -68,7 +68,8 @@ class SupervisorServicesTest(unittest.TestCase):
         self.assertEqual([(x['name'], x['display_name'], x['module'], x['mtype'], x['restart'])
                           for x in sv],
                          [('timer', 'Timer', 'umm.modules.timer', 2, 'always'),
-                          ('typedir', 'TypeDirectory', 'umm.modules.typedir', 10, 'always')])
+                          ('typedir', 'TypeDirectory', 'umm.modules.typedir', 10, 'always'),
+                          ('console', 'Console', 'umm_gui.server', None, 'never')])
         self.assertTrue(all(x['service'] and x['groups'] == ['core'] and x['state'] == 'stopped'
                             for x in sv))
 
@@ -76,14 +77,26 @@ class SupervisorServicesTest(unittest.TestCase):
         py = '/usr/bin/python3 -m '
         procs = [(101, py + 'umm.modules.timer --router localhost --port 5300 --name timer'),
                  (102, py + 'umm.modules.timer --router localhost --port 59871 --name timer'),
-                 (103, py + 'umm.modules.typedir --router localhost --port 59871 --name other')]
+                 (103, py + 'umm.modules.typedir --router localhost --port 59871 --name other'),
+                 (104, '/usr/bin/python3 umm_gui/server.py --router localhost --port 59871 --gui-port 1'),
+                 (105, f'/usr/bin/python3 umm_gui/server.py --router localhost --port 59871 '
+                       f'--gui-port {self.cfg.gui_port} --gui-host localhost')]
         sv = {x['name']: x for x in umm_ctl.supervisor_services(self.cfg, procs=procs)}
         self.assertEqual((sv['timer']['state'], sv['timer']['pid']), ('running', 102))
         self.assertEqual(sv['typedir']['state'], 'stopped', 'another name is not it')
+        self.assertEqual((sv['console']['state'], sv['console']['pid']), ('running', 105))
+
+    def test_a_node_lists_its_console_only(self):
+        self.cfg.agents['supervisor'].options.append('--node-only')
+        self.assertEqual([x['name'] for x in umm_ctl.supervisor_services(self.cfg)], ['console'])
+
+    def test_the_console_is_not_copied(self):
+        with redirect_stdout(io.StringIO()):
+            self.assertNotEqual(umm_ctl.cmd_copy(self.cfg, 'console', ['console-2', '5062']), 0)
 
     def test_in_status(self):
         st = umm_ctl.status_data(self.cfg)
-        self.assertEqual([x['name'] for x in st['services']], ['timer', 'typedir'])
+        self.assertEqual([x['name'] for x in st['services']], ['timer', 'typedir', 'console'])
         out = io.StringIO()
         with redirect_stdout(out):
             umm_ctl.cmd_status(self.cfg, None)

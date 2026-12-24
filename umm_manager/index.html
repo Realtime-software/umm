@@ -13,6 +13,7 @@
   --danger:#e24b4a;--danger-bg:#fcebeb;
   --warn:#ba7517;--warn-bg:#fbf1e1;--info:#185fa5;--info-bg:#e6f1fb;
   --grey:#9a9993;--grey-bg:#ecebe6;
+  --t0:#e4effb;--t1:#e5f5e2;--t2:#fcf5d3;--t3:#fce7e5;--t4:#efe8fa;
   --mono:'SF Mono','Fira Mono','Consolas',monospace;
   --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ubuntu,sans-serif;
 }
@@ -24,6 +25,7 @@
   --danger:#f06b6a;--danger-bg:#3a2222;
   --warn:#e0a24a;--warn-bg:#3a2f1e;--info:#6aa8e8;--info-bg:#1e2c3c;
   --grey:#77766f;--grey-bg:#2e2f33;
+  --t0:#1f2f43;--t1:#22362a;--t2:#3a3520;--t3:#40292a;--t4:#322a45;
 }}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%}
@@ -53,7 +55,9 @@ main{flex:1;overflow:auto;padding:18px 22px;min-width:0;min-height:0}
 #panel{display:none;flex:none;height:46vh;min-height:120px;flex-direction:column;border-top:1px solid var(--border);background:var(--bg)}
 #panel.show{display:flex}
 #panel.folded{height:auto!important;min-height:0}
-#panel.folded #pbody{display:none}
+#panel.folded #pbody,#panel.own #pbody{display:none}
+#panel.own{height:auto!important;min-height:0}
+#panel.own #pfold{visibility:hidden}
 #pgrip{height:6px;flex:none;cursor:row-resize;margin-bottom:-6px;position:relative;z-index:2;display:none}
 #pgrip.show{display:block}
 #pgrip:hover,#pgrip.drag{background:var(--accent)}
@@ -143,6 +147,12 @@ a.link{color:var(--info);cursor:pointer}
 .node-h.first{margin-top:4px;padding-top:0;border-top:none}
 .node-h h2{font-size:17px}
 .node.off .card{opacity:.55}
+/* each other machine has a tint of its own, so it is clear whose agents these
+   are; this machine's cards stay plain */
+.tint0{--tint:var(--t0)}.tint1{--tint:var(--t1)}.tint2{--tint:var(--t2)}.tint3{--tint:var(--t3)}.tint4{--tint:var(--t4)}
+.node .card,#side.tinted{background:var(--tint,var(--surface))}
+.node .node-h{background:var(--tint);border:1px solid var(--border);border-radius:10px;padding:10px 14px}
+.swatch{display:inline-block;width:11px;height:11px;border-radius:3px;border:1px solid var(--border2);background:var(--tint,var(--surface));vertical-align:-1px}
 .warns div{color:var(--warn);font-size:13px;margin:3px 0}
 .files{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
 .flist{width:230px;flex:none}
@@ -252,7 +262,8 @@ function nodeWarnings() {
   for (const n of new Set(names.filter((x, i) => names.indexOf(x) !== i)))
     out.push(`Two machines answer as node '${n}': set node = NAME in [settings] of each one's umm.local.conf ('runumm set node=NAME')`);
   const by = {};
-  const add = (node, a) => { if (a.state === 'running' && a.mtype != null && !a.supervisor) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name]); };
+  const add = (node, a) => { // (27, umm_printer: every machine may run one, each printing for itself)
+    if (a.state === 'running' && a.mtype != null && !a.supervisor && a.mtype !== 27) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name]); };
   for (const e of others)
     if ((e.release || '') !== (S.release || ''))
       out.push(`${e.node} has UMM ${e.release || '?'}, this machine ${S.release}: update one of them (modules and options can differ between releases).`);
@@ -482,6 +493,9 @@ function home() {
     <div class="big">${up ? 'UMM is running' : 'UMM is stopped'}</div></div>
     <p class="hint">${S.version || ''} &middot; ${S.main === false ? `node ${esc(S.node)}, on the router at` : 'router'} ${esc(S.router.host)}:${S.router.port} (id ${esc(S.router.id)})
       &middot; ${running} agent${running === 1 ? '' : 's'} running</p>
+    <div class="row" style="margin:10px 0">
+      <span>${S.main === false ? `Uses the router on <b>${esc(S.router.host)}</b>` : 'Runs its own router'}</span>
+      <button class="btn sm" id="hrouter" ${busy() ? 'disabled' : ''}>Change...</button></div>
     <div class="row">
       <button class="btn p" data-run="start" ${up || busy() ? 'disabled' : ''}>Start UMM</button>
       <button class="btn" data-run="restart" ${!up || busy() ? 'disabled' : ''}>Restart</button>
@@ -503,6 +517,52 @@ function home() {
   <div class="card"><h2>Configuration</h2><div class="issues" id="issues"><span class="hint">Checking...</span></div></div>
   ${M && !M.window && !M.webview && M.display ? `<div class="card"><h2>A window of its own</h2>
     <p class="hint">The Manager is in your browser. It can have a window of its own: on the <a class="link" data-go="setup">Setup</a> page, press <b>Install the app window</b>.</p></div>` : ''}`;
+}
+
+// Which router this machine uses: its own, or another machine's.  Saved in
+// umm.local.conf, so UMM starts that way every time.
+function routerDialog() {
+  const d = $('dlg'), away = S.main === false, up = upHere(); let tried = null;
+  d.innerHTML = `<h2>Which router?</h2>
+    <p><label><input type="radio" name="r_w" value="here" ${away ? '' : 'checked'}> <b>This machine's own.</b> UMM here runs by itself, and other machines can join it.</label></p>
+    <p><label><input type="radio" name="r_w" value="away" ${away ? 'checked' : ''}> <b>Another machine's.</b> UMM here joins the one running there: the agents of both work together.</label></p>
+    <div class="form" id="r_f"><label for="r_host">That machine's address</label>
+      <input class="in" id="r_host" placeholder="192.168.1.20" spellcheck="false" value="${away ? esc(S.router.host) : ''}">
+      <span class="h">Its IP address or name. Add the port if it is not ${S.router.port}, as 192.168.1.20:5400.</span>
+      <label for="r_node">This machine's name</label>
+      <input class="in" id="r_node" spellcheck="false" value="${esc(S.node)}">
+      <span class="h">How the other machines list this one.</span></div>
+    <div class="out" id="r_out"></div>
+    <div class="row" style="justify-content:flex-end"><button class="btn" id="r_no">Cancel</button>
+      <button class="btn p" id="r_ok">${up ? 'Save and restart UMM' : 'Save and start UMM'}</button></div>
+    ${up ? '<p class="hint">Restarting stops every agent here. Those you started by hand have to be started again.</p>' : ''}`;
+  const isAway = () => d.querySelector('[name=r_w]:checked').value === 'away';
+  const show = () => { $('r_f').style.display = isAway() ? '' : 'none'; if (isAway() && !$('r_host').value) $('r_host').focus(); };
+  d.querySelectorAll('[name=r_w]').forEach(r => r.onchange = show);
+  $('r_no').onclick = () => d.close();
+  $('r_ok').onclick = async () => {
+    const out = $('r_out'), changes = {}, bad = t => { out.innerHTML = `<span class="e">${esc(t)}</span>`; };
+    if (isAway()) {
+      const m = /^([^:\s]+)(?::(\d+))?$/.exec($('r_host').value.trim());
+      if (!m) { bad('Give the address of the machine whose router it is, as 192.168.1.20.'); return; }
+      const port = m[2] || String(S.router.port), at = m[1] + ':' + port;
+      if (tried !== at) {
+        out.textContent = `Looking for a router at ${at}...`;
+        let r; try { r = await api('/api/router-check', {host: m[1], port}); } catch (e) { bad(e.message); return; }
+        if (!r.here && !r.answers) { tried = at;
+          bad(`Nothing answers at ${at}. Is UMM running there, and is port ${port} let through its firewall? Press again to save it anyway.`); return; }
+        if (r.here) { bad(`${m[1]} is this machine. Choose "This machine's own", or give the other machine's address.`); return; }
+      }
+      changes.router = m[1]; if (m[2] && m[2] !== String(S.router.port)) changes.port = m[2];
+      const n = $('r_node').value.trim(); if (n && n !== S.node) changes.node = n;
+    } else if (!away) { d.close(); return; }
+    else changes.router = 'localhost';
+    try { const r = await api('/api/set', {changes});
+      if (r.code !== 0) { showOut(out, r); return; }
+    } catch (e) { bad(e.message); return; }
+    d.close(); SH = null; run(up ? 'restart' : 'start', null);
+  };
+  show(); d.showModal();
 }
 
 function nodesCard() {
@@ -595,8 +655,10 @@ function showOut(el, r) {
 
 // ── settings ───────────────────────────────────────────────────────────────
 const FIELDS = [
+  ['router', 'Router is on', 'localhost = this machine runs the router. To join another machine\'s, give its address, as 192.168.1.20'],
+  ['node', 'This machine\'s name', 'among the machines on one router'],
   ['router_id', 'Router identity', 'site.node, as 1.1: give every router you bridge its own'],
-  ['port', 'Router port', 'where agents attach'],
+  ['port', 'Router port', 'where agents attach, on whichever machine the router is'],
   ['gui_port', 'Console port', 'the web console and Agents page'],
   ['gui_host', 'Console listens on', 'localhost = this machine only; all = your network too'],
   ['log_dir', 'Log folder', ''],
@@ -643,10 +705,15 @@ async function saveSettings() {
     else if (i.value.trim()) opts.push('--router-b', i.value.trim());
     changes[`agent.${a.name}.options`] = opts.map(quoteOpt).join(' ');
   });
+  // an address given with its port, as 192.168.1.20:5300
+  const hp = /^([^:\s]+):(\d+)$/.exec(changes.router || '');
+  if (hp) { changes.router = hp[1]; if (String(SH.settings.port) !== hp[2] || 'port' in changes) changes.port = hp[2]; }
+  const moved = 'router' in changes || 'port' in changes;
   const out = $('sout');
   if (!Object.keys(changes).length) { out.textContent = 'Nothing changed.'; return; }
   try { const r = await api('/api/set', {changes}); showOut(out, r);
-    if (r.code === 0) { SH = null; issuesCache = null; await loadShow(); refresh(); showOut($('sout'), r); toast('Saved'); }
+    if (r.code === 0) { SH = null; issuesCache = null; await loadShow(); refresh(); showOut($('sout'), r);
+      toast(moved ? (upHere() ? 'Saved. Press Restart UMM to use that router.' : 'Saved. Start UMM uses that router.') : 'Saved'); }
   } catch (e) { out.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
 }
 
@@ -662,6 +729,8 @@ function freeMtype(from) {
 // another makes a copy of one that is an agent like any other.
 function withServices(s) {
   if (!s || !s.services || !s.agents) return s;
+  // joined to another machine's router: its own is not meant to run
+  if (s.main === false) s.agents.forEach(a => { if (a.router && a.state === 'stopped') a.state = 'elsewhere'; });
   const have = new Set(s.agents.map(a => a.name));
   const sv = s.services.filter(x => !have.has(x.name));
   s.agents = s.agents.concat(sv);
@@ -710,7 +779,9 @@ window.addEventListener('message', e => {
   else if (e.data.umm === 'playing') showPlaying(Array.isArray(e.data.names) ? e.data.names.map(String) : []);
 });
 // an agent's panel playing sound (the radio player), on whichever page you are
+let playing = [];
 function showPlaying(names) {
+  playing = names;
   const el = $('hplay');
   if (!names.length) { el.style.display = 'none'; el.innerHTML = ''; return; }
   el.style.display = '';
@@ -738,6 +809,34 @@ function panelAgent() {
 function panelPath(a) {
   return `/agents?embed=1&agent=${encodeURIComponent(a.name)}` + (a.mtype != null ? `&mtype=${a.mtype}` : '');
 }
+// An agent whose panel is open in a window of its own is not shown here too:
+// only its title stays, until that window is closed.  OWN: the panel's path ->
+// the browser's tab, or true for one of the Manager's own windows.
+const OWN = new Map();
+let ownTimer = null;
+function ownWindow(path, tab) {
+  OWN.set(path, tab || true); agentPanel();
+  if (!ownTimer) ownTimer = setInterval(checkOwn, 1500);
+}
+async function checkOwn() {
+  let open = null;
+  if ([...OWN.values()].includes(true)) {
+    try { open = (await api('/api/windows')).open; } catch (e) { return; }
+  }
+  let gone = false;
+  for (const [path, tab] of [...OWN])
+    if (tab === true ? !open.includes(path) : tab.closed) { OWN.delete(path); gone = true; }
+  if (!OWN.size) { clearInterval(ownTimer); ownTimer = null; }
+  if (gone) agentPanel();
+}
+// the page was loaded again while such windows are open
+api('/api/windows').then(d => d.open.filter(p => p.includes('agent=')).forEach(p => ownWindow(p))).catch(() => {});
+async function showHere(path) {
+  const tab = OWN.get(path);
+  if (tab === true) { try { await api('/api/close-web', {path}); } catch (e) { toast(e.message); return; } }
+  else if (tab) tab.close();
+  OWN.delete(path); agentPanel();
+}
 function framePost(msg) {
   const f = $('pframe');
   // '*': a named target (the console's origin) was dropped by WebKit for a
@@ -746,13 +845,28 @@ function framePost(msg) {
 }
 function agentPanel() {
   const panel = $('panel'), a = panelAgent();
-  $('pgrip').classList.toggle('show', !!a && !panel.classList.contains('folded'));
+  const own = !!a && upHere() && OWN.has(panelPath(a));
+  panel.classList.toggle('own', own);
+  $('pgrip').classList.toggle('show', !!a && !own && !panel.classList.contains('folded'));
   if (!a) { panel.classList.remove('show'); return; }
   panel.classList.add('show');
   const up = upHere(), base = consoleBase();
   $('ptitle').textContent = a.name;
   $('phint').textContent = selNode ? `on ${selNode}` : '';
   $('pown').disabled = !up; $('preload').disabled = !up;
+  $('pown').textContent = own ? 'Bring forward' : 'Own window';
+  $('pown').title = own ? 'Its window, in front of the others' : 'This panel in a window of its own, for more room';
+  $('preload').textContent = own ? 'Show here' : 'Reload';
+  $('preload').title = own ? 'Close its window and show the panel here' : 'Load the panel again';
+  if (own) {
+    $('phint').textContent = (selNode ? `on ${selNode}, ` : '') + 'in its own window';
+    // not running here as well, unless another agent plays sound from here
+    if (frameUp && frameWant === `${a.name}|${a.mtype}` && !playing.some(n => n !== a.name)) {
+      clearTimeout(agentPanel.t); $('pframe').src = 'about:blank';
+      frameUp = false; frameAt = null; frameWant = null; showPlaying([]);
+    }
+    return;
+  }
   const note = $('pnote'), f = $('pframe');
   if (!up) {
     note.style.display = ''; note.innerHTML = 'Start UMM (Home) to use its panel: it is part of the console.';
@@ -787,7 +901,9 @@ function agentPanel() {
     frameWant = want; framePost({umm: 'select', agent: a.name, mtype: a.mtype});
   }
 }
-$('preload').onclick = () => { const a = panelAgent(); if (!a) return; $('pframe').src = 'about:blank';
+$('preload').onclick = () => { const a = panelAgent(); if (!a) return;
+  if (OWN.has(panelPath(a))) { showHere(panelPath(a)); return; }
+  $('pframe').src = 'about:blank';
   setTimeout(() => { frameWant = `${a.name}|${a.mtype}`;
     frameLoad(consoleBase() + panelPath(a)); }, 50); };
 $('pown').onclick = () => { const a = panelAgent(); if (a) openWeb(panelPath(a)); };
@@ -1019,15 +1135,27 @@ function agentsPage() {
       Click an agent for details; double-click to start or stop it.${up ? '' : ' Start UMM (Home) to start agents.'}
       Drag a card by &#10303; to move it${cardOrder().length ? ` (<a class="link" data-cardreset>put them back in the usual order</a>)` : ''}.</p>
     ${warns.length ? `<div class="card warns">${warns.map(w => `<div>&#9888; ${esc(w)}</div>`).join('')}</div>` : ''}
-    ${others.length ? `<div class="row">Nodes: <a class="link" data-jump="node-here">this machine</a>${others.map(e =>
-      ` &middot; <a class="link" data-jump="node-${esc(e.node)}">${esc(e.node)}</a>`).join('')}</div>
+    ${others.length ? `<div class="row">Nodes: <span class="swatch"></span> <a class="link" data-jump="node-here">this machine</a>${others.map(e =>
+      ` &middot; <span class="swatch ${tintOf(e.node)}"></span> <a class="link" data-jump="node-${esc(e.node)}">${esc(e.node)}</a>`).join('')}</div>
     <div class="node-h first" id="node-here"><h2>This machine</h2><span class="hint">node ${esc(S.node)}</span></div>` : ''}
     ${mine}${others.map(nodeSection).join('')}`;
+}
+// A machine's tint, by the order it was first seen in, and kept: blue, green,
+// yellow, red, purple, and round again.  A machine taken off the list frees its.
+function tintOf(node) {
+  let t; try { t = JSON.parse(LOCAL.getItem('ummTints') || '{}'); } catch (e) { t = {}; }
+  if (!(node in t)) {
+    const listed = otherNodes().map(e => e.node);
+    for (const n of Object.keys(t)) if (!listed.includes(n)) delete t[n];
+    const used = Object.values(t); let i = 0; while (used.includes(i)) i++;
+    t[node] = i; LOCAL.setItem('ummTints', JSON.stringify(t));
+  }
+  return 'tint' + t[node] % 5;
 }
 function nodeSection(e) {
   const rep = e.report || {}, agents = rep.agents || [], on = e.answering;
   const mode = rep.mode ? rep.mode.charAt(0).toUpperCase() + rep.mode.slice(1) : '';
-  return `<div class="node ${on ? '' : 'off'}"><div class="node-h" id="node-${esc(e.node)}"><h2>${esc(e.node)}</h2>
+  return `<div class="node ${tintOf(e.node)} ${on ? '' : 'off'}"><div class="node-h" id="node-${esc(e.node)}"><h2>${esc(e.node)}</h2>
     <span class="hint">${esc(e.host || '')}${e.release ? ' &middot; UMM ' + esc(e.release) : ''}${mode ? ' &middot; ' + esc(mode) : ''}</span>
     ${on ? '' : `<span class="why">not heard from since ${clock(e.seen)}</span>
       <button class="btn sm d" data-forget="${esc(e.node)}" data-host="${esc(e.host || '')}"
@@ -1106,7 +1234,8 @@ function nodeSide(side) {
     ${on ? '' : `<div class="why">${esc(e.node)} has not answered since ${clock(e.seen)}: this is how it was then.</div>`}
     <div class="row" style="margin:12px 0">
       ${a.foreground ? `${running ? `<button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${dn} ${b ? 'disabled' : ''}>Stop</button>` : ''}
-        <span class="hint">It runs in a terminal window on ${esc(e.node)}: start it there.</span>` : a.router ? `<span class="hint">${esc(e.node)} uses this router.</span>` : `
+        <span class="hint">It runs in a terminal window on ${esc(e.node)}: start it there.</span>` : a.router ? `<span class="hint">${esc(e.node)} uses this router.</span>`
+        : a.service ? `<span class="hint">The supervisor on ${esc(e.node)} starts it with UMM and stops it with UMM.</span>` : `
       <button class="btn p sm" data-run="start" data-target="${esc(a.name)}" ${dn} ${running || b ? 'disabled' : ''}>Start</button>
       <button class="btn sm" data-run="restart" data-target="${esc(a.name)}" ${dn} ${!running || b ? 'disabled' : ''}>Restart</button>
       <button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${dn} ${!running || b ? 'disabled' : ''}>Stop</button>`}
@@ -1115,7 +1244,7 @@ function nodeSide(side) {
       <b>Node</b><span>${esc(e.node)}</span>
       <b>Groups</b><span>${(a.groups || []).length ? a.groups.map(esc).join(', ') : '-'}</span>
       <b>mtype</b><span>${a.mtype == null ? '-' : a.mtype}</span>
-      <b>Starts</b><span>${a.manual ? 'when asked (manual)' : 'with UMM on ' + esc(e.node)}</span>
+      <b>Starts</b><span>${a.service ? 'by the supervisor on ' + esc(e.node) : a.manual ? 'when asked (manual)' : 'with UMM on ' + esc(e.node)}</span>
       ${a.pid && a.state === 'running' ? `<b>PID</b><span class="mono">${a.pid}</span>` : ''}
     </div>
     <p class="hint">Its settings and its log are on ${esc(e.node)}: change them there (runumm, or the Manager on that machine).</p>`;
@@ -1125,7 +1254,8 @@ function nodeSide(side) {
 }
 function sidePanel() {
   const side = $('side');
-  if (selNode) { nodeSide(side); return; }
+  side.classList.remove('tinted', 'tint0', 'tint1', 'tint2', 'tint3', 'tint4');
+  if (selNode) { side.classList.add('tinted', tintOf(selNode)); nodeSide(side); return; }
   const a = S.agents.find(x => x.name === sel);
   if (!a) { side.classList.remove('show'); lastSide = null; return; }
   side.classList.add('show');
@@ -1140,7 +1270,7 @@ function sidePanel() {
     ${a.exit ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(exitText(a.exit))}</div>` : ''}
     <div class="row" style="margin:12px 0">
       ${a.service ? `<span class="hint">The supervisor starts it with UMM (from supervisor.conf) and stops it with UMM.
-        For one of your own, on another mtype, use Add another below.</span>` : fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
+        ${/umm_gui/.test(a.module) ? '' : 'For one of your own, on another mtype, use Add another below.'}</span>` : fg ? `<button class="btn p sm" data-term="${esc(a.name)}" ${!up || running ? 'disabled' : ''}>Open in Terminal</button>
         ${running ? `<button class="btn d sm" data-run="stop" data-target="${esc(a.name)}" ${b ? 'disabled' : ''}>Stop</button>` : ''}
         <span class="hint">It runs in a terminal window of its own.</span>
       </div>
@@ -1160,6 +1290,7 @@ function sidePanel() {
     ${(() => { const d = demoPage(a.groups);
                return d ? `<p><button class="btn sm" data-web="${d.path}" ${up ? '' : 'disabled'}>Open the ${d.label.toLowerCase()} &#8599;</button>
                  <span class="hint">${d.path === '/chess' ? 'to play, or to watch the engines' : 'its demo page on the console'}</span></p>` : ''; })()}
+    ${/umm_gui/.test(a.module) ? `<p><button class="btn sm" data-web="" ${a.state === 'running' ? '' : 'disabled'}>Open console</button></p>` : ''}
     <div class="kv">
       <b>Groups</b><span>${a.groups.length ? a.groups.map(esc).join(', ') : '-'}</span>
       <b>mtype</b><span>${a.mtype == null ? '-' : a.mtype}</span>
@@ -1172,7 +1303,7 @@ function sidePanel() {
           title="Stops it, takes its sections out of umm.local.conf and moves library/${esc(a.library)} to library/.removed/">Remove</button></p>` : ''}
     ${a.copy_of ? `<p class="hint">A copy of <a class="link" data-sel="${esc(a.copy_of)}">${esc(a.copy_of)}</a>, made with Add another.
         <button class="btn sm d" data-uncopy="${esc(a.name)}" ${running || b ? 'disabled' : ''}>Remove</button></p>` : ''}
-    ${!a.router && !a.supervisor && !a.library && !/bridge$/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
+    ${!a.router && !a.supervisor && !a.library && !/bridge$|umm_gui/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
         <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
     ${a.groups.length && !a.router && !a.supervisor && !a.service ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
@@ -1425,6 +1556,7 @@ function render() {
       document.querySelectorAll('#main input[id]').forEach(i => { if (i.value !== (i.dataset.was ?? i.defaultValue)) typed[i.id] = i.value; });
       lastMain = html; $('main').innerHTML = html;
       if (page === 'settings') fillSettings();
+      if ($('hrouter')) $('hrouter').onclick = routerDialog;
       if (page === 'files') fillFile();
       for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
       if (focus && $(focus)) { $(focus).focus();
@@ -1468,12 +1600,13 @@ async function openWeb(path) {
     tab = window.open('', 'umm' + (path || '/console').replace('/', '-'));
     let blank = true;
     try { blank = !tab || tab.location.href === 'about:blank'; } catch (e) { blank = false; }
-    if (!blank) { tab.focus(); return; }
+    if (!blank) { tab.focus(); if (path.includes('agent=')) ownWindow(path, tab); return; }
   }
   try {
     const r = await api('/api/open-web', {path});
-    if (r.window) { if (tab) tab.close(); return; }
-    if (tab) tab.location = r.url; else window.open(r.url, '_blank');
+    if (r.window) { if (tab) tab.close(); if (path.includes('agent=')) ownWindow(path); return; }
+    if (tab) tab.location = r.url; else tab = window.open(r.url, '_blank');
+    if (tab && path.includes('agent=')) ownWindow(path, tab);
   } catch (e) {
     if (tab) tab.close();
     const c = await api('/api/console').catch(() => null);
@@ -1587,13 +1720,13 @@ document.addEventListener('dblclick', e => {
   if (!s || busy()) return;
   if (s.dataset.node) {
     const ne = nodeOf(s.dataset.node), na = ne && ne.answering && ((ne.report || {}).agents || []).find(x => x.name === s.dataset.sel);
-    if (!na || na.foreground || na.router) return;
+    if (!na || na.foreground || na.router || na.service) return;
     if (na.state === 'running' || na.state === 'restarting') { if (confirmStop(na)) run('stop', na.name, ne.node); }
     else run('start', na.name, ne.node);
     return;
   }
   const a = S.agents.find(x => x.name === s.dataset.sel);
-  if (!a) return;
+  if (!a || a.service) return;
   if (a.foreground) { if (upHere() && a.state !== 'running') openTerminal(a.name); return; }
   if (a.state === 'running' || a.state === 'restarting') { if (confirmStop(a)) run('stop', a.name); }
   else if (!s.dataset.off) run('start', a.name);

@@ -46,14 +46,15 @@ from pathlib import Path
 from typing import List, Optional, Tuple
 
 from .names import NameRegistry
-from .core.meta import meta_registry
+from .core.meta import MetaRegistry, meta_registry
 
 logger = logging.getLogger(__name__)
 
 
 def load_project(path,
                  names: Optional[NameRegistry] = None,
-                 color_rules: Optional[dict] = None
+                 color_rules: Optional[dict] = None,
+                 metas: Optional[MetaRegistry] = None
                  ) -> Tuple[NameRegistry, dict, List[str]]:
     """
     Load names + meta names + parser colours from one project file.
@@ -68,6 +69,8 @@ def load_project(path,
     color_rules : dict, optional
         Colour-rule dict to merge ``[colors]`` into.  A fresh empty one is
         created if not supplied.
+    metas : MetaRegistry, optional
+        Registry to load ``[meta]`` into: the program's own if not supplied.
 
     Returns
     -------
@@ -94,7 +97,7 @@ def load_project(path,
         return names, color_rules, warnings
 
     names.load_file(str(p))          # [names]  (ignores other sections)
-    meta_registry.load_file(str(p))  # [meta]   (ignores other sections)
+    (metas or meta_registry).load_file(str(p))  # [meta]   (ignores other sections)
     _, w = load_parser_config(str(p), color_rules)  # [colors]
     warnings += w
 

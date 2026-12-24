@@ -270,11 +270,18 @@ class NodeService:
                 d['state'] = 'elsewhere'        # this node uses the main node's router
                 d['why'] = f"this node uses the router at {cfg.router}:{cfg.port}"
             agents.append(d)
+        # what the supervisor itself starts (timer, type directory, console)
+        services = [{**{k: a.get(k) for k in ('name', 'display_name', 'groups', 'mtype', 'state',
+                                               'pid', 'description')},
+                     'service': True} for a in data.get('services', [])]
+        agents += services
+        core = [a['name'] for a in services]
         return {'node': self.node, 'host': socket.gethostname(),
                 'release': data.get('release'), 'version': data.get('version'),
                 'folder': data.get('folder'), 'mode': (data.get('mode') or {}).get('mode'),
                 'agents': agents,
-                'groups': [{'name': g['name'], 'agents': g['agents'],
+                'groups': [{'name': g['name'],
+                            'agents': g['agents'] + (core if g['name'] == 'core' else []),
                             'startup_messages': g.get('startup_messages', 0),
                             'stop_messages': g.get('stop_messages', 0),
                             **({'description': own['group.' + g['name']]}
@@ -511,14 +518,20 @@ def fill_mtypes(report: dict, attached: List[dict]) -> None:
             a['mtype'] = seen.pop()
 
 
+# Agents every machine may run one of, each answering for its own machine
+SHARED_ON_PURPOSE = {27}        # umm_printer
+
+
 def shared_mtypes(reports: List[dict]) -> Dict[int, List[Tuple[str, str]]]:
     """mtype -> [(node, agent)] for each mtype that running agents on more
     than one node have: every message on it goes to all of them.  The
-    supervisors (mtype 12 on every node, by design) are left out."""
+    supervisors (mtype 12 on every node, by design) are left out, and so are
+    the printers: a Print names its machine."""
     by: Dict[int, List[Tuple[str, str]]] = {}
     for rep in reports:
         for a in (rep or {}).get('agents', []) or []:
-            if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor'):
+            if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor') \
+                    and int(a['mtype']) not in SHARED_ON_PURPOSE:
                 by.setdefault(int(a['mtype']), []).append(
                     (rep.get('node', '?'), a.get('display_name') or a.get('name')))
     return {m: v for m, v in sorted(by.items()) if len({n for n, _ in v}) > 1}

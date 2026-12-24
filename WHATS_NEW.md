@@ -10,6 +10,42 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Not released
+
+- Print on any machine's printer, by message: umm_printer (mtype 27) runs
+  on the machine that has the printer, and prints a PDF, a JPEG or PNG
+  picture, or plain text sent from any machine on the router. Its tab on
+  the Agents page lists every machine's printers, prints a file or some
+  words, and shows the jobs. macOS, Linux and the Raspberry Pi.
+- Every machine, Windows too, also has a printer called PDF, which saves
+  the document as a PDF file in ~/umm/Printed, with nothing to install.
+- runumm print report.pdf --on pi does it from a terminal; runumm print
+  lists the printers. Volume 2, section 8.19, which also has the steps for
+  printing from one machine to another.
+- For panels on the Agents page: ctx.sendFields sends a message from its
+  fields, for bytes that a typed line cannot hold.
+- The console picks up a new agent, and new message and field names
+  (project.conf, umm_names.conf, a Library agent's names.conf), within a
+  few seconds, in pages that are already open too. It needed a restart
+  before.
+- The Manager's Home page says which router UMM uses, and Change... beside
+  it joins another machine's, or goes back to this machine's own. It is
+  kept, so UMM starts that way each time. The Settings page has both too,
+  as Router is on and This machine's name.
+- Another machine's section on the Agents page lists its timer, type
+  directory and web console with its other core agents.
+- Each other machine's cards on the Agents page have a tint of their own,
+  so it is clear whose agents you are looking at.
+- Own window, on an agent's panel, now closes the panel in the Manager; it
+  comes back when that window is closed, or with Show here.
+- Two printer agents on one router no longer bring a warning that they
+  share an mtype: each prints for its own machine.
+- A machine that has joined another's router runs a web console of its own,
+  so its Manager can show the agents' panels. It said "The web console is
+  not running" before.
+- The Core card and runumm status list the web console, with the timer and
+  the type directory.
+
 ## 1.7.0 - 22 December 2026
 
 - start_from = terminal, for an agent that connects to another computer

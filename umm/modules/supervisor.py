@@ -78,8 +78,10 @@ NodeStart, NodeStop and NodeRestart (12, 110-113) for that machine, by
 running runumm, and publishes NodeHello and NodeChanged.  runumm passes
 ``--node`` (``node =`` in [settings], else the host name), and adds
 ``--node-only`` on a machine whose router is elsewhere: there the supervisor
-starts nothing from supervisor.conf and leaves 101-107 and Shutdown to the
-main node's supervisor, which shares mtype 12 on the same router.
+starts only the web console from supervisor.conf (this machine's own window
+on the router: the UMM Manager shows the agents' panels with it) and leaves
+the timer and the rest, 101-107 and Shutdown to the main node's supervisor,
+which shares mtype 12 on the same router.
 
 Run standalone::
 
@@ -244,6 +246,11 @@ class ManagedAgent:
 
 
 # ── config parser ─────────────────────────────────────────────────────────────
+
+def is_console(command: str) -> bool:
+    """Whether a Start line's command is the web console."""
+    return bool(re.search(r'\bumm_gui[/\\.]server\b', command))
+
 
 def parse_supervisor_conf(path: str) -> List[ManagedAgent]:
     """
@@ -478,12 +485,18 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
 
     def run(self) -> None:
         """Load config, connect, start all agents, enter monitoring loop."""
-        # Load config (a node-only supervisor starts nothing of its own)
+        # Load config (a node-only supervisor starts only the web console: the
+        # timer and the rest are the main node's)
         try:
-            agent_list = [] if self.node_only else parse_supervisor_conf(self.config_path)
+            agent_list = parse_supervisor_conf(self.config_path)
+            if self.node_only:
+                agent_list = [a for a in agent_list if is_console(a.command)]
         except FileNotFoundError as exc:
-            print(f"\n  ERROR: {exc}")
-            return
+            if self.node_only:
+                agent_list = []
+            else:
+                print(f"\n  ERROR: {exc}")
+                return
         except Exception as exc:
             print(f"\n  ERROR: Failed to parse {self.config_path}: {exc}")
             return
@@ -648,8 +661,11 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
     def _run_node_only(self) -> None:
         """A machine whose router is elsewhere: answer the node messages
         until the connection ends or we are stopped.  This machine's agents
-        were started by runumm and stay up if we stop."""
+        were started by runumm and stay up if we stop; the web console is
+        ours, and goes with us."""
         self._running = True
+        for agent in list(self._agents.values()):
+            self._launch(agent)
         try:
             self._client.run()
         except KeyboardInterrupt:
@@ -658,6 +674,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             self._running = False
             if self._node_service:
                 self._node_service.stop()
+            self._stop_all()
             try:
                 self._client.disconnect()
             except Exception:
