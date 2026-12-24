@@ -326,10 +326,10 @@ def _list_umm_processes() -> List[tuple]:
                      '{ $_.Name -like "*py*" } | Select-Object ProcessId,CommandLine '
                      '| ConvertTo-Csv -NoTypeInformation'],
                     capture_output=True, text=True)
-                for line in r.stdout.splitlines()[1:]:
-                    parts = line.strip().strip('"').split('","', 1)
+                import csv                    # it doubles the quotes within a value
+                for parts in list(csv.reader(r.stdout.splitlines()))[1:]:
                     if len(parts) == 2 and parts[0].isdigit():
-                        rows.append((int(parts[0]), parts[1]))
+                        rows.append((int(parts[0]), parts[1].strip()))
             except Exception:
                 pass
     else:
@@ -360,7 +360,11 @@ def _is_umm_executable(cmd_line: str) -> bool:
     a shell, grep or editor whose arguments happen to mention umm.router or
     umm_gui/server would count as a UMM process.
     """
-    exe = cmd_line.split(None, 1)[0] if cmd_line.strip() else ''
+    cmd_line = cmd_line.strip()
+    if cmd_line.startswith('"'):              # Windows, a path with spaces in it
+        exe = cmd_line[1:].split('"', 1)[0]
+    else:
+        exe = cmd_line.split(None, 1)[0] if cmd_line else ''
     name = re.split(r'[\\/]', exe)[-1].lower()
     return 'python' in name or name.startswith('py') or 'umm' in name
 

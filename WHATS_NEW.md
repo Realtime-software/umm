@@ -45,6 +45,9 @@ UMM Manager Guide, section 1.4, has the details.
   not running" before.
 - The Core card and runumm status list the web console, with the timer and
   the type directory.
+- Fix: on Windows, with UMM in a folder whose path has a space in it (such
+  as C:\Users\Jo Blow), runumm status did not see UMM's own processes, and
+  left out the timer and the type directory.
 
 ## 1.7.0 - 22 December 2026
 

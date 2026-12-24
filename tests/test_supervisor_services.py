@@ -14,11 +14,13 @@ the type directory) are shown with core, and another of one can be added.
 
 import io
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -115,6 +117,28 @@ class SupervisorServicesTest(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             self.assertNotEqual(umm_ctl.cmd_copy(cfg, 'timer', ['typedir', '5061']), 0)
             self.assertNotEqual(umm_ctl.cmd_copy(cfg, 'timer', ['timer-3', '5050']), 0)
+
+
+class WindowsProcessListTest(unittest.TestCase):
+    """PowerShell's list of processes, for a folder with a space in its path."""
+
+    def test_a_path_with_a_space(self):
+        exe = r'""C:\Users\Jo Blow\UMM\.venv\Scripts\python.exe""'
+        out = ('"ProcessId","CommandLine"\n'
+               f'"41","{exe} -m umm.modules.timer --name timer --port 5300"\n'
+               f'"42","{exe} -u ""C:\\Users\\Jo Blow\\UMM\\umm_gui\\server.py"" --port 5300"\n'
+               '"43","""C:\\Program Files\\Editor\\edit.exe"" umm.router"\n'
+               '"44","python -m umm.router --port 5300"\n')
+
+        def run(cmd, **kw):
+            if cmd[0] == 'wmic':                  # newer Windows has none
+                raise FileNotFoundError(cmd[0])
+            return subprocess.CompletedProcess(cmd, 0, stdout=out, stderr='')
+        with mock.patch.object(umm_ctl.sys, 'platform', 'win32'), \
+                mock.patch.object(umm_ctl.subprocess, 'run', run):
+            got = umm_ctl._list_umm_processes()
+        self.assertEqual([p for p, _ in got], [41, 42, 44])
+        self.assertTrue(got[0][1].endswith('-m umm.modules.timer --name timer --port 5300'))
 
 
 if __name__ == '__main__':
