@@ -1,0 +1,25 @@
+# chess_speech.u: says check, checkmate and new game aloud, for the chess
+# demo.  Runs until it is halted.  Change the words here.
+#
+# It needs the chess group, and starts the speaker if no speaker is running.
+# If yours is on the far side of a bridge, make this uses ignore Speaker.
+uses auto Speaker
+
+on ChessGame,MoveConfirmed
+  # colour is the side that moved: 0 white, 1 black
+  Char[mover] = "White"
+  Char[other] = "Black"
+  if colour == 1
+    mover = "Black"
+    other = "White"
+  end
+  if game_status == 1
+    send Speaker,Say Char[text] other & " check"
+  elif game_status == 2
+    send Speaker,Say Char[text] "Checkmate. " & mover & " wins"
+  end
+end
+
+on ChessGame,NewGame
+  send Speaker,Say Char[text] "New game"
+end

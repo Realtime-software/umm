@@ -12,7 +12,7 @@ UMM.panel({
       <p class="sub">Says text aloud, and plays sound files, on the speaker of the machine it runs on, one at a time.
       Anything can make it speak with a relay rule, such as
       <code>Relay,RelayRequest Msg{2000,105} Msg{${N},101 Char[text] "New game"}</code>
-      (<code>runumm start chess-speech</code> adds the chess ones).<br><code>mtype ${N}</code>
+      (or a program in U: <code>runumm u chess_speech</code> says check in the chess demo).<br><code>mtype ${N}</code>
       <span class="hint eng"></span></p></div>`));
     const cards = h('<div class="cards"></div>'); el.appendChild(cards);
     const q = v => '"' + String(v).replace(/"/g, "'") + '"';

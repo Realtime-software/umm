@@ -16,7 +16,7 @@ was asked to say (its options and the text it read), so nothing is heard.
 - Play plays a sound file, Int[count] times, in turn with what is said;
   a file that is not a sound, or is not there, is refused; Stop ends it.
 - With no speech program it still runs, and Said says what to install.
-- The chess speech rules in umm.conf, sent to a relay, say "Black check"
+- Chess speech rules, sent to a relay, say "Black check"
   when white moves and gives check.
 """
 
@@ -248,13 +248,11 @@ class SpeakerTest(_Base):
 
     def test_chess_speech_rules(self):
         from umm.tools import send
-        rules, on = [], False
-        for line in Path(ROOT, 'umm.conf').read_text().splitlines():
-            if line.startswith('['):
-                on = line == '[startup.chess-speech]'
-            elif on and line.startswith('Relay,RelayReplace '):
-                rules.append(line)
-        self.assertEqual(len(rules), 5)
+        # the chess demo's words as relay rules (the program in U that says
+        # them now is tested in test_u_chess)
+        rules = ['Relay,RelayReplace Msg{2000,103 Int[1001] 0 Int[1002] 1} Msg{24,101 Char[text] "Black check"}',
+                 'Relay,RelayReplace Msg{2000,103 Int[1001] 1 Int[1002] 2} '
+                 'Msg{24,101 Char[text] "Checkmate. Black wins"}']
         relay = subprocess.Popen([sys.executable, '-m', 'umm.modules.relay'], cwd=ROOT,
                                  env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.procs.append(relay)

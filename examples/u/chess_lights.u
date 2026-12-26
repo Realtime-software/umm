@@ -1,0 +1,29 @@
+# chess_lights.u: a lamp for each side of the chess board.  It lights when
+# that side is in check and flashes at checkmate.  Runs until it is halted,
+# and then turns both lamps off.
+#
+# It needs the chess group.  The lamps are the switch agent's switches 0
+# (white) and 1 (black); that may run on another machine, such as the Pi, so
+# it is not checked here.
+uses ignore Switch
+
+on ChessGame,MoveConfirmed
+  # colour is the side that moved: 0 white, 1 black.  It is out of check.
+  send Switch,SwitchCommand Int[index] colour, Bool false
+  Int[other] = 1 - colour
+  if game_status == 1                         # check
+    send Switch,SwitchCommand Int[index] other, Bool true
+  elif game_status == 2                       # checkmate
+    send Switch,SwitchFlash Int[index] other, Int 300, Int 300
+  end
+end
+
+on ChessGame,NewGame
+  send Switch,SwitchCommand Int[index] 0, Bool false
+  send Switch,SwitchCommand Int[index] 1, Bool false
+end
+
+on halt
+  send Switch,SwitchCommand Int[index] 0, Bool false
+  send Switch,SwitchCommand Int[index] 1, Bool false
+end

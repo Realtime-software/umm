@@ -1,0 +1,29 @@
+# chess.u: everything for a game of chess: the board's rules, the computer's
+# player, the spoken check and the check lights.  You play White, on the
+# board at http://localhost:8765/chess, and the computer plays Black.
+# Runs until it is halted, which ends the speech and the lights and stops
+# the computer playing.
+#
+# If an engine is running already, that one plays instead: start the
+# chess-engines group first to watch the computer play itself, or only
+# chess-engine-white to play Black.
+uses auto ChessGame, ChessEngine
+
+on halt
+  send ChessEngine,EngineStop
+  send U,Halt Char[file] "chess_speech", Char[file] "chess_lights"
+end
+
+# in case they were stopped from the board, or by an earlier halt
+send ChessEngine,EngineGo
+
+# one Run each: if one is running already, the other still starts
+send U,Run Char[file] "chess_speech"
+send U,Run Char[file] "chess_lights"
+
+# go on until halted: that is what ends the others
+start
+  while true
+    wait 3600
+  end
+end

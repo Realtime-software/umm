@@ -67,6 +67,10 @@ def control(agent, args) -> int:
         print(f"Running:  {running or 'nothing'}")
         print(f"Waiting:  {waiting}")
         print(f"Watching: {', '.join(watching) if watching else 'nothing'}")
+        for meta, title in ((600008, 'To run again'), (600007, 'At start')):
+            names = [value_of(t)[1] for t in fs if t.meta == meta]
+            if names:
+                print(f"{title}: {', '.join(names)}")
         return 0
     finally:
         agent.disconnect()
@@ -135,6 +139,13 @@ def main(argv=None) -> int:
                     else:
                         print(f'u: {name} is watching for messages: Ctrl-C ends it',
                               file=sys.stderr, flush=True)
+                elif msg.subtype == 106:                     # Restarting: it has not ended
+                    secs = next((value_of(t)[1] for t in fs if value_of(t)[0] == 'Int'), 0)
+                    print(f'u: {name} {text(fs, META_TEXT)}; it runs again in {secs} s: '
+                          + (f'runumm u --halt {Path(name).stem} ends it' if args.leave
+                             else 'Ctrl-C ends it'), file=sys.stderr, flush=True)
+                    if args.leave:
+                        waiting_for.discard(name)
                 elif msg.subtype == 103:
                     print(f'u: {name} {text(fs, META_TEXT)}', file=sys.stderr, flush=True)
                     state['code'] = 1

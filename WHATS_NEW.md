@@ -57,8 +57,24 @@ UMM Manager Guide, section 1.4, has the details.
   because it had not read the new agent's names.
 - The times in a camera's H.264 Segments were wrong after the first (they
   ran 16 times too fast). The viewer does not use them, so nothing showed.
-- The Agents page shows whether a group of messages only (such as
-  chess-lights and chess-speech) is on: a green dot and Stop group when it
+- The chess lamps and the spoken check are now programs in U, chess_lights
+  and chess_speech (runumm u chess_speech), in place of the groups
+  chess-lights and chess-speech. Their relay rules still work if you have
+  copied them to umm.local.conf.
+- U: on halt ... end runs when a program ends, however it does, to put things
+  back as they were. A field name with a hyphen, such as game-status, can be
+  used as game_status. A program that is still running is not run a second
+  time: before, the first could then not be halted.
+- A program in U, chess (runumm u chess), starts everything for a game of
+  chess: the rules, a computer player, the spoken check and the lights. A
+  program can now run and halt others, with send U,Run and send U,Halt.
+- U: a program can be run again after an error, with a line in it: restart
+  on-failure 5 (or restart always 5). After 5 restarts in a minute U gives it
+  up. In on halt, restarting says whether the program will run again.
+- U's panel has a Halt button for each program and a box, Run whenever U
+  starts, kept in umm.local.conf. U starts Arith and Text for those programs
+  if they are not running.
+- The Agents page shows whether a group of messages only is on: a green dot and Stop group when it
   is, Start group when it is not. It goes off by itself when the router or
   this machine's relay agent stops, as the rules are lost with it.
 - Starting such a group when no relay agent is running says so and sends

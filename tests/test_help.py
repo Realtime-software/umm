@@ -5,6 +5,7 @@ to a router.
 """
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -44,7 +45,7 @@ class TestHelp(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("Unknown agent, group or command 'no-such-thing'", out)
         self.assertIn('Groups:', out)
-        self.assertIn('chess-lights', out.split('Groups:', 1)[1])   # messages only
+        self.assertIn('chess-engines', out.split('Groups:', 1)[1])
         self.assertIn('Commands:', out)
         agents = out.split('Agents:', 1)[1].split('\n', 1)[0].split(', ')
         self.assertEqual(len(agents), len(set(agents)), 'names listed twice')
@@ -58,7 +59,6 @@ class TestHelp(unittest.TestCase):
             self.assertIn('Groups:', out)
             groups = out.split('Groups:', 1)[1].split('Agents, by name:', 1)[0]
             self.assertIn('chess-engine-white', groups)
-            self.assertIn('chess-lights    messages only', groups)
             self.assertIn('Plain', out)
         code, out = runumm('help', 'logs')
         self.assertEqual(code, 0)
@@ -82,8 +82,16 @@ class TestHelp(unittest.TestCase):
         self.assertIn("'setup' is also a group", out)
         self.assertNotIn('usage:', out)
 
-    def test_message_group_shows_its_lines(self):
-        code, out = runumm('help', 'chess-lights')
+    def test_message_group(self):
+        # a group of messages only, of one's own
+        with tempfile.TemporaryDirectory() as d:
+            local = Path(d) / 'umm.local.conf'
+            local.write_text('[startup.my-rules]\n'
+                             'Relay,RelayRequest Msg{2000,105} Msg{5100,101 Int[index] 0 Bool false}\n')
+            with_it = lambda *a: runumm('--local-conf', str(local), *a)
+            self.assertIn('my-rules', with_it('help', 'no-such-thing')[1].split('Groups:', 1)[1])
+            self.assertRegex(with_it('help', 'start')[1], r'my-rules +messages only')
+            code, out = with_it('help', 'my-rules')
         self.assertEqual(code, 0)
         self.assertIn('On start:', out)
         self.assertIn('Relay,RelayCancel', out.split('On stop:', 1)[1])

@@ -11,7 +11,7 @@ sys.path.insert(0, str(LANG))
 
 import arith                                            # noqa: E402
 import text as textagent                                # noqa: E402
-from u import (Interpreter, LangError, Lexer, Parser, check_uses, find_program,  # noqa: E402
+from u import (program_restart, Interpreter, LangError, Lexer, Parser, check_uses, find_program,  # noqa: E402
                load_operators, program_uses, resolve_uses, strip_comment)
 from opbase import META_TEXT, META_WANT, Refused, make, text_of, value_of  # noqa: E402
 
@@ -288,6 +288,79 @@ class FlowTest(unittest.TestCase):
         w.halt()
         self.assertEqual(w.subs, [])
         self.assertFalse(w.resident())
+
+    def test_a_field_name_with_a_hyphen(self):
+        # the chess demo's game-status (Int 1002) is game_status in a program
+        from umm.core.meta import meta_registry
+        from umm.core.tlv import TLV
+        meta_registry.register(make('Int', 1).type_id, 1002, 'game-status')
+        w = Watcher()
+        w.run('on 7000,101\n  send Display,Show game_status\nend')
+        t = make('Int', 2)
+        w.deliver(FakeMsg(7000, 101, 1, [TLV(type_id=t.type_id, value=t.value, meta=1002)]))
+        self.assertTrue(settle(lambda: w.shown))
+        self.assertEqual(w.shown, ['2'])
+        w.halt()
+
+    def test_on_halt(self):
+        # it runs once, however the program ends, after everything else
+        source = 'Int[n] = 0\non halt\n  wait 0.1\n  send Display,Show "off " & n\nend\n'
+        w = Watcher()
+        w.run(source + 'on 7000,101\n  n = n + 1\n  send Display,Show "on"\n  wait 60\n'
+              '  send Display,Show "never"\nend')
+        self.assertEqual(len(w.subs), 1)                # halt is not a message
+        w.deliver(FakeMsg(7000, 101, 1, []))
+        self.assertTrue(settle(lambda: w.shown == ['on']))
+        w.halt()
+        self.assertEqual(w.shown, ['on'])
+        w.finish()
+        w.finish()
+        self.assertEqual(w.shown, ['on', 'off 1'])
+        self.assertIsNone(w.error)
+        for end in ('stop', 'Int[x] = "text"', ''):     # stop, an error, the last line
+            w = Watcher()
+            try:
+                w.run(source + end)
+            except LangError as e:
+                w.fail(e)
+            w.finish()
+            self.assertEqual(w.shown, ['off 0'], end)
+
+    def test_restart_line(self):
+        for text, want in (('', ('no', 0.0)), ('restart on-failure', ('on-failure', 5.0)),
+                           ('# restart always\nrestart always 30  # note', ('always', 30.0)),
+                           ('restart no', ('no', 5.0))):
+            self.assertEqual(program_restart(text), want)
+        for text, line in (('restart', 1), ('restart often', 1), ('restart = 5', 1), ('restart always x', 1),
+                           ('\nrestart always 0.5', 2), ('restart no\nrestart no', 2)):
+            with self.assertRaises(LangError) as c:
+                program_restart(text)
+            self.assertEqual(c.exception.line, line, text)
+        # the line does nothing when it is reached, and stop is for good
+        i = run('restart always 5\nsend Display,Show restarting')
+        self.assertEqual(i.shown, ['false'])
+        self.assertFalse(i.final)
+        self.assertTrue(run('restart always 5\nstop').final)
+
+    def test_on_halt_has_limits(self):
+        import u
+        for body, why in (('start\nend', 'start is not for'), ('on 7000,1\nend', 'on is not for'),
+                          ('Int[x] = "text"', 'whole number|not')):
+            w = Watcher()
+            w.run('on halt\n' + body + '\nend')
+            w.finish()
+            self.assertRegex(str(w.error), why)
+        with self.assertRaisesRegex(LangError, 'one on halt'):
+            Watcher().run('on halt\nend\non halt\nend')
+        was, u.CLOSING = u.CLOSING, 0.3
+        try:
+            w = Watcher()
+            w.run('on halt\n  while true\n    wait 0.05\n  end\nend')
+            w.finish()
+            self.assertRegex(str(w.error), 'more than 0.3 s')
+            self.assertEqual(w.error.line, 1)
+        finally:
+            u.CLOSING = was
 
     def test_reply(self):
         w = Watcher()

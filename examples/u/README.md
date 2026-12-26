@@ -43,11 +43,14 @@ tool or the console, a timer, a relay rule, another agent.
 | Halt | 113 | `Char[file]` for each program to end, running or watching |
 | Halted (reply) | 114 | `Char[file]` for each program ended |
 | Status | 115 | none |
-| StatusIs (reply) | 116 | `Char[file]` running (empty if none), `Int[waiting]`, `Char[watching]` for each watching program |
+| StatusIs (reply) | 116 | `Char[file]` running (empty if none), `Int[waiting]`, `Char[watching]` for each watching program, `Char[restarting]` each about to run again, `Char[at-start]` each run whenever U starts |
+| AtStart | 117 | `Char[file]` for each program to run whenever U starts, the whole list; `Bool[run] false` runs nothing now |
+| AtStartIs (reply) | 118 | `Char[file]` for each |
 | Failed (reply) | 100 | `Char[call]`, `Char[text]` why; nothing is queued |
 | Started, Finished | 101, 102 | `Char[file]`, on channel 60 |
 | Stopped | 103 | `Char[file]`, `Char[text]` the line and why, on channel 60 |
 | Trace | 104 | `Char[file]`, `Char[text]` a message or reply, on channel 60 |
+| Restarting | 106 | `Char[file]`, `Char[text]` why, `Int[delay]` seconds: it has ended, and will run again, on channel 60 |
 | Watching | 105 | `Char[file]`: its main body is done and its `on` blocks go on, on channel 60 |
 
 A program is named by a path, or by its name alone (`sums` or `sums.u`),
@@ -78,6 +81,9 @@ there.
 | `ask.u` | `ask`: waiting for another agent's reply. It needs NumberWords from the Agent Library (`runumm start numberwords`). |
 | `refused.u` | A receiver refusing: 7 / 2 cannot be put in an Int, so the program stops and says why. |
 | `monitor.u` | Watching: `on` blocks for the supervisor's AgentLost and AgentBack, and a `start` block that reports every ten minutes. It runs until halted. |
+| `chess_lights.u` | Lamps for the chess demo: on at check, flashing at checkmate, and off when it is halted (`on halt`). |
+| `chess.u` | Runs other programs: everything for a game of chess, and `on halt` to end them. |
+| `chess_speech.u` | Says check, checkmate and new game aloud, for the chess demo. |
 
 ## The language so far
 
@@ -92,10 +98,12 @@ there.
                                        comparisons: ==  !=  <  <=  >  >=
     while n < 6  ...  end
     on Supervisor,AgentLost  ...  end  when such a message arrives, run this
+    on halt  ...  end                  run this when the program ends
     start  ...  end                    run this in a thread of its own
     wait 5                             seconds
     reply Bool true                    in an on block: answer its message
     stop                               end the program, threads and all
+    restart on-failure 5               run it again, 5 seconds after an error
 
 A message's fields are separated by commas. Each may start with a type and
 a field name, as in the send tool: `send Display,Show Char[text] greeting, Int 3`.
@@ -131,6 +139,11 @@ for messages and act on them. `monitor.u` is an example:
   `field2`, ... and each by its field name, if it has one (`identifier`
   above, the agent's name). `reply` answers the message: one subtype up,
   on its channel.
+- **A field name with a hyphen** is written with an underscore:
+  `game-status` is `game_status`.
+- **`on halt ... end`** runs its lines once when the program ends, however it
+  does (halted, `stop`, an error), after its other threads have stopped: a
+  lamp off, a timer cancelled. It may take 10 seconds.
 - **`start ... end`** runs its lines in a thread of its own, beside the
   rest of the program.
 - **Variables:** one given a value in the main body is shared by every
@@ -144,6 +157,11 @@ for messages and act on them. `monitor.u` is an example:
   whose `start` blocks are still running goes on until they finish.
 - **An error in any thread** ends the whole program, with the line and why.
 - **A program's own messages** do not reach its own `on` blocks.
+- **`restart on-failure 5`** has U run the program again 5 seconds after an
+  error; `restart always 5`, also when it finishes by itself. `stop` and Halt
+  end it for good, and after 5 restarts for errors in a minute U gives it up.
+  In `on halt`, `restarting` says whether it will run again.
+- **Run whenever U starts**, on U's panel, runs a program each time U does.
 
 `runumm u monitor` shows what a watching program shows until you press
 Ctrl-C, which ends it. `runumm u monitor --leave` leaves it running and
