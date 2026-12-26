@@ -1361,8 +1361,8 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     # The radio transcriber needs Whisper, which setup whisper keeps in a
     # Python of its own in the home folder, shared by every copy of UMM.  A
     # new copy with no python = for it finds that one by itself.  The
-    # microphone agent and the camera use it too: it has PyAV and numpy.
-    for aname in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT):
+    # microphone, camera and video agents use it too: it has PyAV and numpy.
+    for aname in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT, VIDEO_AGENT):
         a = cfg.agents.get(aname)
         if a and not a.python and _whisper_venv_python().exists():
             a.python = str(_whisper_venv_python())
@@ -4565,6 +4565,7 @@ def _pip_install(cfg: Config, python: str, pkgs: List[str], yes: bool,
 WHISPER_AGENT  = 'radio-transcriber'
 MIC_AGENT      = 'radio-mic'           # uses the same Python (PyAV, numpy)
 CAMERA_AGENT   = 'camera'              # and the camera (PyAV)
+VIDEO_AGENT    = 'video'               # and the video agent (PyAV, numpy)
 WHISPER_PYTHON = ((3, 9), (3, 14))          # versions with every package it needs
 
 

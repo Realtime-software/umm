@@ -12,7 +12,7 @@ save them, look for movement, or send one on when something happens.
 | Agent | mtype | What it does |
 |---|---|---|
 | camera.py | 5510 Camera | Opens the camera when told to, and sends Frames (JPEG) or Segments (H.264) |
-| viewer.py | 5511 CameraViewer | Shows every camera's pictures on a web page (it only listens) |
+| viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page (it only listens) |
 
 Both need PyAV: `./runumm setup whisper` installs it (with the radio's
 transcriber), and runumm gives the camera that Python by itself.
@@ -59,6 +59,8 @@ Each is optional, in Settings or Start, and lasts until the agent restarts:
 | Char[codec] | jpeg | jpeg: a Frame for each picture; h264: a Segment of video |
 | Int[duration-ms] | 1000 | H.264: segment length |
 | Int[bitrate] | 1500 | H.264: kbit/s |
+| Bool[sound] | false | H.264: the microphone's sound too, in step with the picture |
+| Char[mic] | default | The microphone: default, its name (Mac), plughw:1,0 (Linux; arecord -l lists them), or test, a beep each second |
 | Int[camera] | 1 | The camera number its messages carry (Int[index]), for more than one camera |
 
 To keep them, put them in umm.local.conf; a Camera,Start line there starts
@@ -87,7 +89,8 @@ it, else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows' Media
 Foundation).  A Snapshot is a JPEG in either mode.
 
 The viewer plays H.264 with the browser's MediaSource (an iPhone's
-ManagedMediaSource), keeping to the live end.  H.264's delay is mostly the
+ManagedMediaSource), keeping to the live end: when it falls behind it plays
+up to a tenth faster, at the same pitch, until it has caught up.  H.264's delay is mostly the
 segment, which goes only when its last frame is in: Int[duration-ms] 250 or
 500 shortens it, but uses more of the link, as each segment starts with a
 whole picture.
@@ -107,10 +110,39 @@ started UMM may (System Settings, Privacy & Security, Camera): start the
 camera group from the UMM Manager, or allow the terminal you start it from.
 
 
+## Sound
+
+    ./runumm start send -- 'Camera,Start Char[codec] "h264" Bool[sound] true'
+
+puts the microphone's sound (AAC, mono, 64 kbit/s) in each Segment beside
+the picture, so the two cannot drift apart and need no matching up later.
+JPEG pictures cannot carry sound.  To try it with no camera or microphone,
+add `Char[device] "test" Char[mic] "test"`: a beep on every second.
+
+The microphone is open only while the camera sends Segments with sound.
+CameraState's JSON says how it is: `sound` has its `state` (off, starting,
+on or failed), its `level` (0 to 100, as the radio's microphone agent
+measures it), and `why` it failed.  A failed microphone does not stop the
+video: the sound is silent, and the microphone is tried again every 10
+seconds.  A level of exactly 0 usually means macOS has not allowed the app
+that started UMM to use the microphone (System Settings, Privacy & Security,
+Microphone), which gives silence, not an error.
+
+A microphone's clock is never quite the computer's, so the sound is placed
+by when it arrives and the difference is trimmed or filled, a twentieth of a
+second at a time: it stays in step however long the camera runs.
+
+Windows: the camera works there, but its microphone cannot be read yet.
+
+Recording people's conversations is against the law in some places without
+their consent, even where filming them is not: check before leaving it on.
+
+
 ## The viewer
 
     http://localhost:8910/                 every camera; choose one on the page
     http://localhost:8910/?camera=2        camera 2
+    http://localhost:8910/?camera=v1       video 1 (media/video)
     http://localhost:8910/frame.jpg        the latest JPEG picture
     http://localhost:8910/status           what it has, as JSON
 
@@ -143,8 +175,7 @@ field as its size):
 
 ## Not yet
 
-- Sound: the radio's microphone agent can run beside the camera, but its
-  sound and the video are separate messages, not in step.
+- Sound on Windows.
 - Saving video: the radio's recorder saves audio; a camera recorder would
   write Segments to MP4 files the same way.
 - A Raspberry Pi camera module (the ribbon-cable kind) is read through

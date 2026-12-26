@@ -1,9 +1,10 @@
 """
 media/camera/viewer.py
 =========================
-Camera Viewer Agent - shows the Frame messages of every camera (or one) on a
-small web page, live, wherever the messages reach: the camera can be on
-another computer, behind a bridge.
+Camera Viewer Agent - shows the Frame messages of every camera (or one), and
+the videos the video agent plays, with their sound, on a small web page, live,
+wherever the messages reach: the camera can be on another computer, behind a
+bridge.
 
 mtype = 5511  (CameraViewer) - it only listens: its mtype names it
 
@@ -11,10 +12,12 @@ Receives:
     5510,101  Frame     every camera's (or one, with --only)
     5510,108  Picture   a Snapshot's answer, shown as that camera's latest
     5510,109  Segment   a camera's H.264 video, played with the browser's MediaSource
+    5512,101  Segment   a video's picture and sound (media/video), played the same way
+    5512,108  VideoState  whether it is playing or paused: the page holds still too
 
     python3 -m media.camera.viewer
         then open http://localhost:8910/ ; choose the camera on the page, or
-        open http://localhost:8910/?camera=2
+        open http://localhost:8910/?camera=2 ; ?camera=v1 is video 1
 
 The page shows JPEG Frames as a motion-JPEG stream (/stream?camera=N), which
 every browser shows in an ordinary image, and H.264 Segments as one MP4 that
@@ -23,7 +26,9 @@ and each one after it), which the page plays with the browser's MediaSource
 (ManagedMediaSource on an iPhone), keeping to the live end.  /frame.jpg is
 the latest JPEG picture on its own, and /status says what the viewer has.  A
 browser that falls behind skips pictures, or jumps ahead in the video,
-rather than showing old ones.
+rather than showing old ones.  A video is not live: the page keeps the few
+seconds it is sent ahead, so it plays smoothly.  A browser starts a page
+silent until it is clicked, so there is a button for the sound.
 """
 
 from __future__ import annotations
@@ -47,17 +52,21 @@ from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
 from media.camera.common import (MT_CAMERA, MT_VIEWER, FRAME, PICTURE, SEGMENT, INT,
                                     fields, frame_from, segment_from)
+from media.video.common import MT_VIDEO, SEGMENT as V_SEGMENT, VIDEO_STATE, META_FILE
+from media.camera.common import META_STATE
 
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UMM Camera</title>
+<title>UMM Viewer</title>
 <style>
  body{font:15px/1.5 system-ui,sans-serif;max-width:68rem;margin:1.5rem auto;padding:0 1rem;
       background:#f6f7f9;color:#1d2330}
  h1{font-size:1.3rem;margin:0 0 .2rem} .sub{color:#5b6475;margin:0 0 .8rem;font-variant-numeric:tabular-nums}
  #cam{font:inherit;padding:.2rem .4rem;margin-left:.4rem}
- .view{background:#000;border-radius:6px;overflow:hidden;min-height:12rem;display:flex;
+ .view{position:relative;background:#000;border-radius:6px;overflow:hidden;min-height:12rem;display:flex;
        align-items:center;justify-content:center;color:#98a1b3}
+ #snd{position:absolute;right:.7rem;bottom:.7rem;font:inherit;padding:.3rem .8rem;border:0;border-radius:1rem;
+      background:rgba(255,255,255,.9);color:#1d2330;cursor:pointer} #snd.on{opacity:.45} #snd.on:hover{opacity:1}
  .view img,.view video{display:block;width:100%;height:auto} a{color:#2b5fd9}
  @media (prefers-color-scheme:dark){body{background:#14171d;color:#e3e6ec}.sub{color:#98a1b3}
    #cam{background:#1c2029;color:#e3e6ec} a{color:#7aa2ff}}
@@ -65,34 +74,61 @@ PAGE = """<!doctype html>
  body.embed .view{border-radius:0;min-height:100vh}
 </style></head><body>
 <script>if(new URLSearchParams(location.search).has('embed'))document.body.className='embed';</script>
-<h1>UMM Camera <select id="cam" aria-label="Camera" hidden></select></h1>
-<p class="sub"><span id="what">Waiting for a camera…</span> <a id="save" href="#" hidden download>Save this picture</a></p>
-<div class="view" id="view"><span>No pictures yet: start a camera (Camera,Start).</span></div>
+<h1>UMM Viewer <select id="cam" aria-label="Camera or video" hidden></select></h1>
+<p class="sub"><span id="what">Waiting for a camera or a video…</span> <a id="save" href="#" hidden download>Save this picture</a></p>
+<div class="view" id="view"><span>Nothing yet: start a camera (Camera,Start) or play a video (Video,Play).</span></div>
 <script>
 const sel=document.getElementById('cam'), view=document.getElementById('view');
 let camera=new URLSearchParams(location.search).get('camera'), showing=null, kind=null, gen=0;
 const MS=window.ManagedMediaSource||window.MediaSource;
-function show(c,codec,mime){camera=String(c); showing=camera; kind=codec; const g=++gen;
+let hold=false, quiet=false;                      // paused at the other end; sound turned off here
+try{quiet=localStorage.getItem('ummQuiet')==='1';}catch(e){}
+const isVideo=()=>/^v/.test(camera||'');
+function soundButton(v,has){let b=document.getElementById('snd');
+ if(!has){if(b)b.remove(); return;}
+ if(!b){b=document.createElement('button'); b.id='snd'; view.appendChild(b);
+  b.onclick=()=>{quiet=!v.muted; v.muted=quiet; if(!hold)v.play().catch(()=>{});
+   try{localStorage.setItem('ummQuiet',quiet?'1':'0');}catch(e){} soundButton(v,true);};}
+ b.textContent=v.muted?'Turn the sound on':'Sound on'; b.className=v.muted?'':'on';
+ b.title=v.muted?'':'Click to turn it off';}
+async function start(v,has){if(hold)return;
+ if(has&&!quiet)v.muted=false;
+ try{await v.play();}catch(e){                    // a page not clicked yet may only play silently
+  if(!v.muted&&e.name==='NotAllowedError'){v.muted=true; v.play().catch(()=>{});}}
+ soundButton(v,has);}
+function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; const g=++gen;
  const q='camera='+encodeURIComponent(camera)+'&t='+Date.now();
  if(codec!=='h264'){view.innerHTML='<img alt="Camera '+camera+'" src="/stream?'+q+'">';}
  else if(!MS||!MS.isTypeSupported('video/mp4; codecs="'+mime+'"')){
   view.innerHTML='<span>This browser cannot play the H.264 video from this camera ('+mime+').</span>';}
- else{view.innerHTML='<video muted autoplay playsinline></video>';
-  const v=view.querySelector('video'), ms=new MS(); v.disableRemotePlayback=true;
-  v.src=URL.createObjectURL(ms);
+ else{let v=view.querySelector('video');           // the same one again keeps its sound
+  if(!v){view.innerHTML='<video muted playsinline></video>'; v=view.querySelector('video');}
+  const video=isVideo(), has=mime.includes('mp4a'), ms=new MS(); v.disableRemotePlayback=true;
+  v.src=URL.createObjectURL(ms); soundButton(v,has);
   ms.addEventListener('sourceopen',async()=>{
-   const sb=ms.addSourceBuffer('video/mp4; codecs="'+mime+'"'); sb.mode='segments';
-   const queue=[]; const pump=()=>{if(!sb.updating&&queue.length&&ms.readyState==='open'){
-     try{sb.appendBuffer(queue.shift());}catch(e){}}};
+   const queue=[], sb=ms.addSourceBuffer('video/mp4; codecs="'+mime+'"'); sb.mode='segments'; v.playbackRate=1;
+   // A camera is live: what is still unplayed when more arrives is delay for
+   // nothing, so play a little fast until only enough is left to be smooth.
+   let spare=[], enough=0.3; const began=performance.now();
+   v.onwaiting=()=>{if(g===gen&&spare.length)enough=Math.min(1.5,enough+0.15);};
+   const catchUp=()=>{if(video||!v.buffered.length)return;
+    const now=performance.now(); spare.push([now,v.buffered.end(v.buffered.length-1)-v.currentTime]);
+    while(spare[0][0]<now-6000)spare.shift();
+    const over=Math.min(...spare.map(x=>x[1]))-enough;
+    if(now-began>3000)v.playbackRate=over>0.3?1.1:over>0.05?Math.min(v.playbackRate,1.04):1;};
+   const pump=()=>{if(!sb.updating&&queue.length&&ms.readyState==='open'){
+     catchUp(); try{sb.appendBuffer(queue.shift());}catch(e){}}};
    sb.addEventListener('updateend',()=>{pump();
-    if(v.buffered.length){const end=v.buffered.end(v.buffered.length-1);
-     if(end-v.currentTime>2.5)v.currentTime=Math.max(end-0.5,0);   // keep to the live end
-     if(v.paused)v.play().catch(()=>{});
+    if(g!==gen)return;
+    if(v.buffered.length){const end=v.buffered.end(v.buffered.length-1), from=v.buffered.start(0);
+     if(v.currentTime<from)v.currentTime=from;
+     if(end-v.currentTime>(video?8:has?4:2.5))v.currentTime=Math.max(end-(video?3:has?1.5:0.5),from);   // keep to the live end
+     if(v.paused&&!hold)start(v,has);
      if(!sb.updating&&end>60&&v.buffered.start(0)<end-30){try{sb.remove(0,end-30);}catch(e){}}}});
    try{const r=await fetch('/video?'+q); const rd=r.body.getReader();
     for(;;){const {value,done}=await rd.read(); if(done||g!==gen)break; queue.push(value); pump();}
    }catch(e){}
-   if(g===gen)setTimeout(()=>{if(g===gen)show(camera,'h264',mime)},1000);   // the stream ended: again
+   if(g===gen)setTimeout(()=>{if(g===gen)show(camera,'h264',mime)},video?100:1000);   // the stream ended: again
   },{once:true});}
  history.replaceState(null,'','?camera='+encodeURIComponent(camera)+(document.body.className?'&embed':''));}
 sel.onchange=()=>{const c=last.find(x=>String(x.key)===sel.value); if(c)show(c.key,c.codec,c.mime);};
@@ -100,19 +136,22 @@ let last=[];
 async function poll(){try{
  const s=await (await fetch('/status?camera='+encodeURIComponent(camera||''))).json();
  if(s.cameras.length>1||camera){sel.hidden=false;
-  sel.innerHTML=s.cameras.map(x=>'<option value="'+x.key+'">Camera '+x.key+'</option>').join('');}
+  sel.innerHTML=s.cameras.map(x=>'<option value="'+x.key+'">'+x.name+'</option>').join('');}
  last=s.cameras;
- if(camera===null&&s.cameras.length)show(s.cameras[0].key,s.cameras[0].codec,s.cameras[0].mime);
+ if(camera===null&&s.cameras.length){const x=s.cameras.find(x=>x.age<5)||s.cameras[0]; show(x.key,x.codec,x.mime);}   // one that is live
  const c=s.cameras.find(x=>String(x.key)===camera);
- if(c&&(showing===null||c.codec!==kind))show(c.key,c.codec,c.mime);   // first, or it changed
+ if(c){hold=c.state==='paused'||c.state==='stopped';
+  const v=view.querySelector('video');
+  if(v&&hold&&!v.paused)v.pause(); else if(v&&!hold&&v.paused&&v.buffered.length)start(v,c.mime.includes('mp4a'));}
+ if(c&&(showing===null||c.codec+c.mime!==kind))show(c.key,c.codec,c.mime);   // first, or it changed
  if(camera!==null)sel.value=camera;
  const save=document.getElementById('save');
  if(c){save.hidden=!c.picture; save.href='/frame.jpg?camera='+encodeURIComponent(camera);
   save.download='camera'+camera+'-'+c.seq+'.jpg';
-  document.getElementById('what').textContent='Camera '+c.key+' \\u00b7 '+c.width+'\\u00d7'+c.height+
+  document.getElementById('what').textContent=c.name+(c.file?' \\u00b7 '+c.file:'')+' \\u00b7 '+c.width+'\\u00d7'+c.height+
    (c.codec==='h264'?' \\u00b7 H.264 \\u00b7 '+c.kbs+' KB/s':' \\u00b7 '+c.fps+' fps \\u00b7 '+Math.round(c.kb)+' KB a picture')+
-   ' \\u00b7 '+(c.age<5?'live':'last '+Math.round(c.age)+' s ago')+' \\u00b7 '+c.frames+' received';}
- }catch(e){} setTimeout(poll,1000)}
+   ' \\u00b7 '+(c.state||(c.age<5?'live':'last '+Math.round(c.age)+' s ago'))+' \\u00b7 '+c.frames+' received';}
+ }catch(e){} setTimeout(poll,isVideo()?400:1000)}
 poll();
 </script></body></html>
 """
@@ -148,6 +187,14 @@ class Feed:
         self.sizes = []                # (time, bytes) of the last few seconds
         self.listeners = set()         # JPEG watchers' queues
         self.watchers = set()          # H.264 watchers' queues
+        # a video (media/video), not a camera: key 'v1' is video 1
+        self.video = isinstance(key, str)
+        self.name = f'Video {key[1:]}' if self.video else f'Camera {key}'
+        self.recent = []               # its last few segments, for a browser that joins
+        self.state = self.file = ''    # what the video agent says it is doing
+
+
+JOIN = 3               # segments of a video a browser that joins starts with
 
 
 class Viewer:
@@ -185,44 +232,64 @@ class Viewer:
         while feed.sizes and feed.sizes[0][0] < now - 5:
             feed.sizes.pop(0)
 
-    def on_segment(self, msg) -> None:
+    def on_segment(self, msg, video: bool = False) -> None:
         f = segment_from(fields(msg))
         if f is None:
             return
         now = time.time()
+        key = f"v{f['camera']}" if video else f['camera']
         with self.lock:
-            feed = self.feeds.get(f['camera'])
+            feed = self.feeds.get(key)
             if feed is None:
-                feed = self.feeds[f['camera']] = Feed(f['camera'])
+                feed = self.feeds[key] = Feed(key)
                 if not self.args.quiet:
-                    print(f"[VIEWER] camera {f['camera']}: {f['width']}x{f['height']} H.264",
+                    print(f"[VIEWER] {feed.name.lower()}: {f['width']}x{f['height']} H.264",
                           flush=True)
-            if feed.segment is not None and feed.segment['init'] != f['init']:
-                for q in list(feed.watchers):      # a new size or encoder: start again
-                    put_newest(q, None)
+            if feed.segment is not None and (feed.segment['init'] != f['init']
+                                             or f['seq'] <= feed.segment['seq']):
+                feed.recent = []
+                for q in list(feed.watchers):      # a new size or encoder, or its times
+                    put_newest(q, None)            # start from 0 again: start again
+            feed.recent = feed.recent[-(JOIN - 1):] + [f['video']] if video else [f['video']]
             feed.segment, feed.codec, feed.received = f, 'h264', feed.received + 1
             self.arrived(feed, now, len(f['video']))
             for q in list(feed.watchers):
                 put_newest(q, f['video'])
 
+    def on_video(self, msg) -> None:
+        self.on_segment(msg, video=True)
+
+    def on_video_state(self, msg) -> None:
+        f = fields(msg)
+        with self.lock:
+            feed = self.feeds.get(f"v{f.get(('Int', INT_META_INDEX), 0)}")
+            if feed is not None:
+                feed.state = f.get(('Char', META_STATE), '')
+                feed.file = f.get(('Char', META_FILE), '')
+
+    def keys(self) -> list:
+        """The cameras by number, then the videos."""
+        return sorted(self.feeds, key=lambda k: (isinstance(k, str), k))
+
     def find(self, camera: str):
         with self.lock:
-            for k in sorted(self.feeds):
+            for k in self.feeds:
                 if str(k) == (camera or ''):
                     return self.feeds[k]
-            return self.feeds[min(self.feeds)] if self.feeds and not camera else None
+            return self.feeds[self.keys()[0]] if self.feeds and not camera else None
 
     def status(self) -> dict:
         now = time.time()
         with self.lock:
             out = []
-            for k in sorted(self.feeds):
+            for k in self.keys():
                 feed = self.feeds[k]
                 f = feed.segment if feed.codec == 'h264' else feed.latest
                 t, sz = feed.times, feed.sizes
                 fps = round((len(t) - 1) / (t[-1] - t[0]), 1) if len(t) > 1 and t[-1] > t[0] else 0
                 span = sz[-1][0] - sz[0][0] if len(sz) > 1 else 0
-                out.append({'key': k, 'codec': feed.codec,
+                out.append({'key': k, 'name': feed.name, 'state': feed.state,
+                            'file': feed.file, 'codec': feed.codec,
                             'mime': feed.segment['mime'] if feed.segment else '',
                             'seq': f['seq'], 'width': f['width'], 'height': f['height'],
                             'kb': len(f.get('image') or f.get('video') or b'') / 1024,
@@ -277,9 +344,9 @@ class Viewer:
                     self.send_error(404)
 
             def video(self, feed: Feed) -> None:
-                q: queue.Queue = queue.Queue(maxsize=3)
+                q: queue.Queue = queue.Queue(maxsize=20 if feed.video else 3)
                 with viewer.lock:
-                    init, first = feed.segment['init'], feed.segment['video']
+                    init, first = feed.segment['init'], b''.join(feed.recent)
                     feed.watchers.add(q)
                 self.send_response(200)
                 self.send_header('Content-Type', 'video/mp4')
@@ -350,8 +417,8 @@ def capability(mtype: int, url: str):
     from umm.capability import make_capability
     return make_capability(
         what='CameraViewer', instance=url, mtype=mtype,
-        description='Shows every camera\'s Frames (JPEG) and Segments (H.264), live, '
-                    'on a web page.'
+        description='Shows every camera\'s Frames (JPEG) and Segments (H.264), and the '
+                    'videos being played, with their sound, live, on a web page.'
                     + (f' Watch at {url}' if url else ''),
         subtypes=[])
 
@@ -389,6 +456,9 @@ def main() -> None:
         agent.register(mtype=MT_CAMERA, subtype=sub, callback=viewer.on_frame, match_tlvs=only)
     agent.register(mtype=MT_CAMERA, subtype=SEGMENT, callback=viewer.on_segment,
                    match_tlvs=only)
+    if args.only is None:
+        agent.register(mtype=MT_VIDEO, subtype=V_SEGMENT, callback=viewer.on_video)
+        agent.register(mtype=MT_VIDEO, subtype=VIDEO_STATE, callback=viewer.on_video_state)
     viewer.serve()
     print(f"[VIEWER] {args.name}: showing {viewer.what()}", flush=True)
     try:

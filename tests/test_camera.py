@@ -21,6 +21,7 @@ from media.camera import common as C  # noqa: E402
 from media.camera.common import fields, INT, CHAR  # noqa: E402
 from media.camera import camera as K  # noqa: E402
 from media.camera import viewer as V  # noqa: E402
+from media.camera import sound as S  # noqa: E402
 
 
 def msg(tlvs, channel=1) -> SimpleNamespace:
@@ -209,7 +210,8 @@ class FakeVideo:
     """A 'segment' every 3 frames; close sends what is left."""
     made = []
 
-    def __init__(self, width, fps, segment_ms, kbps, on_segment):
+    def __init__(self, width, fps, segment_ms, kbps, on_segment, sound=False):
+        self.sound_on, self.heard = sound, []
         self.width, self.on_segment, self.n, self.closed = width, on_segment, 0, False
         FakeVideo.made.append(self)
 
@@ -217,6 +219,9 @@ class FakeVideo:
         self.n += 1
         if self.n % 3 == 0:
             self.on_segment(b'INIT', b'SEG%d' % self.n, t, self.width, 360, 'avc1.64001F')
+
+    def sound(self, samples, t):
+        self.heard.append(t)
 
     def close(self):
         self.closed = True
@@ -290,7 +295,7 @@ class H264ModeTest(unittest.TestCase):
         self.assertIs(FakeSource.made[-1].after, second)
 
     def test_refusals(self):
-        for bad in ({'codec': 'vp9'}, {'segment': 100}, {'bitrate': 50}):
+        for bad in ({'codec': 'vp9'}, {'segment': 100}, {'bitrate': 50}, {'mic': ' '}):
             self.cam.start(bad)
             self.assertEqual(FakeSource.made, [], bad)
 
@@ -304,6 +309,108 @@ class H264ModeTest(unittest.TestCase):
         FakeSource.made[-1].on_frame(FRAME, 1000.0)
         self.assertFalse(cam.sending)
         self.assertIn('no H.264 encoder', cam.note)
+
+
+class FakeMic:
+    made = []
+
+    def __init__(self, device, on_sound, on_end):
+        self.device, self.on_sound, self.on_end, self.running = device, on_sound, on_end, False
+        FakeMic.made.append(self)
+
+    def start(self):
+        self.running = True
+
+    def stop(self):
+        self.running = False
+
+
+class SoundTest(H264ModeTest):
+    """The microphone beside the camera (and everything H.264 does without it)."""
+
+    def setUp(self):
+        super().setUp()
+        FakeMic.made = []
+        self.cam.make_mic = FakeMic
+
+    def on(self, **more):
+        self.cam.start({'codec': 'h264', 'sound': True, **more})
+        FakeSource.made[-1].on_frame(FRAME, 1000.0)
+        return FakeMic.made[-1]
+
+    def test_the_microphone_is_open_only_while_it_is_wanted(self):
+        self.cam.start({'codec': 'h264'})
+        self.cam.stop()
+        self.cam.start({'codec': 'jpeg', 'sound': True})
+        self.assertEqual(FakeMic.made, [])                  # off by default; not with jpeg
+        self.assertIn('h264', self.cam.sound_state()['why'])
+        self.cam.change({'codec': 'h264'})
+        (mic,) = FakeMic.made
+        self.assertTrue(mic.running and FakeVideo.made[-1].sound_on)
+        self.cam.change({'mic': 'other'})
+        self.assertFalse(mic.running)
+        self.assertEqual(FakeMic.made[-1].device, 'other')
+        self.cam.stop()
+        self.assertFalse(FakeMic.made[-1].running)
+
+    def test_a_snapshot_does_not_open_it(self):
+        self.cam.change({'codec': 'h264', 'sound': True})
+        self.cam.snapshot(1)
+        self.assertEqual(FakeMic.made, [])
+
+    def test_sound_goes_to_the_encoder_and_its_level_is_told(self):
+        mic = self.on()
+        self.assertEqual(self.cam.sound_state(), {'state': 'starting'})
+        mic.on_sound(b'', 40.0, 1000.0)
+        mic.on_sound(b'', 62.4, 1000.05)
+        self.assertEqual(FakeVideo.made[-1].heard, [1000.0, 1000.05])
+        self.assertEqual(self.cam.sound_state(), {'state': 'on', 'level': 62})
+
+    def test_a_microphone_that_fails_leaves_the_video_and_is_tried_again(self):
+        mic = self.on()
+        mic.on_end(mic, 'unplugged')
+        self.assertTrue(self.cam.sending)
+        self.assertEqual(self.cam.sound_state(), {'state': 'failed', 'why': 'unplugged'})
+        self.cam.tick()
+        self.assertEqual(len(FakeMic.made), 1)              # not yet
+        self.cam.mic_at -= K.MIC_RETRY + 1
+        self.cam.tick()
+        self.assertEqual(len(FakeMic.made), 2)
+        self.assertEqual(self.cam.sound_state()['state'], 'failed')     # until it is heard
+        FakeMic.made[-1].on_sound(b'', 50.0, 1010.0)
+        self.assertEqual(self.cam.sound_state()['state'], 'on')
+        mic.on_end(mic, 'late news of the old one')
+        self.assertEqual(self.cam.sound_state()['state'], 'on')
+
+    def test_a_microphone_that_sends_nothing_is_reported(self):
+        self.on()
+        self.cam.mic_at -= K.MIC_QUIET + 1
+        self.cam.tick()
+        self.assertIn('nothing has come', self.cam.sound_state()['why'])
+
+
+class SoundClockTest(unittest.TestCase):
+
+    def errors(self, rate, delay, hours=1.0, start=1000.0):
+        """How far out the stamps are, for a microphone really running at rate."""
+        import random
+        rnd, c, n = random.Random(1), S.SoundClock(), S.BLOCK
+        out = []
+        for i in range(int(hours * 3600 * 20)):
+            heard = start + i * n / rate
+            out.append(c.stamp(n, heard + n / rate + delay(rnd)) - heard)
+        return out
+
+    def test_jitter_and_a_fast_or_slow_microphone(self):
+        for rate in (S.RATE, S.RATE * 1.0002, S.RATE * 0.9998):
+            e = self.errors(rate, lambda r: r.random() * 0.08)
+            self.assertLess(max(abs(x) for x in e[200:]), 0.02, rate)
+
+    def test_a_break_does_not_leave_it_behind(self):
+        c, n = S.SoundClock(), S.BLOCK
+        for i in range(100):
+            c.stamp(n, 1000.0 + (i + 1) * 0.05)
+        self.assertAlmostEqual(c.stamp(n, 1100.0), 1099.95, places=3)     # the computer slept
 
 
 class Mp4Test(unittest.TestCase):

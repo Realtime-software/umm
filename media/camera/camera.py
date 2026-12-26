@@ -37,6 +37,9 @@ Settings (each optional, in Settings or Start):
                          video every Int[duration-ms], about a tenth the size
     Int[duration-ms] 1000  H.264: segment length, 250 to 10000 ms
     Int[bitrate] 1500    H.264: kbit/s
+    Bool[sound] false    H.264: the microphone's sound in the Segments, in step
+    Char[mic] default    the microphone: default, a device (its name on a Mac,
+                         plughw:1,0 on Linux), or test, a beep each second
 
 In H.264 mode each Segment is one fragment of a fragmented MP4 starting with a
 keyframe, with the MP4's start-up part beside it, so a viewer can join at any
@@ -52,6 +55,10 @@ The camera is open only while it sends (or takes a Snapshot); CameraState
 says which.  On a Mac, the first time, macOS asks to let the app that started
 UMM use the camera.  A frame is dropped, not queued, when the router is
 slower than the camera, so what is shown is never behind.
+
+The microphone is open only while Segments with sound are sent.  If it cannot
+be opened, or stops, the video goes on, silent; CameraState says why, and it
+is tried again every few seconds.
 """
 
 from __future__ import annotations
@@ -76,15 +83,18 @@ from media.camera.common import (
     fields, Outbox, INT, CHAR, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
     SETTINGS, CAMERA_STATUS, CAMERA_STATE, SNAPSHOT, PICTURE, SEGMENT, META_SEQ, META_STATE,
     META_DEVICE, META_WIDTH, META_FPS, META_QUALITY, META_CAMERA, META_CODEC, META_DURATION,
-    META_BITRATE, segment_tlvs, segment_specs)
+    META_BITRATE, META_SOUND, META_MIC, segment_tlvs, segment_specs)
+from media.camera.sound import AacTrack, RATE, microphone, linux_mics
 
 JSON = JsonType()
 DEFAULTS = {'camera': 1, 'device': 'default', 'width': 1280, 'fps': 10, 'quality': 75,
-            'codec': 'jpeg', 'segment': 1000, 'bitrate': 1500}
+            'codec': 'jpeg', 'segment': 1000, 'bitrate': 1500, 'sound': False,
+            'mic': 'default'}
 _FIELDS = [('camera', 'Int', META_CAMERA), ('device', 'Char', META_DEVICE),
            ('width', 'Int', META_WIDTH), ('fps', 'Int', META_FPS),
            ('quality', 'Int', META_QUALITY), ('codec', 'Char', META_CODEC),
-           ('segment', 'Int', META_DURATION), ('bitrate', 'Int', META_BITRATE)]
+           ('segment', 'Int', META_DURATION), ('bitrate', 'Int', META_BITRATE),
+           ('sound', 'Bool', META_SOUND), ('mic', 'Char', META_MIC)]
 WARM_UP = 0.8          # seconds a camera opened for a Snapshot settles its exposure
 SNAP_WAIT = 15.0       # seconds a Snapshot waits for a picture
 OPEN_WAIT = 20.0       # seconds Start waits for the camera's first picture
@@ -92,6 +102,10 @@ CLOSE_WAIT = 5.0       # seconds a camera reopened waits for the last open to le
 # settings that need the camera opened again; the others only change the encoders
 REOPEN = ('device', 'fps', 'width')
 BACKLOG = 3            # frames waiting to go before new ones are dropped
+AAC_KBPS = 64          # the microphone's sound, mono
+SOUND_LATE = 0.5       # seconds the sound may lag the picture before it is silence
+MIC_RETRY = 10.0       # seconds before a microphone that failed is tried again
+MIC_QUIET = 5.0        # seconds with nothing from a microphone before saying so
 
 
 def settings_from(f: dict) -> dict:
@@ -115,6 +129,8 @@ def check(s: dict) -> str:
         return 'bitrate must be 100 to 20000 kbit/s'
     if 'device' in s and not str(s['device']).strip():
         return 'device must not be empty (default for the usual camera)'
+    if 'mic' in s and not str(s['mic']).strip():
+        return 'mic must not be empty (default for the usual microphone)'
     return ''
 
 
@@ -130,16 +146,21 @@ class SourceError(Exception):
 # ── the camera ────────────────────────────────────────────────────────────────
 
 def list_cameras() -> list:
-    """The cameras the system knows by name (Mac and Windows), without opening any."""
+    return list_devices()[0]
+
+
+def list_devices() -> tuple:
+    """The cameras and the microphones the system knows by name, without
+    opening any.  (No microphones on Windows: they can't be read there yet.)"""
     try:
         import av
         import av.logging
     except ImportError:
-        return []
+        return [], []
     fmt = {'darwin': 'avfoundation', 'win32': 'dshow'}.get(sys.platform)
     if fmt is None:
-        return sorted(str(p) for p in Path('/dev').glob('video*'))
-    names, video = [], True
+        return sorted(str(p) for p in Path('/dev').glob('video*')), linux_mics()
+    names, mics, video = [], [], True
     level = av.logging.get_level()
     try:
         av.logging.set_level(av.logging.INFO)          # the list is logged at INFO
@@ -150,18 +171,18 @@ def list_cameras() -> list:
             except Exception:
                 pass
     except Exception:
-        return []
+        return [], []
     finally:
         av.logging.set_level(level)
     for _level, _name, line in logs:
         line = line.strip()
         if 'audio devices' in line.lower():
             video = False
-        elif fmt == 'avfoundation' and video and line.startswith('[') and '] ' in line:
-            names.append(line.split('] ', 1)[1])          # "[0] FaceTime HD Camera"
+        elif fmt == 'avfoundation' and line.startswith('[') and '] ' in line:
+            (names if video else mics).append(line.split('] ', 1)[1])          # "[0] FaceTime HD Camera"
         elif fmt == 'dshow' and '(video)' in line and '"' in line:
             names.append(line.split('"')[1])
-    return names
+    return names, mics
 
 
 class Source:
@@ -428,10 +449,12 @@ def fragment_start(moof: bytes) -> int:
 
 class H264:
     """Encodes frames as H.264 in a fragmented MP4, a keyframe every segment,
-    and hands each fragment to on_segment(init, video, start, width, height,
+    with the microphone's sound beside them if asked, and hands each fragment to on_segment(init, video, start, width, height,
     mime) as soon as the muxer has written it whole."""
 
-    def __init__(self, width: int, fps: int, segment_ms: int, kbps: int, on_segment) -> None:
+    def __init__(self, width: int, fps: int, segment_ms: int, kbps: int, on_segment,
+                 sound: bool = False) -> None:
+        self.want_sound, self.audio = sound, None
         self.width, self.fps, self.segment_ms, self.kbps = width, fps, segment_ms, kbps
         self.on_segment = on_segment
         self.out = self.stream = None
@@ -449,8 +472,11 @@ class H264:
         w = min(self.width, frame.width) & ~1
         h = max(2, round(w * frame.height / frame.width) & ~1)
         self.size, self.t0 = (w, h), t
-        self.out = av.open(self.sink, mode='w', format='mp4',
-                           options={'movflags': 'frag_keyframe+empty_moov+default_base_moof'})
+        options = {'movflags': 'frag_keyframe+empty_moov+default_base_moof',
+                   'video_track_timescale': '1000'}         # ms: fragment_start
+        if self.want_sound:                 # sound that lags must not hold the picture back
+            options['max_interleave_delta'] = '500000'      # us
+        self.out = av.open(self.sink, mode='w', format='mp4', options=options)
         st = self.out.add_stream(self.encoder, rate=self.fps)
         st.width, st.height, st.pix_fmt = w, h, 'yuv420p'
         st.time_base = Fraction(1, 1000)
@@ -461,6 +487,8 @@ class H264:
         cc.bit_rate = self.kbps * 1000
         cc.options = dict(_H264_OPTIONS.get(self.encoder, {}))
         self.stream = st
+        if self.want_sound:
+            self.audio = AacTrack(self.out, RATE, 'mono', AAC_KBPS)
 
     def encode(self, frame, t: float) -> None:
         import av
@@ -472,8 +500,25 @@ class H264:
         pts = max(int((t - self.t0) * 1000), self.last_pts + 1)
         self.last_pts = pts
         f.pts, f.time_base = pts, Fraction(1, 1000)
+        if self.audio is not None and self.audio.end() < pts / 1000 - SOUND_LATE:
+            self.audio.silence(pts / 1000 - SOUND_LATE / 2)     # no microphone (yet)
         self.out.mux(self.stream.encode(f))
         self.drain()
+
+    def sound(self, samples, t: float) -> None:
+        """16-bit mono samples at RATE, the first heard at time t."""
+        if self.audio is None:
+            return                              # before the first picture
+        a = samples.astype('float32').reshape(1, -1) / 32768.0
+        t -= self.t0
+        if t < 0:
+            a, t = a[:, round(-t * RATE):], 0.0
+        if a.shape[1]:
+            self.audio.put(a, t)
+            self.drain()
+
+    def mime(self) -> str:
+        return avc_mime(self.init or b'') + (', mp4a.40.2' if self.audio is not None else '')
 
     def drain(self) -> None:
         boxes, used = mp4_boxes(self.sink.buf)
@@ -491,7 +536,7 @@ class H264:
                 mdat = boxes[i + 1][1]
                 start = self.t0 + fragment_start(data) / 1000
                 self.on_segment(self.init or b'', data + mdat, start, self.size[0],
-                                self.size[1], avc_mime(self.init or b''))
+                                self.size[1], self.mime())
                 keep += len(data) + len(mdat)
                 i += 2
             else:                                           # mfra at the end: not needed
@@ -505,6 +550,9 @@ class H264:
             return
         try:
             self.out.mux(self.stream.encode(None))
+            if self.audio is not None:
+                self.audio.silence(self.last_pts / 1000)
+                self.audio.close()
             self.out.close()
             self.drain()
         except Exception:
@@ -516,13 +564,19 @@ class H264:
 
 class Camera:
     def __init__(self, agent, mtype: int, quiet: bool = False, make_source=None,
-                 make_encoder=None, make_video=None) -> None:
+                 make_encoder=None, make_video=None, make_mic=microphone) -> None:
         self.agent, self.mtype, self.quiet = agent, mtype, quiet
         self.make_source = make_source or (lambda dev, fps, width, on_frame, on_end:
                                            Source(dev, fps, width, on_frame, on_end))
         self.make_encoder = make_encoder or Jpeg
         self.make_video = make_video or H264
         self.video = None              # the H.264 encoder, in h264 mode
+        self.make_mic, self.mic = make_mic, None
+        self.mic_note = ''             # why there is no sound
+        self.mic_at = 0.0              # when it was opened, last heard, or failed
+        self.mic_heard = False
+        self.levels = []               # (time, level) of the last few seconds' sound
+        self.mics = []
         self.segments = 0
         self.frames = []               # when the last few seconds' frames went
         self.lock = threading.RLock()
@@ -573,6 +627,74 @@ class Camera:
         elif not self.want_open() and self.source is not None:
             self.close()
             self.state = 'off'
+        self.settle_mic()
+
+    def settle_mic(self) -> None:
+        """The microphone is open only while Segments with sound are sent."""
+        s = self.settings
+        want = (self.sending and self.source is not None and s['sound']
+                and s['codec'] == 'h264')
+        if self.mic is not None and not (want and self.mic.device == s['mic']):
+            mic, self.mic = self.mic, None
+            mic.stop()
+            self.mic_note = ''
+        if not want:
+            self.mic_note, self.levels = '', []
+        elif self.mic is None and not self.mic_note:
+            self.levels, self.mic_heard, self.mic_at = [], False, time.time()
+            self.mic = self.make_mic(s['mic'], self.on_sound, self.mic_ended)
+            self.mic.device = s['mic']
+            self.mic.start()
+
+    def on_sound(self, samples, level: float, t: float) -> None:
+        with self.lock:
+            if self.mic is None or self.video is None:
+                return
+            first, self.mic_heard, self.mic_at = not self.mic_heard, True, time.time()
+            if first:
+                self.mic_note = ''
+            self.levels.append((t, level))
+            while self.levels[0][0] < t - 3:
+                self.levels.pop(0)
+            try:
+                self.video.sound(samples, t)
+            except Exception as exc:
+                self.lose_mic(f'the sound could not be encoded: {exc}')
+                first = True
+        if first:
+            self.send_state()
+
+    def mic_ended(self, mic, why: str) -> None:
+        with self.lock:
+            if mic is not self.mic:
+                return
+            said = self.mic_note
+            self.lose_mic(why or 'the microphone stopped')
+            new = self.mic_note != said     # not again at each try
+        if new:
+            self.send_state()
+
+    def lose_mic(self, why: str) -> None:
+        """The video goes on, silent; tick() tries the microphone again."""
+        mic, self.mic = self.mic, None
+        mic.stop()
+        if why != self.mic_note:
+            self.say(f"no sound: {why}")
+        self.mic_note, self.mic_at, self.levels = why, time.time(), []
+
+    def sound_state(self) -> dict:
+        s = self.settings
+        if not s['sound']:
+            return {'state': 'off'}
+        if s['codec'] != 'h264':
+            return {'state': 'off', 'why': 'sound goes only with H.264 video (Char[codec] "h264")'}
+        if self.mic_note:
+            return {'state': 'failed', 'why': self.mic_note}
+        if self.mic is None:
+            return {'state': 'off'}
+        if not self.mic_heard:
+            return {'state': 'starting'}
+        return {'state': 'on', 'level': round(max((n for _, n in self.levels), default=0))}
 
     def encoders(self) -> None:
         """New encoders for the settings; an H.264 one sends what it has first."""
@@ -582,7 +704,7 @@ class Camera:
             video.close()
         self.jpeg = self.make_encoder(s['width'], s['quality'])
         self.video = (self.make_video(s['width'], s['fps'], s['segment'], s['bitrate'],
-                                      self.on_segment) if s['codec'] == 'h264' else None)
+                                      self.on_segment, sound=s['sound']) if s['codec'] == 'h264' else None)
 
     def ended(self, src, why: str) -> None:
         """The camera stopped by itself, or could not be opened."""
@@ -593,6 +715,7 @@ class Camera:
             video, self.video = self.video, None
             if video is not None:
                 video.close()
+            self.settle_mic()
             snaps, self.snaps = self.snaps, []
             self.note = why
             self.say(f"stopped: {why}")
@@ -696,6 +819,7 @@ class Camera:
             self.note = ''
             if reopen:
                 self.close()
+            self.mic_note = ''
             if not self.sending:
                 self.seq, self.dropped, self.sent, self.frames = 0, 0, [], []
                 self.segments = 0
@@ -727,6 +851,8 @@ class Camera:
             return self.refuse(why)
         with self.lock:
             differs = [k for k in DEFAULTS if new.get(k, self.settings[k]) != self.settings[k]]
+            if 'mic' in differs or 'sound' in differs:
+                self.mic_note = ''          # try the new one at once
             self.settings.update(new)
             self.note = ''
             if self.source is not None and any(k in REOPEN for k in differs):
@@ -734,6 +860,7 @@ class Camera:
                 self.settle()
             elif self.source is not None and differs:
                 self.encoders()             # the camera stays open
+                self.settle_mic()
         self.send_state()
 
     def snapshot(self, channel: int) -> None:
@@ -756,6 +883,18 @@ class Camera:
                             'plug it in again, and check no other app is using it; if it '
                             'still sticks, restart the camera agent')
         with self.lock:
+            idle, said = time.time() - self.mic_at, self.mic_note
+            if self.mic is None and self.mic_note and idle > MIC_RETRY:
+                self.mic_note = ''                  # try it again
+                self.settle_mic()
+                self.mic_note = self.mic_note or said   # until it is heard
+            elif self.mic is not None and not self.mic_note and idle > MIC_QUIET:
+                self.mic_note = ('nothing has come from the microphone: check that it is '
+                                 'plugged in and that UMM may use it')
+            changed = self.mic_note != said
+        if changed:
+            self.send_state()
+        with self.lock:
             late = self.snaps and time.time() > self.snap_until
             if late:
                 snaps, self.snaps = self.snaps, []
@@ -768,7 +907,7 @@ class Camera:
     def send_state(self, channel: int = 1) -> None:
         with self.lock:
             if self.cameras is None:
-                self.cameras = list_cameras()
+                self.cameras, self.mics = list_devices()
             now = time.time()
             recent = [(t, n) for t, n in self.sent if t >= now - 5]
             span = (now - recent[0][0]) if len(recent) > 1 else 0
@@ -776,7 +915,8 @@ class Camera:
             fspan = (fr[-1] - fr[0]) if len(fr) > 1 else 0
             doc = {'settings': dict(self.settings), 'note': self.note,
                    'cameras': self.cameras, 'dropped': self.dropped,
-                   'segments': self.segments,
+                   'segments': self.segments, 'sound': self.sound_state(),
+                   'mics': self.mics,
                    'encoder': (getattr(self.video, 'encoder', '') or '' if self.video is not None else
                                'mjpeg' if self.state != 'off' else ''),
                    'fps': round((len(fr) - 1) / fspan, 1) if fspan else 0,
@@ -822,12 +962,17 @@ def capability(mtype: int, name: str):
             T(2, 'Int', 'H.264: segment length.', unit='ms', meta=META_DURATION,
               required=False, minimum=250, maximum=10000),
             T(2, 'Int', 'H.264: bitrate.', unit='kbit/s', meta=META_BITRATE, required=False,
-              minimum=100, maximum=20000)]
+              minimum=100, maximum=20000),
+            T(7, 'Bool', 'H.264: the microphone\'s sound in the Segments too.',
+              meta=META_SOUND, required=False),
+            T(8, 'Char', 'The microphone: default, a device, or test (a beep each second).',
+              meta=META_MIC, required=False)]
     frame = frame_specs()
     return make_capability(
         what='Camera', instance=name, mtype=mtype,
         description='Sends what a camera sees as Frame messages, each one whole JPEG '
-                    'picture, or as H.264 Segments of about a second each. Start and Stop '
+                    'picture, or as H.264 Segments of about a second each, with sound '
+                    'if asked. Start and Stop '
                     'run it; Snapshot takes one picture.',
         subtypes=[
             SubtypeSpec(START, 'Start', 'Open the camera and send frames. Settings given '
@@ -841,7 +986,8 @@ def capability(mtype: int, name: str):
                         'out', output_tlvs=[
                             T(8, 'Char', 'off, starting or on.', meta=META_STATE),
                             frame[0], frame[1],
-                            T(18, 'JSON', 'settings, note, cameras, fps, kbps, dropped.')]),
+                            T(18, 'JSON', 'settings, note, cameras, mics, fps, kbps, dropped, '
+                                          'sound (its state, level, and why not).')]),
             SubtypeSpec(SNAPSHOT, 'Snapshot', 'Take one picture now (opening the camera '
                         'for it if it is off).', 'in', response_subtype=PICTURE),
             SubtypeSpec(PICTURE, 'Picture', 'The picture a Snapshot asked for.', 'out',

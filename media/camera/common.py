@@ -29,7 +29,8 @@ and its mdat), starting with a keyframe, and Raw[init] is the start-up part
 (ftyp and moov) every fragment needs before it, sent in each Segment so a
 viewer can join at any time.  Init then the fragments, in order, written to
 a file, are a playable MP4.  Char[mime] is the codec as a browser's
-MediaSource wants it (avc1.64001F).
+MediaSource wants it (avc1.64001F).  With Bool[sound] the fragment holds the
+microphone's sound as well (avc1.64001F, mp4a.40.2), so the two stay in step.
 """
 
 from __future__ import annotations
@@ -68,6 +69,8 @@ META_CAMERA    = 1205   # Int: the camera number its frames carry (in Settings)
 META_MIME      = 1206   # Char: the codec for a browser: avc1.64001F
 META_INIT      = 1207   # Raw: an MP4's start-up part (ftyp, moov)
 META_VIDEO     = 1208   # Raw: one fragment (moof, mdat)
+META_SOUND     = 1211   # Bool: H.264: the microphone's sound in the Segments too
+META_MIC       = 1212   # Char: the microphone: default, a device, or test
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,
@@ -138,5 +141,6 @@ def segment_specs():
         T(8, 'Char', 'The codec for a browser\'s MediaSource.', meta=META_MIME),
         T(1, 'Raw', 'The MP4\'s start-up part (ftyp, moov): the same in each Segment.',
           meta=META_INIT),
-        T(1, 'Raw', 'The video: one MP4 fragment (moof, mdat) from a keyframe.',
+        T(1, 'Raw', 'The video, with its sound if it has any: one MP4 fragment (moof, '
+                    'mdat) from a keyframe.',
           meta=META_VIDEO)]

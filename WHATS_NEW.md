@@ -12,6 +12,24 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Next release
 
+- Video files as messages, with their sound (media/video): a new video agent
+  (mtype 5512, group video) plays a file and the camera's viewer shows it,
+  on this machine or another. Play, Pause, Seek and Stop from its tab on the
+  agents page or by message. It plays the files in umm/Video in your home
+  folder, and needs PyAV and numpy, as the camera does.
+- The viewer lists videos beside the cameras, plays sound, and opens on
+  whichever is live.
+- A camera can send sound with its picture (Bool[sound], off to begin with):
+  the microphone's sound goes in the H.264 Segments, in step with the video,
+  and the viewer plays it. Choose the microphone on the Camera tab, which
+  also shows the sound level. If the microphone fails, the video goes on
+  without it and the microphone is tried again. On a Mac or Linux; not yet
+  on Windows. A program that reads Segments sees no change unless it is on.
+- The viewer keeps closer to live with an H.264 camera, about a second and
+  a half behind: if it falls further back it plays a little faster until it
+  has caught up.
+- The times in a camera's H.264 Segments were wrong after the first (they
+  ran 16 times too fast). The viewer does not use them, so nothing showed.
 - The Agents page shows whether a group of messages only (such as
   chess-lights and chess-speech) is on: a green dot and Stop group when it
   is, Start group when it is not. It goes off by itself when the router or
