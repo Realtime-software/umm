@@ -12,10 +12,12 @@ save them, look for movement, or send one on when something happens.
 | Agent | mtype | What it does |
 |---|---|---|
 | camera.py | 5510 Camera | Opens the camera when told to, and sends Frames (JPEG) or Segments (H.264) |
+| observer.py | 5513 Observer | Says when something moves in a camera's picture, or it hears a sound (group observer) |
 | viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page (it only listens) |
 
-Both need PyAV: `./runumm setup whisper` installs it (with the radio's
-transcriber), and runumm gives the camera that Python by itself.
+They need PyAV, and sound and the observer need numpy: `./runumm setup
+whisper` installs both (with the radio's transcriber), and runumm gives the
+camera and the observer that Python by itself.
 
 
 ## Run it
@@ -63,7 +65,8 @@ Each is optional, in Settings or Start, and lasts until the agent restarts:
 | Char[mic] | default | The microphone: default, its name (Mac), plughw:1,0 (Linux; arecord -l lists them), or test, a beep each second |
 | Int[camera] | 1 | The camera number its messages carry (Int[index]), for more than one camera |
 
-To keep them, put them in umm.local.conf; a Camera,Start line there starts
+The Camera tab saves what you change there, in umm.local.conf on the computer
+the agent runs on.  By hand, put them there yourself; a Camera,Start line starts
 the camera every time UMM starts:
 
     [startup.camera]
@@ -134,6 +137,10 @@ second at a time: it stays in step however long the camera runs.
 
 Windows: the camera works there, but its microphone cannot be read yet.
 
+The Camera tab lists the cameras and microphones the agent found when it
+started.  Restart the agent to see one plugged in since, or choose Another,
+by name and type it.
+
 Recording people's conversations is against the law in some places without
 their consent, even where filming them is not: check before leaving it on.
 
@@ -151,6 +158,67 @@ its section of umm.local.conf, `options = --quiet --http-host 0.0.0.0`), or
 run a viewer on that computer with a bridge to the camera's router.
 
 
+## The observer
+
+    ./runumm start observer
+
+watches every camera whose messages reach its router, JPEG or H.264, and
+says when something moves or there is a loud enough sound.  It only reports;
+what to do about it is for whoever hears it.
+
+    ./runumm start send -- 'Observer,Watch Int[index] 1 Char[area] "door" Int[x] 10 Int[y] 20 Int[across] 25 Int[down] 60 Int[trigger] 40'
+    ./runumm start send -- 'Observer,Listen Int[trigger] 60'
+    ./runumm start send -- 'Observer,Forget Int[index] 1 Char[area] "door"'
+
+An area is in percent of the picture, from its top left.  It is easier on the
+observer's tab: drag on the picture, name the area, press Set trigger, and see
+its level against the trigger.  With no Int[index] a watch is for every
+camera that has none of its own.  umm.conf starts it with the whole picture
+and the sound of every camera; the tab writes the lines to keep yours.
+
+| Message | When |
+|---|---|
+| 112 Started | A level reached its trigger: Char[cause] movement or sound, Char[area], Int[level], UTime[start], Int[active] |
+| 113 Ended | It has stayed below the trigger for Int[countdown] seconds: also the highest Int[level], Int[duration-ms] and Char[why] |
+| 111 Level | The highest level of each second (Int[every] ms in Settings; 0 for none) |
+| 114 Lost, 115 Back | A camera failed, or nothing came from it for 10 seconds; and it is sending again.  A camera told to stop is not lost |
+
+Int[active] counts what is still going on that camera, so an Ended with
+Int[active] 0 means all is quiet.  A state machine (umm.modules.fsm) can wait
+for just that, and start a timer for how long to go on recording:
+
+    STATE RUNNING
+        NEXT_STATE RECORDING
+            RCV_MSG Observer,Started Int[index] 1
+            SND_MSG 5600,101
+    STATE RECORDING
+        NEXT_STATE FINISHING
+            RCV_MSG Observer,Ended Int[index] 1 Int[active] 0
+            SND_MSG Timer,Request Char[name] "camera-1/finish" UTime 30 Int 1 Msg{5600,103}
+    STATE FINISHING
+        NEXT_STATE RECORDING
+            RCV_MSG Observer,Started Int[index] 1
+            SND_MSG Timer,Cancel Char[name] "camera-1/finish"
+        NEXT_STATE RUNNING
+            RCV_MSG 5600,103
+            SND_MSG 5600,102
+
+Movement again while the timer runs cancels it, so an old timer never stops
+a recording that has started again.  (5600 stands for a recorder: 101 start,
+102 stop, 103 the time is up.)
+
+Movement is measured as Video Recorder with Trigger does it: ten times a
+second, on a 64 x 48 grid, against a background that follows the picture over
+a couple of seconds.  A change in the light of the whole picture is allowed
+for.  The level is 100 x the square root of the part of the area that
+changed: 1 % reads 10, 4 % reads 20, a quarter reads 50.  Two looks running
+must reach the trigger.  The sound level is the radio microphone's.
+
+It hears of what is in a Segment when the Segment ends, up to a second late;
+UTime[start] says when it happened.  1280 x 720 H.264 at 30 frames a second
+takes about a tenth of one core of a Mac, JPEG less.
+
+
 ## Messages
 
     5510 Camera   101 Frame        Int[index] Int[seq] UTime[start] Int[width] Int[height]
@@ -165,6 +233,11 @@ run a viewer on that computer with a bridge to the camera's router.
                   109 Segment      Int[index] Int[seq] UTime[start] Int[duration-ms]
                                    Int[width] Int[height] Char[codec] h264 Char[mime]
                                    Raw[init] Raw[video]
+
+    5513 Observer 101 Watch  102 Listen  103 Forget  104 Settings  105 ObserverStatus
+                  106 ObserverState  107 View  108 Picture  109 Start  110 Stop
+                  111 Level  112 Started  113 Ended  114 Lost  115 Back
+                  (their fields are at the top of observer.py)
 
 The field names are in media/camera/camera.conf and project.conf.  Watch
 the messages with the parser, or on the console (which shows a large Raw

@@ -40,6 +40,7 @@ from media.radio.common import fields, Outbox, INT, CHAR, RAW, UTIME   # noqa: F
 
 MT_CAMERA  = 5510
 MT_VIEWER  = 5511            # the viewer sends nothing: its mtype only names it
+MT_OBSERVER = 5513           # observer.py says what its messages are
 
 FRAME         = 101
 START         = 102
@@ -50,6 +51,23 @@ CAMERA_STATE  = 106
 SNAPSHOT      = 107
 PICTURE       = 108
 SEGMENT       = 109
+
+# Observer (5513)
+WATCH         = 101
+LISTEN        = 102
+FORGET        = 103
+OBS_SETTINGS  = 104
+OBS_STATUS    = 105
+OBS_STATE     = 106
+VIEW          = 107
+VIEW_PICTURE  = 108
+OBS_START     = 109
+OBS_STOP      = 110
+LEVEL         = 111
+STARTED       = 112
+ENDED         = 113
+LOST          = 114
+BACK          = 115
 
 # Application meta words (named in media/camera/camera.conf [meta] and
 # project.conf).  Int[seq], Int[duration-ms], Char[codec], Char[state] and
@@ -71,6 +89,13 @@ META_INIT      = 1207   # Raw: an MP4's start-up part (ftyp, moov)
 META_VIDEO     = 1208   # Raw: one fragment (moof, mdat)
 META_SOUND     = 1211   # Bool: H.264: the microphone's sound in the Segments too
 META_MIC       = 1212   # Char: the microphone: default, a device, or test
+# the observer's: an area of the picture, in percent of it from the top left
+META_AREA      = 1213   # Char: the area's name
+META_X         = 1214   # Int: its left edge
+META_Y         = 1215   # Int: its top edge
+META_ACROSS    = 1216   # Int: its width
+META_DOWN      = 1217   # Int: its height
+META_ACTIVE    = 1218   # Int: how many triggers are going on the camera
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,

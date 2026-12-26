@@ -149,6 +149,11 @@ def list_cameras() -> list:
     return list_devices()[0]
 
 
+# The list is read from FFmpeg's log, which the whole process shares: two
+# threads asking at once would each get some of the other's lines
+_listing = threading.Lock()
+
+
 def list_devices() -> tuple:
     """The cameras and the microphones the system knows by name, without
     opening any.  (No microphones on Windows: they can't be read there yet.)"""
@@ -161,19 +166,20 @@ def list_devices() -> tuple:
     if fmt is None:
         return sorted(str(p) for p in Path('/dev').glob('video*')), linux_mics()
     names, mics, video = [], [], True
-    level = av.logging.get_level()
-    try:
-        av.logging.set_level(av.logging.INFO)          # the list is logged at INFO
-        with av.logging.Capture() as logs:
-            try:
-                av.open('' if fmt == 'avfoundation' else 'dummy', format=fmt,
-                        options={'list_devices': 'true'}).close()
-            except Exception:
-                pass
-    except Exception:
-        return [], []
-    finally:
-        av.logging.set_level(level)
+    with _listing:
+        level = av.logging.get_level()
+        try:
+            av.logging.set_level(av.logging.INFO)      # the list is logged at INFO
+            with av.logging.Capture() as logs:
+                try:
+                    av.open('' if fmt == 'avfoundation' else 'dummy', format=fmt,
+                            options={'list_devices': 'true'}).close()
+                except Exception:
+                    pass
+        except Exception:
+            return [], []
+        finally:
+            av.logging.set_level(level)
     for _level, _name, line in logs:
         line = line.strip()
         if 'audio devices' in line.lower():

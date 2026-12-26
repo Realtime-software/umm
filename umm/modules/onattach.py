@@ -90,7 +90,11 @@ class OnAttach:
 
     @staticmethod
     def _parse(messages: Dict[str, List[str]]) -> Dict[str, List[Tuple[str, int, int, List[TLV]]]]:
-        from ..tools.send import parse_message
+        from ..tools.send import _setup_names, parse_message
+        if messages:
+            # The names as they are now: an agent added since this process
+            # started has names it has not read, and its lines would be refused
+            _setup_names()
         parsed: Dict[str, List[Tuple[str, int, int, List[TLV]]]] = {}
         for name, lines in messages.items():
             for line in lines:
@@ -112,6 +116,14 @@ class OnAttach:
         added = {n: [p[0] for p in v if p[0] not in old.get(n, set())]
                  for n, v in self.parsed.items()}
         return {n: v for n, v in added.items() if v}
+
+    def set_agent(self, name: str, lines: List[str]) -> None:
+        """One agent's lines, for when it next attaches: nothing is sent now
+        (it has these settings already), and replace() will not send them."""
+        parsed = dict(self.parsed)
+        parsed.pop(name, None)
+        parsed.update(self._parse({name: lines} if lines else {}))
+        self.parsed = parsed
 
     def send_now(self, lines: Dict[str, List[str]]) -> List[str]:
         """Send these lines to those agents that are attached now; returns

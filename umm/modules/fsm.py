@@ -49,7 +49,7 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, UMMConnectionError, reply_channel
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, META_NONE
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, META_NONE
 from ..core.messages import MType, UMMSubType, SType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
 from ..core.meta import INT_META_INDEX, INT_META_COUNT, CHAR_META_IDENTIFIER
@@ -172,7 +172,62 @@ class State:
 
 # ── config file parser ────────────────────────────────────────────────────────
 
-def _parse_msg_line(line: str) -> Optional[FsmMessage]:
+def _names():
+    """The send tool, with the names it knows loaded: messages, and fields."""
+    from ..tools import send
+    if send._NAMES is None:
+        send._setup_names()
+    return send
+
+
+def _message_type(mtype: str, subtype: str) -> Tuple[int, int]:
+    """'5001','101' or 'Timer','Request' as numbers; ValueError if unknown."""
+    if mtype.isdigit() and subtype.isdigit():
+        return int(mtype), int(subtype)
+    return _names()._parse_mtype_subtype(f'{mtype},{subtype}')[:2]
+
+
+def _meta_word(type_id: int, type_name: str, word: str) -> int:
+    """The number of a field's [name], or the number itself."""
+    word = word.strip()
+    if word.isdigit():
+        return int(word)
+    _names()                          # project.conf's, and the examples'
+    from ..core.meta import meta_registry
+    for number, name in meta_registry.entries_for_type(type_id):
+        if name.lower() == word.lower():
+            return number
+    raise ValueError(f"unknown field name '{word}' in {type_name}[{word}]: give its number")
+
+
+def _in_braces(text: str) -> Tuple[str, str]:
+    """What is inside the braces *text* opens with, and what follows them.
+    A brace inside a quoted value does not count."""
+    depth, quote = 0, ''
+    for i, c in enumerate(text):
+        if quote:
+            quote = '' if c == quote else quote
+        elif c in '"\'':
+            quote = c
+        elif c == '{':
+            depth += 1
+        elif c == '}':
+            depth -= 1
+            if depth == 0:
+                return text[1:i].strip(), text[i + 1:].strip()
+    raise ValueError("Msg{ has no closing }")
+
+
+def _msg_field(inner: str) -> bytes:
+    """A Msg{...} field's value, from 'mtype,subtype[,channel] [fields]'."""
+    import contextlib
+    import io
+    send = _names()
+    with contextlib.redirect_stdout(io.StringIO()):       # it shows what it reads
+        return send.parse_inner(inner)
+
+
+def _parse_msg_line(line: str) -> FsmMessage:
     """
     Parse a RCV_MSG or SND_MSG line.
 
@@ -180,6 +235,8 @@ def _parse_msg_line(line: str) -> Optional[FsmMessage]:
     Example: 100,1 Int 42
              100,1 Char "hello world"
              110,1                        (mtype/subtype only, no data match)
+             5513,113 Int[index] 1 Int[1218] = 0     (fields by name or number)
+             Timer,Request Char[name] "x" UTime 30 Int 1 Msg{20,1 Int 5}
     """
     line = line.strip()
     pass_through = False
@@ -188,11 +245,10 @@ def _parse_msg_line(line: str) -> Optional[FsmMessage]:
         line = line[1:].strip()
 
     # Parse mtype,subtype
-    m = re.match(r'^(\d+)\s*,\s*(\d+)(.*)', line)
+    m = re.match(r'^([\w-]+)\s*,\s*([\w-]+)(.*)', line)
     if not m:
-        return None
-    mtype   = int(m.group(1))
-    subtype = int(m.group(2))
+        raise ValueError(f"expected mtype,subtype but got '{line}'")
+    mtype, subtype = _message_type(m.group(1), m.group(2))
     rest    = m.group(3).strip()
 
     tlvs: List[TLV] = []
@@ -200,6 +256,13 @@ def _parse_msg_line(line: str) -> Optional[FsmMessage]:
         rest = rest.strip()
         if not rest or rest.startswith('#'):
             break
+
+        # A message inside the message, as a timer request carries
+        mm = re.match(r'^[Mm]sg\s*(?=\{)', rest)
+        if mm:
+            inner, rest = _in_braces(rest[mm.end():])
+            tlvs.append(TLV(type_id=TLV_MSG, value=_msg_field(inner)))
+            continue
 
         # Find type name
         tm = re.match(r'^(\w+)\s*(.*)', rest)
@@ -222,7 +285,12 @@ def _parse_msg_line(line: str) -> Optional[FsmMessage]:
         # the same (type, meta).  Several conditions sharing a meta therefore
         # AND together on one field — that is how a range is expressed:
         #   Int meta=100 >= 0   and   Int meta=100 <= 1999
+        # Int[index] is the same as Int meta=4.
         meta_word = META_NONE
+        mm = re.match(r'^\[([^\]]+)\]\s*(.*)', rest)
+        if mm:
+            meta_word = _meta_word(handler.TYPE_ID, type_name, mm.group(1))
+            rest      = mm.group(2).strip()
         mm = re.match(r'^meta\s*=\s*(\d+)\s*(.*)', rest)
         if mm:
             meta_word = int(mm.group(1))
@@ -307,7 +375,8 @@ def parse_config(config_file: str | Path):
     joined = []
     buf    = ""
     for raw in lines:
-        line = raw.split('#')[0].rstrip()
+        # a comment runs from # to the end of the line, unless it is in quotes
+        line = re.match(r'(?:[^#"]|"[^"]*"|")*', raw).group().rstrip()
         buf += line
         # If we have unclosed parens, continue accumulating
         if buf.count('(') > buf.count(')'):
@@ -362,16 +431,16 @@ def parse_config(config_file: str | Path):
                     raise ValueError("RCV_MSG before NEXT_STATE")
                 rest = stripped.split(None, 1)[1].strip()
                 msg  = _parse_msg_line(rest)
-                if msg:
-                    current_trans.rcv_msgs.append(msg)
+                if any(t.type_id == TLV_MSG for t in msg.tlvs):
+                    raise ValueError("Msg{...} goes in a SND_MSG line, not a RCV_MSG")
+                current_trans.rcv_msgs.append(msg)
 
             elif re.match(r'^SND_MSG\s+', stripped, re.IGNORECASE):
                 if current_trans is None:
                     raise ValueError("SND_MSG before NEXT_STATE")
                 rest = stripped.split(None, 1)[1].strip()
                 msg  = _parse_msg_line(rest)
-                if msg:
-                    current_trans.snd_msgs.append(msg)
+                current_trans.snd_msgs.append(msg)
 
         except ValueError as exc:
             raise ValueError(
@@ -624,7 +693,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             for trans in state.transitions:
                 for rcv in trans.rcv_msgs:
                     sig = (rcv.mtype, rcv.subtype,
-                           tuple((t.type_id, t.match, t.value)
+                           tuple((t.type_id, t.meta, t.match, t.value)
                                  for t in rcv.tlvs))
                     if sig not in desired:
                         desired[sig] = (rcv.mtype, rcv.subtype,

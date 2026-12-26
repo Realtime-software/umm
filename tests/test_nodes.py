@@ -208,6 +208,56 @@ class NodesTest(unittest.TestCase):
             self.assertEqual(e['report']['node'], e['node'])
             self.assertIn('sleeper', [a['name'] for a in e['report']['agents']])
 
+    def keep(self, node, name, lines, subtypes=(), wait=30):
+        """Send a NodeKeep; (node, code, text) of the answers."""
+        got, req = [], nodes.new_request()
+        c = nodes._client('localhost', self.port, 'keeper')
+        try:
+            def on_result(m):
+                strs, ints, _ = nodes.fields(m)
+                if ints[0] == req:
+                    got.append((strs[0], ints[1], strs[1]))
+            c.register(12, nodes.ST_NODE_RESULT, on_result, channel=0)
+            time.sleep(0.3)
+            c.send(12, nodes.ST_NODE_KEEP, [nodes.s(node), nodes.s(name)]
+                   + [nodes.s(l) for l in lines] + [nodes.i(req)] + [nodes.i(n) for n in subtypes])
+            wait_until(lambda: got, wait)
+            time.sleep(0.5)
+        finally:
+            c.disconnect()
+        return got
+
+    def test_keep_settings_for_the_next_start(self):
+        d = self.dirs['alpha']
+        heard, local = d / 'heard.txt', d / 'umm.local.conf'
+        read = lambda: heard.read_text().split() if heard.exists() else []
+        try:
+            self.assertEqual(self.ask('alpha', 'start', 'listener')['code'], 0)
+            wait_until(lambda: 'from-alpha' in read(), 20)
+            before = len(read())
+            # no node named: the one that runs a Listener does it, alone
+            got = self.keep('', 'Listener', ['7401,1 Char "kept-1"'], [2])
+            self.assertEqual([g[:2] for g in got], [('alpha', 0)], got)
+            self.assertIn('[startup.listener]\n7401,1 Char "kept-1"\n', local.read_text())
+            self.assertFalse((self.dirs['beta'] / 'umm.local.conf').exists())
+            time.sleep(1)
+            self.assertEqual(len(read()), before)        # it has them: not sent now
+            self.assertEqual(self.ask('alpha', 'restart', 'listener')['code'], 0)
+            wait_until(lambda: 'kept-1' in read(), 20)
+            self.assertNotIn('kept-1', read()[:before])
+            # refused: another service's message, not a message, no such agent
+            for name, line in (('Listener', '12,103 Char "x"'), ('Listener', 'nonsense'),
+                               ('Listener', '7401,1 Char "a"\n[agent.x]'), ('nobody', '7401,1')):
+                was = local.read_text()
+                got = self.keep('alpha', name, [line])
+                self.assertEqual(len(got), 1, line)
+                self.assertNotEqual(got[0][1], 0, line)
+                self.assertEqual(local.read_text(), was)
+        finally:
+            self.ask('alpha', 'stop', 'listener')
+            for f in d.glob('umm.local.conf*'):
+                f.unlink()
+
     def test_polling_stays_off_the_app_bus(self):
         # NodeStatus, NodeHello, NodeReport and ListAgents go on SERVICE (8):
         # a parser on the app bus (channel 1) sees none of them

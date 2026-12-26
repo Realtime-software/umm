@@ -723,6 +723,10 @@ TIMER_CAPABILITY = make_capability(
                               "Several Msg fields make a sequence: a UTime after each "
                               "is the gap before the next (the interval if none); "
                               "Int is then the number of rounds."),
+                TLVSpec(type_id=8,  name="Char",  required=False, meta=28,
+                        description="Char[name]: a name for this timer. A request with the "
+                                    "name of one still running replaces it, and Cancel "
+                                    "takes the name."),
             ],
             notes="Timer agent must be running: python3 -m umm.modules.timer --port 5300",
         ),
@@ -733,8 +737,11 @@ TIMER_CAPABILITY = make_capability(
             response_subtype = None,
             description      = "Cancel a previously registered timer.",
             input_tlvs  = [
-                TLVSpec(type_id=2, name="Int", required=True,
-                        description="reg_id of the timer to cancel."),
+                TLVSpec(type_id=2, name="Int", required=False,
+                        description="The timer's reference, from Confirmed."),
+                TLVSpec(type_id=8, name="Char", required=False, meta=28,
+                        description="Or Char[name]: the name it was requested with. "
+                                    "Not an error if none is running."),
             ],
         ),
         SubtypeSpec(
@@ -752,6 +759,8 @@ TIMER_CAPABILITY = make_capability(
                         description="Correlation ID: globally unique reference to the "
                                     "original Request (router.agent.msg_id). "
                                     "Use to match this response to your request."),
+                TLVSpec(type_id=8,  name="Char",   required=False, meta=28,
+                        description="Char[name]: the timer's name, if it has one."),
             ],
         ),
         SubtypeSpec(
@@ -1037,6 +1046,22 @@ SUPERVISOR_CAPABILITY = make_capability(
                         TLVSpec(type_id=2, name="Int",  description="Request id."),
                         TLVSpec(type_id=2, name="Int",  description="Result code."),
                         TLVSpec(type_id=8, name="Char", description="The end of runumm's output."),
+                    ]),
+        SubtypeSpec(subtype=116, name="NodeKeep", direction="in",
+                    response_subtype=115,
+                    description="Give an agent messages to be sent each time it starts: "
+                                "kept in [startup.NAME] of its machine's umm.local.conf, in "
+                                "place of the same messages there.",
+                    input_tlvs=[
+                        TLVSpec(type_id=8, name="Char", description="Node name; empty: "
+                                "the node running that agent."),
+                        TLVSpec(type_id=8, name="Char", description="Agent."),
+                        TLVSpec(type_id=8, name="Char", description="A message, as the send "
+                                "tool takes it; repeat for more."),
+                        TLVSpec(type_id=2, name="Int",  description="Request id."),
+                        TLVSpec(type_id=2, name="Int",  required=False,
+                                description="A subtype whose lines these also replace; "
+                                            "repeat for more."),
                     ]),
         SubtypeSpec(subtype=-112, name="NodeChanged", direction="out",
                     description="An agent on a machine changed state.",

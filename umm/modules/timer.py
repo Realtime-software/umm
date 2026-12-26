@@ -49,6 +49,18 @@ mtype=MT_TIMER, subtype=ST_CONFIRMED (103), or an error on subtype=ST_ERROR (104
 Cancel a timer by sending mtype=MT_TIMER, subtype=ST_CANCEL (102) with TLVInt
 containing the reference number.
 
+A named timer: Char[name] in the request gives it a name, and there is one
+timer to a name.  A request with the name of one still running replaces it,
+so sending it again starts its time again; and Cancel takes the name, from
+any agent, with no reference to keep.  Cancelling a name that is not running
+is not an error: it may just have gone off.
+
+    Timer,Request Char[name] "camera-1/finish" UTime 30 Int 1 Msg{Recorder,Stop}
+    Timer,Cancel  Char[name] "camera-1/finish"
+
+Names are shared by everyone who uses this timer: begin them with whose they
+are.
+
 Run standalone::
 
     python -m umm.modules.timer --router localhost --port 5000
@@ -104,7 +116,7 @@ from ..core.messages import MType, SType, UMMMsg, UTime, UMM_VERSION_STR, DEFAUL
 from ..core.registry import registry
 from ..core.meta import (UTIME_META_START, UTIME_META_NEXT_PERIOD, INT_META_DAYS,
                          INT_META_NEXT_PERIOD, INT_META_COUNT, INT_META_WEEKS,
-                         INT_META_MONTHS, INT_META_YEARS)
+                         INT_META_MONTHS, INT_META_YEARS, CHAR_META_NAME)
 
 # Int[unit] N: every N of these by this machine's clock and calendar
 CALENDAR_UNITS = {INT_META_DAYS: 'days', INT_META_NEXT_PERIOD: 'days',
@@ -129,6 +141,7 @@ RELATIVE_TIME = 1_000_000_000   # ~ year 2001; anything before this = relative
 
 MAX_TIMERS    = 256
 MAX_STEPS     = 64     # messages in one sequence
+MAX_NAME      = 200    # characters in a timer's name
 LATE_GRACE    = 2.0    # a start this late still goes now, not a period on
 
 
@@ -207,6 +220,7 @@ class TimerEntry:
     anchor:       float = 0.0    # with days: the first round's start; each is counted from it
     k:            int = 0        # with days: rounds since the anchor
     same:         Optional[tuple] = None  # with an absolute start: what makes a request the same
+    name:         str = ''       # Char[name]: one timer to a name
 
     @property
     def interval(self) -> float:
@@ -318,6 +332,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         unit         = 'days'
         period       = 0.0                  # UTime[next-period]: start to start
         fixed        = False                # the start is a moment, not "from now"
+        name         = ''                   # Char[name]
 
         if not msg.tdata.value:
             self._send_error("Empty timer request", msg)
@@ -363,6 +378,12 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             elif int_handler and tlv.type_id == TLV_INT and tlv.meta in (0, INT_META_COUNT):
                 count     = struct.unpack('!i', tlv.value)[0]
                 got_count = True
+
+            elif tlv.type_id == TLV_STRING and tlv.meta == CHAR_META_NAME:
+                name = self._name_of(tlv)
+                if not name or len(name) > MAX_NAME:
+                    self._send_error(f"A timer's Char[name] is 1 to {MAX_NAME} characters", msg)
+                    return
 
             elif tlv.type_id == TLV_MSG:
                 # Nested message spec: mtype(4) subtype(4) channel(2) flags(2) [TData]
@@ -476,7 +497,7 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         # fixed start: "in 5 s" sent twice is two different times.
         same = None
         if fixed:
-            same = (round(anchor, 3), count, days, unit, tuple(
+            same = (name, round(anchor, 3), count, days, unit, tuple(
                 (st.msg_mtype, st.msg_subtype, st.msg_channel, st.msg_flags, st.msg_tlvs,
                  round(st.gap, 3)) for st in steps))
         # A round this same request has already sent is not sent again, even
@@ -507,9 +528,14 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         if dup is not None:
             self.log_info("Timer request the same as timer %d, which is still running: "
                           "not added again", dup)
-            self._confirm(dup, msg)
+            self._confirm(dup, msg, name)
             return
+        replaced = None
         with self._timers_lock:
+            if name:
+                # in the one step, so there are never two, nor a moment with none
+                old = next((r for r, e in self._timers.items() if e.name == name), None)
+                replaced = self._timers.pop(old) if old is not None else None
             self._timers[ref] = TimerEntry(
                 ref         = ref,
                 next_fire   = start_time,
@@ -523,11 +549,21 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 anchor      = anchor,
                 k           = k,
                 same        = same,
+                name        = name,
             )
         self._wake.set()
         now = time.time()
         delay_s = max(0.0, start_time - now)
         count_str = '∞' if count <= 0 else str(count)
+        if replaced is not None:
+            who = (replaced.req_origin_router, replaced.req_origin_id)
+            if who != (msg.origin.router, msg.origin.id):
+                # two projects using one name, perhaps: say so
+                self.log_warn("Timer '%s' (%d), requested by agent %d.%d, replaced by "
+                              "agent %d.%d's request", name, replaced.ref, *who,
+                              msg.origin.router, msg.origin.id)
+            else:
+                self.log_info("Timer '%s' (%d) replaced", name, replaced.ref)
         if len(steps) == 1:
             self.log_info("Timer %d scheduled: fires in %.1fs, interval=%.1fs, count=%s, ch=%d flags=0x%x",
                           ref, delay_s, round_time, count_str, steps[0].msg_channel,
@@ -537,10 +573,14 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                           "%.1fs, rounds=%s", ref, len(steps), round_time,
                           ', '.join(f'{s.gap:g}' for s in steps), delay_s, count_str)
 
-        self._confirm(ref, msg)
+        self._confirm(ref, msg, name)
 
-    def _confirm(self, ref: int, msg: UMMMsg) -> None:
-        """TimerConfirmed: the reference, and which request it answers."""
+    @staticmethod
+    def _name_of(tlv: TLV) -> str:
+        return tlv.value.rstrip(b'\x00').decode('utf-8', 'replace').strip()
+
+    def _confirm(self, ref: int, msg: UMMMsg, name: str = '') -> None:
+        """TimerConfirmed: the reference, which request it answers, and its name."""
         # Send confirmation: subtype=ST_CONFIRMED, Int(ref), MsgRef(origin+msg_id)
         # MsgRef is globally unique — identifies the exact request message
         # across all agents/routers, not just within this agent's session.
@@ -555,12 +595,14 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     msg.origin.id,
                     msg.msg_id,
                 ),
+                *([TLV(type_id=TLV_STRING, meta=CHAR_META_NAME,
+                       value=name.encode('utf-8') + b'\x00')] if name else []),
             ], channel=reply_channel(msg, 2))
 
     def _on_cancel(self, msg: UMMMsg) -> None:
         """Cancel a scheduled timer.
 
-        Accepts either TLV_INT(ref) or TLV_MSGREF(req_msg_id) to identify
+        Accepts TLV_INT(ref), Char[name] or TLV_MSGREF(req_msg_id) to identify
         the timer.  TLV_MSGREF allows cancelling before the confirmation
         has been received (i.e. by the original request msg_id).
         """
@@ -570,17 +612,26 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         tlvs = decode_all(msg.tdata.value)
         ref = None
         req_msg_id = None
+        name = ''
         for tlv in tlvs:
             if tlv.type_id == TLV_INT and ref is None:
                 ref = struct.unpack('!i', tlv.value)[0]
             elif tlv.type_id == TLV_MSGREF and len(tlv.value) >= 12:
                 req_msg_id = struct.unpack('!I', tlv.value[8:12])[0]
+            elif tlv.type_id == TLV_STRING and tlv.meta == CHAR_META_NAME:
+                name = self._name_of(tlv)
         with self._timers_lock:
             cancelled_ref   = None
             cancelled_entry = None
             if ref is not None and ref in self._timers:
                 cancelled_entry = self._timers.pop(ref)
                 cancelled_ref   = ref
+            elif name and ref is None:
+                for r, entry in list(self._timers.items()):
+                    if entry.name == name:
+                        cancelled_entry = self._timers.pop(r)
+                        cancelled_ref   = r
+                        break
             elif req_msg_id is not None:
                 # Cancel by original request msg_id — useful before confirmation
                 for r, entry in list(self._timers.items()):
@@ -621,6 +672,10 @@ class TimerModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 self.log_info("Timer %d cancelled", cancelled_ref)
                 note = f"Timer {cancelled_ref} cancelled"
             self._send_confirmed_msg(note, msg, extra_tlvs=extra)
+        elif name and ref is None:
+            # it may have gone off a moment ago: what was asked for is so
+            self.log_debug("Cancel: no timer named '%s' is running", name)
+            self._send_confirmed_msg(f"No timer named '{name}' is running", msg)
         else:
             self.log_warn("Cancel: ref=%s req_msg_id=%s not found", ref, req_msg_id)
             self._send_error(f"No timer with ref={ref} or req_msg_id={req_msg_id}", msg)

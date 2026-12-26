@@ -25,9 +25,36 @@ UMM Manager Guide, section 1.4, has the details.
   also shows the sound level. If the microphone fails, the video goes on
   without it and the microphone is tried again. On a Mac or Linux; not yet
   on Windows. A program that reads Segments sees no change unless it is on.
+- The Camera and Observer tabs save what you change, so the agents start with
+  it next time: in umm.local.conf, on the computer the agent runs on. New:
+  runumm keep NAME 'MESSAGE', the message NodeKeep (12,116) and, for panels,
+  ctx.keep().
+- A camera started at the moment its tab opened could say there was no camera.
+- The Camera tab has proper lists of the cameras and microphones it found,
+  and no longer puts back the old settings while you are changing them.
 - The viewer keeps closer to live with an H.264 camera, about a second and
   a half behind: if it falls further back it plays a little faster until it
   has caught up.
+- An observer for cameras (media/camera/observer.py, mtype 5513, group
+  observer): says when something moves in a camera's picture, or in areas of
+  it you draw on its tab, and when there is a sound above a level: Started
+  and Ended messages, and Lost when a camera goes missing. It works with JPEG
+  and H.264. It only reports: a state machine, a relay rule or any agent
+  decides what to do.
+- Named timers: Char[name] in a timer request names the timer. The same name
+  again replaces it and starts its time again, and Timer,Cancel takes the
+  name, so nothing has to keep the timer's number. Requests without a name
+  work as before. The timer's tab has a box for the name.
+- A state machine file (.fsm) can send a timer request, with Msg{...}, so a
+  state can have a timeout; and it takes messages and fields by name, such as
+  Timer,Request and Int[index]. A line it cannot read is now an error with
+  its line number: a RCV_MSG or SND_MSG not written in numbers used to be
+  ignored without a word.
+- A state machine with SUBSCRIPTIONS per-state could miss a message when two
+  conditions differed only in the field they looked at.
+- The startup messages of an agent added while UMM is running are sent when
+  it starts. The supervisor used to refuse them until UMM was restarted,
+  because it had not read the new agent's names.
 - The times in a camera's H.264 Segments were wrong after the first (they
   ran 16 times too fast). The viewer does not use them, so nothing showed.
 - The Agents page shows whether a group of messages only (such as

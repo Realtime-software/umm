@@ -1361,8 +1361,9 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     # The radio transcriber needs Whisper, which setup whisper keeps in a
     # Python of its own in the home folder, shared by every copy of UMM.  A
     # new copy with no python = for it finds that one by itself.  The
-    # microphone, camera and video agents use it too: it has PyAV and numpy.
-    for aname in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT, VIDEO_AGENT):
+    # microphone, camera, video and observer agents use it too: it has PyAV and numpy.
+    for aname in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT, VIDEO_AGENT,
+                  OBSERVER_AGENT):
         a = cfg.agents.get(aname)
         if a and not a.python and _whisper_venv_python().exists():
             a.python = str(_whisper_venv_python())
@@ -3766,6 +3767,104 @@ def cmd_set(cfg: Config, words: List[str]) -> int:
     return r
 
 
+def _with_startup_lines(text: str, name: str, drop: set, new: List[str],
+                        others: List[str]) -> str:
+    """TEXT (a config file) with NEW in [startup.NAME]: they take the place
+    of the lines in DROP; its other lines and comments stay.  Without that
+    section one is added, with OTHERS (the lines of umm.conf's, which it
+    replaces whole) and NEW."""
+    head_ = ('startup', name.lower())
+    lines = text.splitlines()
+    if head_ not in _message_sections(text)[1]:
+        return '\n'.join(lines + ([''] if lines and lines[-1].strip() else [])
+                         + [f'[startup.{name}]'] + others + new) + '\n'
+    out: List[str] = []
+    inside = done = False
+    end = 0                                  # just after the section's last line
+    for line in lines:
+        stripped = line.strip()
+        m = _MSG_SECTION.match(stripped)
+        if m or (stripped.startswith('[') and stripped.endswith(']') and not line[:1].isspace()):
+            inside = bool(m) and (m.group(1), m.group(2).lower()) == head_
+        elif inside and _strip_comment(stripped) in drop:
+            if not done:
+                out += new
+                end, done = len(out), True
+            continue
+        out.append(line)
+        if inside and stripped:
+            end = len(out)
+    if not done:
+        out[end:end] = new
+    return '\n'.join(out) + '\n'
+
+
+def cmd_keep(cfg: Config, name: Optional[str], extra: List[str]) -> int:
+    """runumm keep NAME [--instead N,N] MESSAGE ...: messages for agent NAME
+    each time it starts, in its [startup.NAME] section of umm.local.conf.
+    They replace the lines there that are the same messages (and the
+    subtypes given with --instead); any others stay.  An agent's tab on the
+    agents page does it through the supervisor when its settings change."""
+    from umm.tools.send import parse_message
+    import contextlib, io
+    instead: set = set()
+    words = list(extra)
+    if '--instead' in words:
+        at = words.index('--instead')
+        try:
+            instead = {int(n) for n in words[at + 1].split(',')}
+        except (IndexError, ValueError):
+            err("--instead takes subtype numbers: --instead 101,102")
+            return 2
+        del words[at:at + 2]
+    if not name or not words:
+        err("runumm keep NAME [--instead N,N] 'MESSAGE' ...")
+        return 2
+    agent = cfg.agents.get(name) or next(
+        (a for a in cfg.agents.values() if a.display_name.lower() == name.lower()), None)
+    if agent is None:
+        err(f"{name!r} is not an agent here")
+        return 1
+
+    def number(line: str):
+        with contextlib.redirect_stdout(io.StringIO()):
+            return parse_message(line)[:2]
+    numbers = set()
+    for w in words:
+        # one line of the file, which reads back as it was given
+        if len(w.splitlines()) != 1 or '\0' in w or w != _strip_comment(w.strip()) \
+                or w[:1] in ('[', ';', '#') or _strip_comment(w + ' #') != w:   # (an open quote)
+            err(f"{w!r} is not one message")
+            return 1
+        try:
+            numbers.add(number(w))
+        except Exception as exc:
+            err(f"{w!r}: {exc}")
+            return 1
+    if len({mt for mt, _ in numbers}) != 1:
+        err("Give messages of one mtype, the agent's own")
+        return 1
+    mtype = next(iter(numbers))[0]
+    if agent.agent_type and mtype != agent.agent_type:
+        err(f"{agent.name}'s mtype is {agent.agent_type}, not {mtype}")
+        return 1
+    replaced = numbers | {(mtype, st) for st in instead}
+    drop, others = set(), []
+    for _, line in cfg.message_sections.get(('startup', agent.name.lower()), ('', []))[1]:
+        try:
+            same = number(line) in replaced
+        except Exception:
+            same = False                     # not understood: leave it
+        if same:
+            drop.add(line)
+        else:
+            others.append(line)
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    return _write_local_checked(cfg, _with_startup_lines(text, agent.name, drop, words, others),
+                                f"Kept for {agent.display_name}'s next start")
+
+
 COPY_NAME = re.compile(r'^[a-z][a-z0-9-]{0,40}$')
 
 
@@ -4566,6 +4665,7 @@ WHISPER_AGENT  = 'radio-transcriber'
 MIC_AGENT      = 'radio-mic'           # uses the same Python (PyAV, numpy)
 CAMERA_AGENT   = 'camera'              # and the camera (PyAV)
 VIDEO_AGENT    = 'video'               # and the video agent (PyAV, numpy)
+OBSERVER_AGENT = 'observer'            # and the cameras' observer (the same)
 WHISPER_PYTHON = ((3, 9), (3, 14))          # versions with every package it needs
 
 
@@ -5569,7 +5669,7 @@ def _cmd_agent_help(args, p) -> None:
 
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
-            'mode', 'console-password', 'set', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u',
+            'mode', 'console-password', 'set', 'keep', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u',
             'print', 'manager']
 
 
@@ -6123,6 +6223,11 @@ Commands:
                       SECTION.KEY (agent.bridge-pi.options); KEY= removes it.
                       Saved only if it reads and brings no new errors; the
                       old file is kept as umm.local.conf.bak
+  keep NAME [--instead N,N] 'MESSAGE' ...
+                      Send agent NAME these messages each time it starts: in
+                      its [startup.NAME] section of umm.local.conf, in place
+                      of the same messages there (--instead: and of these
+                      subtypes).  The agents page keeps settings this way
   copy SOURCE NAME MTYPE [--group G]
                       Another copy of an agent (a second timer, umm_cmd) under
                       its own name and mtype, in umm.local.conf; copy --remove
@@ -6262,7 +6367,7 @@ This machine's own settings (router_id, a bridge address, ...):
                    choices=['start','stop','restart','status','agents',
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
-                            'mode','console-password','set','copy','nodes','needs',
+                            'mode','console-password','set','keep','copy','nodes','needs',
                             'library','wrap','u','print','manager','umm-manager'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
@@ -6292,7 +6397,7 @@ This machine's own settings (router_id, a bridge address, ...):
         return
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
-                                           'console-password', 'set', 'copy', 'needs',
+                                           'console-password', 'set', 'keep', 'copy', 'needs',
                                            'library', 'wrap', 'u', 'print'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
@@ -6335,6 +6440,8 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_console_password(cfg, args.target, extra_args))
     if args.command == 'set':
         sys.exit(cmd_set(cfg, ([args.target] if args.target else []) + extra_args))
+    if args.command == 'keep':
+        sys.exit(cmd_keep(cfg, args.target, extra_args))
     if args.command == 'copy':
         sys.exit(cmd_copy(cfg, args.target, extra_args))
 

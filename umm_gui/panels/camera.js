@@ -56,9 +56,9 @@
       // ── settings ──────────────────────────────────────────────────────────
       const set = h(`<div class="card wide"><h3>Settings</h3>
         <p class="d">Change them while it runs, and it reopens the camera with them. Test is a moving test picture that needs no camera.</p>
-        <datalist id="cam-devs"></datalist><datalist id="cam-mics"></datalist>
         <div class="fr">
-          <div class="field" style="flex:3"><label for="kd">Camera</label><input id="kd" class="mono" list="cam-devs" placeholder="default"></div>
+          <div class="field" style="flex:3"><label for="kd">Camera</label><select id="kd"></select>
+            <input id="kd-other" class="mono" aria-label="The camera's name" placeholder="its name" style="display:none;margin-top:4px"></div>
           <div class="field"><label for="kw">Width</label><select id="kw">${WIDTHS.map(w => `<option value="${w}">${w}</option>`).join('')}</select></div>
           <div class="field"><label for="kf">Frames a second</label><input id="kf" class="mono" type="number" min="1" max="30"></div>
           <div class="field"><label for="kq">JPEG quality</label><input id="kq" class="mono" type="number" min="1" max="100"></div>
@@ -75,40 +75,61 @@
         <div class="fr hv">
           <div class="field"><label for="ka">Sound</label><select id="ka"><option value="">No sound</option>
             <option value="1">With sound</option></select></div>
-          <div class="field mv" style="flex:3"><label for="km">Microphone</label><input id="km" class="mono" list="cam-mics" placeholder="default"></div>
+          <div class="field mv" style="flex:3"><label for="km">Microphone</label><select id="km"></select>
+            <input id="km-other" class="mono" aria-label="The microphone's name" placeholder="its name" style="display:none;margin-top:4px"></div>
         </div>
         <div class="br"><button class="btn p save">Change the settings</button><span class="res"></span></div>
+        <p class="hint unsent" style="display:none">Not in use yet: press Change the settings.</p>
         <div class="line keep" style="white-space:pre-wrap"></div>
-        <p class="hint">The settings last until the agent restarts. To keep them, put the lines above in umm.local.conf:
-        they replace the ones in umm.conf. Add a Camera,Start line to start it every time.</p></div>`);
+        <p class="hint">Change the settings also saves them, in umm.local.conf on the computer the camera agent runs on, so it
+        starts with them next time. To have the camera start by itself as well, add a Camera,Start line under these there.</p></div>`);
       cards.appendChild(set);
       const f = id => set.querySelector(id);
       const q = v => '"' + String(v).replace(/"/g, '%22') + '"';
+      // The camera and the microphone are chosen from a list of what the camera
+      // agent found, with a box for a name that is not in it.
+      const OTHER = '\u0001other';
+      let dirty = false;      // changed here, and not sent yet: leave it alone
+      function choices(id, found, words, now) {
+        const sel = f(id), names = ['default', ...found.filter(n => n !== 'default' && n !== 'test'), 'test'];
+        const keep = now ?? sel.value;
+        if (keep && keep !== OTHER && !names.includes(keep)) names.splice(1, 0, keep);
+        const list = JSON.stringify(names);
+        if (sel.dataset.list !== list) {      // only when it differs: it may be open
+          sel.replaceChildren(...names.map(n => new Option(words[n] || n, n)), new Option('Another, by name…', OTHER));
+          sel.dataset.list = list;
+        }
+        sel.value = keep || 'default';
+      }
+      const chosen = id => f(id).value === OTHER ? f(id + '-other').value.trim() : f(id).value;
+      function lists(all) {
+        choices('#kd', cameras, {default: 'The default camera', test: 'Test picture (no camera)'},
+                all ? settings.device || 'default' : null);
+        choices('#km', mics, {default: 'The default microphone', test: 'Test sound (a beep each second)'},
+                all ? settings.mic || 'default' : null);
+      }
       function fill() {
-        f('#kd').value = settings.device || 'default';
+        lists(true);
         const w = String(settings.width ?? 1280);
         if (![...f('#kw').options].some(o => o.value === w)) f('#kw').append(new Option(w, w));
         f('#kw').value = w;
         f('#kf').value = settings.fps ?? 10; f('#kq').value = settings.quality ?? 75;
         f('#kn').value = settings.camera ?? 1;
         f('#kc').value = settings.codec || 'jpeg'; f('#ks').value = settings.segment ?? 1000;
-        f('#kb').value = settings.bitrate ?? 1500; f('#ka').value = settings.sound ? '1' : ''; f('#km').value = settings.mic || 'default'; codecShow();
-        set.querySelector('#cam-mics').innerHTML = ['default', 'test', ...mics]
-          .map(c => `<option value="${esc(c)}"></option>`).join('');
-        set.querySelector('#cam-devs').innerHTML = ['default', 'test', ...cameras]
-          .map(c => `<option value="${esc(c)}"></option>`).join('');
+        f('#kb').value = settings.bitrate ?? 1500; f('#ka').value = settings.sound ? '1' : ''; codecShow();
         keepLine();
       }
       function line() {
         const v = id => f(id).value.trim();
         let s = `Camera,Settings Int[width] ${v('#kw')} Int[fps] ${v('#kf')} Int[quality] ${v('#kq')}`;
-        if (v('#kd') && v('#kd') !== 'default') s += ` Char[device] ${q(v('#kd'))}`;
+        const device = chosen('#kd') || 'default';
+        if (device !== 'default' || (settings.device || 'default') !== 'default') s += ` Char[device] ${q(device)}`;
         if (v('#kn') && v('#kn') !== '1') s += ` Int[camera] ${v('#kn')}`;
         if (v('#kc') === 'h264') s += ` Char[codec] "h264" Int[duration-ms] ${v('#ks')} Int[bitrate] ${v('#kb')}`;
         else if (settings.codec === 'h264') s += ` Char[codec] "jpeg"`;
         if (v('#kc') === 'h264' && (v('#ka') || settings.sound)) {
           s += ` Bool[sound] ${v('#ka') ? 'true' : 'false'}`;
-          const mic = v('#km') || 'default';
+          const mic = chosen('#km') || 'default';
           if (mic !== 'default' || (settings.mic || 'default') !== 'default') s += ` Char[mic] ${q(mic)}`;
         }
         return s;
@@ -117,11 +138,21 @@
         const h264 = f('#kc').value === 'h264';
         set.querySelectorAll('.hv').forEach(x => x.style.display = h264 ? '' : 'none');
         set.querySelector('.mv').style.display = f('#ka').value ? '' : 'none';
+        for (const id of ['#kd', '#km']) f(id + '-other').style.display = f(id).value === OTHER ? '' : 'none';
+        set.querySelector('.unsent').style.display = dirty ? '' : 'none';
       }
       function keepLine() { set.querySelector('.keep').textContent = `[startup.camera]\n${line()}`; }
-      set.addEventListener('input', () => { codecShow(); keepLine(); });
-      set.addEventListener('change', () => { codecShow(); keepLine(); });
-      f('.save').onclick = async () => ctx.result(set.querySelector('.res'), await ctx.send(line()));
+      const changed = () => { dirty = true; codecShow(); keepLine(); };
+      set.addEventListener('input', changed);
+      set.addEventListener('change', changed);
+      f('.save').onclick = async () => {
+        const asked = line(), answer = await ctx.send(asked);
+        dirty = !(answer && answer.ok); codecShow();
+        ctx.result(set.querySelector('.res'), answer);
+        if (!answer.ok) return;
+        const kept = await ctx.keep([104], [asked]);
+        ctx.result(set.querySelector('.res'), kept.ok ? {ok: true, msg: `changed, and ${kept.msg}`} : kept);
+      };
 
       // ── what it says ──────────────────────────────────────────────────────
       ctx.subscribe(M, 106, [], msg => {
@@ -144,7 +175,7 @@
               : 'Sound on, but completely silent: check that the microphone is not muted, and that UMM is allowed to use it.')
           : snd.state === 'starting' ? 'Opening the microphone…'
           : snd.why ? `No sound: ${snd.why}` : '';
-        if (first || !set.contains(document.activeElement)) fill();
+        if (first || (!dirty && !set.contains(document.activeElement))) fill(); else lists(false);
       }).then(() => ctx.send(`${M},105`));
       // ask again now and then while it runs, for its rate
       const timer = setInterval(() => {

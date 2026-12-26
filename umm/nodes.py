@@ -12,6 +12,8 @@ UMM/design/UMM_Nodes_Design.md):
     (12, 113)  NodeRestart  as NodeStart
     (12, 114)  NodeReport   Char node  Int request  JSON (its agents' states)
     (12, 115)  NodeResult   Char node  Int request  Int code  Char text
+    (12, 116)  NodeKeep     Char node  Char name  Char line ...
+                            Int request  Int subtype ...
     (12,-112)  NodeChanged  Char node  Char name  Char state  Char why
                             Char display_name
     (12,-113)  NodeHello    Char node  Char release  Char host
@@ -20,6 +22,11 @@ NodeStart names an agent or group in *that node's* configuration: the node
 decides what the name means, so a sender cannot make it run anything else.
 The node does it by running runumm (umm_ctl.py), the one place that knows
 how to start an agent, one order at a time.
+
+NodeKeep gives an agent the messages it is to be sent each time it starts:
+the node writes them in [startup.NAME] of its umm.local.conf (runumm keep), in
+place of the same messages there and of the subtypes named.  With no node, any
+node running an agent that attached under that name does it; others say nothing.
 
 ``NodeService`` is the supervisor's side; ``ask`` and ``discover`` are
 runumm's (``runumm --node pi status``, ``runumm nodes``).
@@ -56,6 +63,7 @@ ST_NODE_STOP    = 112
 ST_NODE_RESTART = 113
 ST_NODE_REPORT  = 114      # replies are positive, as UMM's others are
 ST_NODE_RESULT  = 115
+ST_NODE_KEEP    = 116      # replied to with a NodeResult
 # Before 1.3.9 the replies were -110 and -111.  runumm and the Manager still
 # listen for those, so a machine that has not been updated is still seen.
 ST_OLD_NODE_REPORT = -110
@@ -70,6 +78,9 @@ SUBTYPE_OF = {v: k for k, v in ACTIONS.items()}
 CODE_REFUSED = -1     # not a name it knows, a foreground agent, itself ...
 CODE_BUSY    = -2     # another order is still running on that node
 CODE_TIMEOUT = -3     # runumm did not finish in time
+
+KEEP_LINES, KEEP_CHARS = 100, 2000     # the most a NodeKeep may leave
+KEEP_WAIT = 20.0                       # s to wait for another order to finish
 
 NODE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
 AGENT_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
@@ -174,6 +185,8 @@ class NodeService:
         self._running = False
         self._cfg = None
         self._cfg_stamp = None
+        # called with an agent's display name when its startup lines change
+        self.kept: Optional[Callable[[str], None]] = None
         self._ctl_mod = None
         self.own_name: Optional[str] = None     # this supervisor's agent name
         # main or node-only: a node-only supervisor sends startup messages
@@ -223,6 +236,7 @@ class NodeService:
         c.register(MT_NODES, ST_NODE_STATUS, self._on_status, channel=0)
         for sub in ACTIONS:
             c.register(MT_NODES, sub, self._on_action, channel=0)
+        c.register(MT_NODES, ST_NODE_KEEP, self._on_keep, channel=0)
         # what runs on the other nodes, for startup messages
         c.register(MT_NODES, ST_NODE_HELLO, self._on_hello, channel=0)   # SERVICE, or APP from older nodes
         self._running = True
@@ -374,6 +388,72 @@ class NodeService:
             self._result(req, CODE_REFUSED, f"{action} {name}: {exc}", ch)
         finally:
             self._busy.release()
+
+    # -- keep: an agent's settings, for its next start -------------------------
+
+    def _on_keep(self, msg) -> None:
+        strs, ints, _ = fields(msg)
+        if len(strs) < 3 or not ints:
+            return
+        node, name = strs[0], strs[1].split('@')[0].strip()    # NAME@identity
+        if node and not same_node(node, self.node):
+            return
+        threading.Thread(target=self._keep, name='node-keep', daemon=True,
+                         args=(node, name, strs[2:], ints[0], ints[1:],
+                               self._reply_channel(msg, 1))).start()
+
+    def keep_refusal(self, lines: List[str]) -> Optional[str]:
+        """Why these lines are not kept for a sender, or None.  The
+        supervisor will send them as itself, so nobody may leave it a message
+        that [permissions] guards more closely than NodeKeep, nor one for
+        UMM's own services (mtypes below 100)."""
+        from .tools.send import _setup_names, parse_message
+        if len(lines) > KEEP_LINES or any(len(l) > KEEP_CHARS for l in lines):
+            return "too much to keep"
+        cfg = self.config()
+        _setup_names()
+        for line in lines:
+            try:
+                mt, st = parse_message(line)[:2]
+            except Exception as exc:
+                return f"{line!r}: {exc}"
+            if mt < 100:
+                return f"mtype {mt} is one of UMM's own services"
+            perms = cfg.permissions
+            if cfg.mode == 'restricted' and perms is not None:
+                from .core.permissions import RANK
+                if RANK[perms.required(mt, st)] > RANK[perms.required(MT_NODES, ST_NODE_KEEP)]:
+                    return (f"[permissions] guards {mt},{st} more closely than "
+                            f"{MT_NODES},{ST_NODE_KEEP}")
+        return None
+
+    def _keep(self, node: str, name: str, lines: List[str], req: int,
+              subtypes: List[int], ch: int) -> None:
+        try:
+            agent = next((a for a in self.config().agents.values()
+                          if name.lower() in (a.name.lower(), a.display_name.lower())), None)
+            if not node and (agent is None or not self.runs_here(name)):
+                return                       # another node's
+            why = (f"{name!r} is not an agent on {self.node}" if agent is None
+                   else self.keep_refusal(lines))
+            if why:
+                self._result(req, CODE_REFUSED, why, ch)
+                return
+            if not self._busy.acquire(timeout=KEEP_WAIT):
+                self._result(req, CODE_BUSY, f"{self.node} is busy with another order; try again", ch)
+                return
+            try:
+                code, text = self.run_runumm(
+                    ['keep', agent.name]
+                    + (['--instead', ','.join(map(str, subtypes))] if subtypes else []) + lines)
+                if code == 0 and self.kept:
+                    self.kept(agent.display_name)
+            finally:
+                self._busy.release()
+            self._result(req, code, text, ch)
+        except Exception as exc:
+            logger.warning("Settings for %s not kept: %s", name, exc)
+            self._result(req, CODE_REFUSED, f"keep {name}: {exc}", ch)
 
     def run_runumm(self, args: List[str], timeout: float = RUN_TIMEOUT) -> Tuple[int, str]:
         ctl = Path(self._ctl().__file__).resolve()

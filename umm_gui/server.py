@@ -403,6 +403,9 @@ def build_tlvs(specs: list) -> bytes:
             import contextlib, io
             with contextlib.redirect_stdout(io.StringIO()):     # send prints as it parses
                 value_bytes = parse_inner(val_text)
+        elif spec.get("exact"):
+            # A Char as it is: from_text would take the quotes off its ends
+            value_bytes = val_text.encode() + b'\x00'
         elif handler and val_text:
             try:
                 value_bytes = handler.pack(handler.from_text(val_text))

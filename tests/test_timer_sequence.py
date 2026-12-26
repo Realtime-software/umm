@@ -300,6 +300,68 @@ class TimerSequenceTest(unittest.TestCase):
         time.sleep(0.4)
         self.assertEqual(len(self.got), n)
 
+    # -- named timers --------------------------------------------------------
+
+    def cancel(self, fields):
+        self.agent.send(mtype=2, subtype=102, tlvs=send.parse_message('Timer,Cancel ' + fields)[2])
+
+    def test_the_same_name_again_starts_the_time_again(self):
+        self.request('Char[name] "a" UTime 0.5 Int 1 Msg{20,1}')
+        time.sleep(0.3)
+        self.request('Char[name] "a" UTime 0.5 Int 1 Msg{20,2}')     # t0 is now this one's
+        self.assertTimes(self.collect(0.9), [(2, 0.5)])
+
+    def test_two_names_are_two_timers(self):
+        self.request('Char[name] "a" UTime 0.3 Int 1 Msg{20,1}')
+        self.request('Char[name] "b" UTime 0.3 Int 1 Msg{20,2}')
+        self.assertEqual(sorted(s for s, _ in self.collect(0.6)), [1, 2])
+
+    def test_the_same_fixed_start_under_two_names_is_two_timers(self):
+        at = time.time() + 0.5
+        self.request(f'Char[name] "a" UTime[start] {at} Int 1 Msg{{20,1}}')
+        self.request(f'Char[name] "b" UTime[start] {at} Int 1 Msg{{20,1}}')
+        self.assertEqual([s for s, _ in self.collect(0.9)], [1, 1])
+
+    def test_cancel_by_name(self):
+        self.request('Char[name] "a" UTime 0.1 Int 0 Msg{20,1}')
+        self.request('Char[name] "b" UTime 0.4 Int 1 Msg{20,2}')
+        time.sleep(0.25)
+        self.cancel('Char[name] "a"')
+        time.sleep(0.1)
+        n = sum(s == 1 for s, _ in self.got)
+        self.assertGreater(n, 0)
+        time.sleep(0.4)
+        self.assertEqual(sum(s == 1 for s, _ in self.got), n)
+        self.assertEqual(sum(s == 2 for s, _ in self.got), 1)         # b was left alone
+        self.assertEqual(self.errors, [])
+
+    def test_cancelling_a_name_that_is_not_running_is_not_an_error(self):
+        self.cancel('Char[name] "nobody"')
+        time.sleep(0.4)
+        self.assertEqual(self.errors, [])
+
+    def test_a_name_that_has_gone_off_can_be_used_again(self):
+        self.request('Char[name] "a" UTime 0.2 Int 1 Msg{20,1}')
+        time.sleep(0.4)
+        self.request('Char[name] "a" UTime 0.2 Int 1 Msg{20,2}')
+        self.assertEqual([s for s, _ in self.collect(0.4)], [1, 2])
+
+    def test_a_bad_request_leaves_the_running_one(self):
+        self.request('Char[name] "a" UTime 0.5 Int 1 Msg{20,1}')
+        time.sleep(0.1)
+        self.request('Char[name] "a" Int 1 Msg{20,2}')                # no time
+        time.sleep(0.7)
+        self.assertEqual([s for s, _ in self.got], [1])
+        self.assertEqual(len(self.errors), 1)
+
+    def test_an_empty_name(self):
+        self.refused('Char[name] "" UTime 0.1 Int 1 Msg{20,1}', 'Char[name] is 1 to')
+
+    def test_a_char_with_no_name_field_is_ignored_as_before(self):
+        self.request('Char "a" UTime 0.3 Int 1 Msg{20,1}')
+        self.request('Char "a" UTime 0.3 Int 1 Msg{20,2}')
+        self.assertEqual(sorted(s for s, _ in self.collect(0.6)), [1, 2])
+
     # -- refused -------------------------------------------------------------
 
     def refused(self, fields, text):

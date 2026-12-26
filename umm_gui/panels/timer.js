@@ -6,7 +6,7 @@ UMM.panel({
   handles: [101, 102],
   render(ctx) {
     const {el, agent, h, esc} = ctx;
-    const T = agent.mtype;
+    const T = agent.mtype, NAME = 28;        // Char[name]
     el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
       <p class="sub">Sends messages later: once, again and again, as a sequence, or every day at the same
       time. Times are seconds from now, or a time on this computer's clock such as <code>21:00</code>,
@@ -27,6 +27,8 @@ UMM.panel({
           <option value="days">Every day, or every few days</option></select></div>
         <div class="field rv" hidden><label for="trv">Every</label><input id="trv" class="mono" value="1"></div>
         <div class="field rc" hidden><label for="trc">Times (0 = until cancelled)</label><input id="trc" class="mono" value="0"></div>
+        <div class="field"><label for="tn">Name (optional)</label><input id="tn" placeholder="home/lights-off"
+          title="One timer to a name: a new request with the same name replaces the one running, and any agent can cancel it by name"></div>
       </div>
       <div class="line"></div>
       <div class="br"><button class="btn p go">Send to the timer</button><span class="res"></span></div></div>`);
@@ -50,13 +52,16 @@ UMM.panel({
       if (rep.value === 'days' && when.value === 'in') { when.value = 'at'; whenV.value = '21:00'; }
       update();
     };
+    const quoted = v => '"' + v.replace(/"/g, '') + '"';
     const q = v => /\s/.test(v.trim()) ? `"${v.trim()}"` : v.trim();
     function build() {
       const rows = [...msgs.children].map(r => ({m: r.querySelector('.m').value.trim(), g: r.querySelector('.g').value.trim()}));
       if (rows.some(r => !r.m)) return {err: 'Write each message, or remove the empty one'};
       const seq = rows.length > 1;
       if (seq && rep.value === 'days') return {err: 'Every day repeats one message: remove the others, or repeat every so many seconds'};
-      const parts = [`${T},101`, `UTime[start] ${q(whenV.value)}`];
+      const parts = [`${T},101`], name = later.querySelector('#tn').value.trim();
+      if (name) parts.push(`Char[name] ${quoted(name)}`);
+      parts.push(`UTime[start] ${q(whenV.value)}`);
       if (rep.value === 'once') parts.push('Int 1');
       else if (rep.value === 'secs') { if (!seq) parts.push(`UTime ${repV.value.trim()}`); parts.push(`Int ${repC.value.trim() || 0}`); }
       else parts.push(`Int[days] ${repV.value.trim() || 1}`, `Int ${repC.value.trim() || 0}`);
@@ -135,8 +140,8 @@ UMM.panel({
 
     // ── the timers set from this page ───────────────────────────────────────
     const mine = h(`<div class="card wide"><h3>Timers set from this page</h3>
-      <table class="tbl"><thead><tr><th>Ref</th><th>Request</th><th></th></tr></thead><tbody>
-      <tr class="none"><td colspan="3" class="hint">None yet. The timer answers each request with a reference, which cancels it.</td></tr>
+      <table class="tbl"><thead><tr><th>Ref</th><th>Name</th><th>Request</th><th></th></tr></thead><tbody>
+      <tr class="none"><td colspan="4" class="hint">None yet. The timer answers each request with a reference, which cancels it.</td></tr>
       </tbody></table></div>`);
     cards.appendChild(mine);
     const body = mine.querySelector('tbody');
@@ -144,9 +149,12 @@ UMM.panel({
       const ref = msg.get('Int');
       if (ref === undefined) return;          // a cancel's confirmation: text, no reference
       const line = sentLines.shift() || '(set elsewhere)';
+      const name = msg.get('Char', NAME) || '';
+      if (name) [...body.rows].filter(r => r.dataset.name === name).forEach(r => r.remove());   // replaced
       const none = body.querySelector('.none'); if (none) none.remove();
-      const tr = h(`<tr><td class="mono">${esc(ref)}</td><td class="mono">${esc(line)}</td>
+      const tr = h(`<tr><td class="mono">${esc(ref)}</td><td>${esc(name)}</td><td class="mono">${esc(line)}</td>
         <td><button class="btn sm d">Cancel</button></td></tr>`);
+      tr.dataset.name = name;
       tr.querySelector('button').onclick = async () => {
         const r = await ctx.send(`${T},102 Int ${ref}`);
         if (r.ok) tr.remove(); else ctx.toast(r.msg, true);

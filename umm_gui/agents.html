@@ -184,6 +184,7 @@ document.addEventListener('focusin', e => {
    ctx gives:  el, agent {name, mtype, attach_id}, cap (or null),
      send(line)                 - a message as the send tool writes it;
                                   resolves to {ok, msg}
+     keep(subtypes, lines) -> Promise({ok, msg}): the agent's settings, for its next start
      sendFields(mtype, subtype, fields)
                                 - the same from fields, for bytes a line cannot
                                   hold: [{type_id, meta, value}], a Raw's in hex
@@ -567,6 +568,26 @@ function makeCtx(agent, el) {
       if (!connected) return false;
       wsSend({action: 'send', mtype, subtype, tlvs: fields});
       return true;
+    },
+    // Keep settings for the agent's next start: the supervisor of the machine
+    // it runs on writes the lines in its umm.local.conf (NodeKeep, 12,116), in
+    // place of those of the given subtypes.  Resolves {ok, msg}.
+    keep(subtypes, lines) {
+      const id = 1 + Math.floor(Math.random() * 2147483646);
+      const int = v => ({type_id: 2, mword: 0, value: v}), text = v => ({type_id: 8, mword: 0, value: v, exact: true});
+      return new Promise(async resolve => {
+        await ctx.subscribe(12, 115, [], msg => {
+          const ints = msg.fields.filter(f => f.type === 'Int').map(f => Number(f.value));
+          if (ints[0] !== id) return;
+          const texts = msg.fields.filter(f => f.type === 'Char').map(f => unquote(f.value));
+          resolve(ints[1] === 0 ? {ok: true, msg: `saved on ${texts[0]}, for its next start`}
+                                : {ok: false, msg: `In use, but not saved: ${texts[1] || 'refused'}`});
+        });
+        if (!ctx.sendFields(12, 116, [text(''), text(agent.name), ...lines.map(text), int(id), ...subtypes.map(int)]))
+          return resolve({ok: false, msg: 'Not saved: not connected to the router'});
+        setTimeout(() => resolve({ok: false, msg: 'In use, but not saved: no supervisor answered for this agent. '
+          + 'If UMM was updated since it started, restart it.'}), 15000);
+      });
     },
     subscribe(mtype, subtype, criteria, callback) {
       return new Promise(resolve => {

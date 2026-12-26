@@ -651,6 +651,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._node_service.node_only = self.node_only
         self._node_service.also_here = lambda n: any(
             a.is_running for a in self._agents.values() if a.name.lower() == n.lower())
+        self._node_service.kept = self._kept
         self._node_service.start()
         # (from a thread: on_reconnect runs on the client's own event loop)
         self._client.on_reconnect = lambda: threading.Thread(
@@ -1140,6 +1141,17 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         cfg = umm_ctl.parse_config(conf, local if local.exists() else None)
         return {a.display_name: a.startup_messages for a in cfg.agents.values()
                 if a.startup_messages}
+
+    def _kept(self, name: str) -> None:
+        """An agent's startup lines were changed by NodeKeep: have them ready
+        for its next start.  It has the settings now, so they are not sent."""
+        lines = self._settings_lines().get(name, [])
+        if self._onattach is not None:
+            self._onattach.set_agent(name, lines)
+            self._onattach.start(listen=self.node_only)
+            logger.info("Startup messages for %s changed: %d", name, len(lines))
+        else:
+            self._reload(1)
 
     def _on_reload(self, msg) -> None:
         # Reload may name a node (runumm sends its own): then only that
