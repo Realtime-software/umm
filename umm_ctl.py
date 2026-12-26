@@ -608,6 +608,10 @@ class GroupDef:
             lines += [c for c in (_cancel_line(m.raw_line) for m in self.startup_messages) if c]
         return lines
 
+    def uses_relay(self) -> bool:
+        """Whether its start-up lines give rules to the relay agent."""
+        return any(_cancel_line(m.raw_line) for m in self.startup_messages)
+
 
 # ── config parser ─────────────────────────────────────────────────────────────
 
@@ -2374,7 +2378,7 @@ def _roll_logs(cfg: Config) -> None:
         link.unlink()
 
 
-def _send_startup_messages(cfg: Config, group_name: str) -> None:
+def _send_startup_messages(cfg: Config, group_name: str) -> bool:
     """Send any startup_msg entries defined in [group.<group_name>].
 
     Each startup_msg value is a line in the same syntax as the Send tool's
@@ -2395,10 +2399,10 @@ def _send_startup_messages(cfg: Config, group_name: str) -> None:
     """
     gdef = cfg.groups.get(group_name)
     if not gdef or not gdef.startup_messages:
-        return
+        return False
     if gdef.startup_delay > 0 and cfg.get_group(group_name):
         time.sleep(gdef.startup_delay)       # let the group's agents subscribe
-    _send_lines(cfg, group_name, [m.raw_line for m in gdef.startup_messages], 'Startup')
+    return _send_lines(cfg, group_name, [m.raw_line for m in gdef.startup_messages], 'Startup')
 
 
 def _all_groups(cfg: Config) -> List[str]:
@@ -2428,15 +2432,16 @@ def _cancel_line(line: str) -> Optional[str]:
     return f"{m.group(1)},{sub}" + line[m.end():]
 
 
-def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> None:
-    """Send lines in the send tool's syntax from a short-lived agent."""
+def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> bool:
+    """Send lines in the send tool's syntax from a short-lived agent.  False
+    if it could not reach the router."""
 
     try:
         from umm.agent import UMMAgent, UMMConnectionError
         from umm.tools.send import _handle_line, _setup_names
     except ImportError as exc:
         warn(f"Cannot send startup messages — UMM not importable: {exc}")
-        return
+        return False
 
     try:
         agent = UMMAgent(host=cfg.router, port=cfg.port,
@@ -2444,10 +2449,10 @@ def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> N
         if not agent.connect():
             warn(f"Could not connect to router — startup messages for "
                  f"group '{group_name}' not sent")
-            return
+            return False
     except UMMConnectionError as exc:
         warn(f"Could not connect to router: {exc} — startup messages not sent")
-        return
+        return False
 
     _setup_names(agent)                  # names, as in the send tool (Relay,RelayRequest)
     for line in lines:
@@ -2458,6 +2463,79 @@ def _send_lines(cfg: Config, group_name: str, lines: List[str], label: str) -> N
             warn(f"{label} message failed ({line!r}): {exc}")
 
     agent.disconnect()
+    return True
+
+
+RELAY_MODULE = 'umm.modules.relay'
+
+
+def _relay_answers(cfg: Config, wait: float = 3.0) -> bool:
+    """Whether a relay agent, on this machine or another on the same router,
+    answers a Status request (21,104 -> 21,105)."""
+    import threading
+    try:
+        from umm.agent import UMMAgent
+        agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-relay')
+        if not agent.connect():
+            return False
+        heard = threading.Event()
+        try:
+            agent.register(21, 105, lambda m: heard.set())
+            time.sleep(0.2)
+            until = time.monotonic() + wait
+            while not heard.is_set() and time.monotonic() < until:
+                agent.send(21, 104, [])      # again: it may only just be starting
+                heard.wait(1)
+        finally:
+            agent.disconnect()
+        return heard.is_set()
+    except Exception as exc:
+        warn(f"Could not ask for the relay agent: {exc}")
+        return False
+
+
+def _running_pids(cfg: Config, relays: bool) -> Dict[str, int]:
+    """The pids of this copy's router and, if asked, its relay agents: what a
+    group of messages needs to go on running for it to stay on."""
+    return {a.name: a.pid for a in cfg.agents.values()
+            if (a.is_router or (relays and a.module == RELAY_MODULE))
+            and a.status() == 'running'}
+
+
+def _groups_on(cfg: Config) -> dict:
+    try:
+        data = json.loads((cfg.pid_dir / 'message-groups.json').read_text(encoding='utf-8'))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _set_group_on(cfg: Config, name: str, on: bool) -> None:
+    """Note that a group of messages only was started, or stopped, here."""
+    data = _groups_on(cfg)
+    if on:
+        data[name] = _running_pids(cfg, cfg.groups[name].uses_relay())
+    elif data.pop(name, None) is None:
+        return
+    try:
+        cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+        (cfg.pid_dir / 'message-groups.json').write_text(json.dumps(data), encoding='utf-8')
+    except OSError as exc:
+        warn(f"Could not note that '{name}' is {'on' if on else 'off'}: {exc}")
+
+
+def _group_is_on(cfg: Config, name: str) -> bool:
+    """Whether a group of messages only is on: started here and not stopped,
+    with the router and relay it was sent to still running.  A relay that
+    stops forgets its rules, even if it is started again."""
+    pids = _groups_on(cfg).get(name)
+    if not isinstance(pids, dict):
+        return False
+    for agent, pid in pids.items():
+        a = cfg.agents.get(agent)
+        if a is None or a.status() != 'running' or a.pid != pid:
+            return False
+    return _port_open(cfg.router, cfg.port)
 
 
 def _reload_settings(cfg: Config) -> None:
@@ -2540,9 +2618,18 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
             err(f"UMM is not running: start it first ('runumm start'), "
                 f"then 'runumm start {target}'")
             return
+        if mgroup.uses_relay() and not _relay_answers(cfg):
+            relay = next((a.name for a in cfg.agents.values() if a.module == RELAY_MODULE), None)
+            err(f"'{target}' was not started: its rules are kept by the relay agent, "
+                f"which is not running.")
+            info(f"Start {relay or 'a relay agent'} first"
+                 + (f" ('runumm start {relay}')" if relay else '')
+                 + f", then start {target} again")
+            return
         head(f"Sending {target}")
         print()
-        _send_startup_messages(cfg, target)
+        if _send_startup_messages(cfg, target) and mgroup.stop_lines():
+            _set_group_on(cfg, target, True)     # with nothing to undo, it is not on or off
         print()
         return
 
@@ -2759,6 +2846,7 @@ def cmd_stop(cfg: Config, target: Optional[str], pm: ProcessManager) -> None:
                  f"no stop_msg lines and no relays")
         else:
             _send_stop_lines(cfg, mgroup, pm)
+        _set_group_on(cfg, target, False)
         print()
         return
 
@@ -2984,9 +3072,10 @@ def own_descriptions(cfg: Config) -> Dict[str, str]:
     return {k: v for k, v in own.items() if v}
 
 
-def _group_data(cfg: Config, name: str) -> dict:
+def _group_data(cfg: Config, name: str, with_state: bool = True) -> dict:
     gdef = cfg.groups.get(name)
-    return {'name': name, 'agents': [a.name for a in cfg.get_group(name)],
+    state = {'on': _group_is_on(cfg, name)} if with_state and _message_group(cfg, name) else {}
+    return {**state, 'name': name, 'agents': [a.name for a in cfg.get_group(name)],
             'description': gdef.description if gdef else '',
             'startup_messages': len(gdef.startup_messages) if gdef else 0,
             'stop_messages': len(gdef.stop_lines()) if gdef else 0}
@@ -3153,7 +3242,7 @@ def show_data(cfg: Config) -> dict:
                          'pid_dir': str(cfg.pid_dir), 'python': cfg.python},
             'mode': mode_data(cfg),
             'agents': agents,
-            'groups': [_group_data(cfg, g) for g in _all_groups(cfg)]}
+            'groups': [_group_data(cfg, g, with_state=False) for g in _all_groups(cfg)]}
 
 
 def validate_data(cfg: Config) -> dict:

@@ -8,6 +8,9 @@ they made.
 
 from __future__ import annotations
 
+import json
+import socket
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -98,6 +101,78 @@ class MessageGroupTest(unittest.TestCase):
         umm_ctl.cmd_start(self.cfg, 'rules', pm)          # port 1: no router there
         umm_ctl.cmd_stop(self.cfg, 'rules', pm)
         self.assertEqual(sent, [])
+
+
+ON_CONF = """
+[settings]
+router  = 127.0.0.1
+port    = {port}
+pid_dir = {tmp}/pids
+log_dir = {tmp}/logs
+
+[agent.router]
+module = umm.router
+options = --port {port}
+
+[agent.umm-relay]
+module = umm.modules.relay
+after  = manual
+
+[startup.rules]
+Relay,RelayRequest Msg{{2000,105}} Msg{{5100,103}}
+
+[startup.once]
+5100,103
+"""
+
+
+class OnOffTest(unittest.TestCase):
+    """A group of messages is on from its start to its stop, or until the
+    relay that keeps its rules, or the router, stops."""
+
+    def runumm(self, *args):
+        r = subprocess.run([sys.executable, str(ROOT / 'umm_ctl.py'), '--config', str(self.conf),
+                            '--no-local-conf', *args], cwd=ROOT, capture_output=True, text=True,
+                           timeout=60, stdin=subprocess.DEVNULL)
+        return r.stdout + r.stderr
+
+    def groups(self):
+        out = self.runumm('--json', 'status')
+        return {g['name']: g for g in json.loads(out)['groups']}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        with socket.socket() as s:
+            s.bind(('127.0.0.1', 0))
+            port = s.getsockname()[1]
+        self.conf = Path(tmp.name) / 'umm.conf'
+        self.conf.write_text(ON_CONF.format(port=port, tmp=Path(tmp.name).as_posix()),
+                             encoding='utf-8')
+        self.addCleanup(self.runumm, 'stop')
+
+    def test_on_and_off(self):
+        self.assertIs(self.groups()['rules']['on'], False)
+        self.runumm('start', 'router')
+        out = self.runumm('start', 'rules')                  # no relay to keep them
+        self.assertIn('was not started', out)
+        self.assertIn('runumm start umm-relay', out)
+        self.assertIs(self.groups()['rules']['on'], False)
+
+        self.runumm('start', 'umm-relay')
+        self.runumm('start', 'rules')
+        self.assertIs(self.groups()['rules']['on'], True)
+        self.runumm('stop', 'rules')
+        self.assertIs(self.groups()['rules']['on'], False)
+
+        self.runumm('start', 'rules')
+        self.runumm('restart', 'umm-relay')                  # it forgets its rules
+        self.assertIs(self.groups()['rules']['on'], False)
+
+        out = self.runumm('start', 'once')                   # nothing to undo: never on
+        self.assertIn('Startup: 5100,103', out)
+        self.assertIs(self.groups()['once']['on'], False)
+        self.assertNotIn('on', self.groups().get('umm-relay', {}))
 
 
 SECTIONS_CONF = """

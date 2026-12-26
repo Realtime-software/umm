@@ -10,6 +10,16 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Next release
+
+- The Agents page shows whether a group of messages only (such as
+  chess-lights and chess-speech) is on: a green dot and Stop group when it
+  is, Start group when it is not. It goes off by itself when the router or
+  this machine's relay agent stops, as the rules are lost with it.
+- Starting such a group when no relay agent is running says so and sends
+  nothing. Before, the rules were sent to nobody and reported as sent.
+
+
 ## 1.8.1 - 24 December 2026
 
 - The Manager and runumm nodes no longer warn when the same agent runs on

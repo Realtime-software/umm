@@ -1107,7 +1107,7 @@ function cardsFor(agents, groupList) {
   // a group of messages only ([group.NAME] with startup_msg, no agents): a card
   // of its own, whose Start group sends its lines and Stop group undoes them
   const msgs = groupList.filter(g => !g.agents.length && g.startup_messages)
-    .map(g => ({name: g.name, about: groupAbout(g), agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0}))
+    .map(g => ({name: g.name, about: groupAbout(g), agents: [], msgs: true, nstart: g.startup_messages, nstop: g.stop_messages || 0, on: g.on}))
     .sort((a, b) => a.name.localeCompare(b.name));
   // core, then the tools used most (the parser, send), then the rest; or the
   // order the cards have been dragged into
@@ -1194,17 +1194,19 @@ const DEMO_PAGES = [
   {groups: ['feed'], path: '/feed', label: 'Feeds page'},
 ];
 const demoPage = groups => DEMO_PAGES.find(d => (groups || []).some(g => d.groups.includes(g))) || null;
-// A group of messages only has nothing running to show: both buttons, always.
+// A group of messages only: on once its lines are sent, until it is stopped or
+// the relay or router they went to stops.  An older release on another machine
+// does not say which, so both buttons.
 function msgCard(g, enabled, node) {
   const dn = node ? ` data-node="${esc(node)}"` : '', off = !enabled || busy() ? 'disabled' : '';
   const n = (k, w) => `${k} message${k === 1 ? '' : 's'}${w}`;
   return `<div class="card" data-card="${esc(g.name)}"><div class="card-h">
-    ${GRIP(g.name)}<div class="dot stopped"></div><h2>${esc(title(g.name))}</h2><span class="n">messages only</span>
+    ${GRIP(g.name)}<div class="dot ${g.on ? 'running' : 'stopped'}"></div><h2>${esc(title(g.name))}</h2><span class="n">messages only${g.on ? ' &middot; on' : g.on === false ? ' &middot; off' : ''}</span>
     <div class="grow"></div>
-    <button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${off}
-      title="Sends its [startup.${esc(g.name)}] lines">Start group</button>
-    <button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${off}
-      title="Sends its stop lines and cancels the rules it made">Stop group</button>
+    ${g.on ? '' : `<button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${off}
+      title="Sends its [startup.${esc(g.name)}] lines">Start group</button>`}
+    ${g.on === false ? '' : `<button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${off}
+      title="Sends its stop lines and cancels the rules it made">Stop group</button>`}
     </div>${g.about ? `<p class="about">${esc(g.about)}</p>` : ''}<p class="hint" style="margin:8px 0 0">No agents: Start group sends ${n(g.nstart, '')}${g.nstop
       ? `; Stop group sends ${g.nstop} that undo ${g.nstart === 1 ? 'it' : 'them'}` : ''}. ${enabled ? '' : 'UMM must be running to hear them.'}</p></div>`;
 }

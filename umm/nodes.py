@@ -284,6 +284,7 @@ class NodeService:
                             'agents': g['agents'] + (core if g['name'] == 'core' else []),
                             'startup_messages': g.get('startup_messages', 0),
                             'stop_messages': g.get('stop_messages', 0),
+                            **({'on': g['on']} if 'on' in g else {}),
                             **({'description': own['group.' + g['name']]}
                                if own.get('group.' + g['name']) else {})}
                            for g in data.get('groups', [])]}
