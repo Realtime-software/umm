@@ -95,6 +95,14 @@ UMM Manager Guide, section 1.4, has the details.
 - Fixed: a state machine added its subscriptions again each time the router
   restarted, until no more were allowed (64), and could ignore the first
   message after a restart, taking it for a repeat.
+- Record a camera (group recording): the new camera recorder (mtype 5514)
+  records when it is told to, from its tab or by message, starting a few
+  seconds before. A database agent of its own (camera-database, 5515) keeps
+  the recordings, a week or 10 GB of them, and the viewer lists and plays
+  them, with their sound, or saves one as an MP4 file. The camera must send
+  H.264.
+- database.conf: create_tables = yes, index = COLUMNS, and a path in the home
+  folder (~/).
 
 
 ## 1.8.1 - 24 December 2026

@@ -192,6 +192,7 @@ class TableSpec:
     keep_secs:  Optional[float] = None    # keep: the oldest rows beyond any
     keep_bytes: Optional[int]   = None    # of these are deleted
     keep_rows:  Optional[int]   = None
+    index:      List[str] = field(default_factory=list)
 
     def set_keep(self, text: str) -> None:
         """keep = 7 days, 20 GB, 100000 rows (any of them)"""
@@ -243,6 +244,7 @@ class DatabaseConfig:
         self.path     = path
         self.backend  = 'sqlite'
         self.db_path  = 'umm_data.db'   # sqlite
+        self.create   = False           # make missing tables each time it starts
         self.host     = 'localhost'
         self.port     = 5432
         self.name     = 'ummdb'
@@ -312,6 +314,7 @@ class DatabaseConfig:
             db = cfg['database']
             self.backend  = db.get('backend',  'sqlite').lower().strip()
             self.db_path  = db.get('path',     'umm_data.db')
+            self.create   = db.getboolean('create_tables', False)
             self.host     = db.get('host',     'localhost')
             self.port     = db.getint('port',  5432)
             self.name     = db.get('name',     'ummdb')
@@ -360,6 +363,10 @@ class DatabaseConfig:
             )
             if sec.get('keep'):
                 spec.set_keep(sec['keep'])
+            spec.index = [c.strip() for c in (sec.get('index') or '').split(',') if c.strip()]
+            unknown = set(spec.index) - {c.col_name for c in columns}
+            if unknown:
+                raise ValueError(f"[{section}] index: no column called {', '.join(sorted(unknown))}")
             self.tables.append(spec)
 
         logger.info("Config loaded: backend=%s, %d table(s)", self.backend, len(self.tables))
@@ -375,6 +382,11 @@ class _BackendBase:
 
     def quoted(self, name: str) -> str:
         return name
+
+    def ensure_index(self, spec: 'TableSpec') -> None:
+        """index = camera, number: makes a Query that tests those columns quick."""
+        self.change(f"CREATE INDEX IF NOT EXISTS {spec.table_name}_index ON "
+                    f"{spec.table_name} ({', '.join(spec.index)})")
 
     def rows(self, sql: str, values: List[Any] = ()) -> List[tuple]:
         """The rows a SELECT gives."""
@@ -425,7 +437,11 @@ class _SQLiteBackend(_BackendBase):
         self._lock = threading.Lock()
 
     def connect(self) -> None:
+        import os
         import sqlite3
+        if self._path.startswith('~'):              # a folder in the home folder is made
+            self._path = os.path.expanduser(self._path)
+            os.makedirs(os.path.dirname(self._path), exist_ok=True)
         self._conn = sqlite3.connect(self._path, check_same_thread=False)
         logger.info("SQLite connected: %s", self._path)
 
@@ -520,6 +536,14 @@ class _MySQLBackend(_BackendBase):
 
     def quoted(self, name: str) -> str:
         return f'`{name}`'
+
+    def ensure_index(self, spec: 'TableSpec') -> None:
+        try:                                        # MySQL has no IF NOT EXISTS here
+            self.change(f"CREATE INDEX {spec.table_name}_index ON {self.quoted(spec.table_name)} "
+                        f"({', '.join(self.quoted(c) for c in spec.index)})")
+        except Exception as exc:
+            if getattr(exc, 'errno', None) != 1061:         # it is there already
+                raise
 
     def __init__(self, host: str, port: int, name: str,
                  user: str, password: str) -> None:
@@ -779,6 +803,9 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         if self.create_tables:
             self.make_tables()
             return
+        if self._config.create:
+            for spec in self._config.tables:
+                self._make_table(spec)
 
         if not self._client.connect():
             raise RuntimeError("Database agent: could not connect to router")
@@ -837,6 +864,11 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         logger.info("Database agent running (backend=%s)", self._config.backend)
         self._client.run()
 
+    def _make_table(self, spec: TableSpec) -> None:
+        self._backend.ensure_table(spec)
+        if spec.index:
+            self._backend.ensure_index(spec)
+
     def make_tables(self) -> int:
         """CREATE TABLE IF NOT EXISTS for each mapping, then close.
         Returns the number of tables that could not be created."""
@@ -844,7 +876,7 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         try:
             for spec in self._config.tables:
                 try:
-                    self._backend.ensure_table(spec)
+                    self._make_table(spec)
                     print(f"Table ready: {spec.table_name}")
                 except Exception as exc:
                     failed += 1

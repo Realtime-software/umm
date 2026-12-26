@@ -19,7 +19,7 @@ any of them by name wherever it is):
                 109 Segment      Int[index] camera  Int[seq]  UTime[start]
                                  Int[duration-ms]  Int[width]  Int[height]
                                  Char[codec] h264  Char[mime]  Raw[init]  Raw[video]
-  5511 CameraViewer   listens only: its mtype names it
+  5511 CameraViewer   sends nothing but questions to the database: its mtype names it
 
 In JPEG mode (Char[codec] jpeg, the default) the camera sends Frames: each
 Raw[image] is one whole JPEG picture, which any program can show or save as
@@ -41,6 +41,9 @@ from media.radio.common import fields, Outbox, INT, CHAR, RAW, UTIME   # noqa: F
 MT_CAMERA  = 5510
 MT_VIEWER  = 5511            # the viewer sends nothing: its mtype only names it
 MT_OBSERVER = 5513           # observer.py says what its messages are
+MT_RECORDER = 5514           # recorder.py
+MT_DATABASE = 5515           # the recordings' own database agent (umm/modules/database.py,
+                             # with camera_database.conf)
 
 FRAME         = 101
 START         = 102
@@ -69,6 +72,16 @@ ENDED         = 113
 LOST          = 114
 BACK          = 115
 
+# CameraRecorder (5514)
+RECORD        = 101
+REC_STOP      = 102
+REC_SETTINGS  = 103
+REC_STATUS    = 104
+REC_STATE     = 105
+RECORDING     = 106
+RECORDED      = 107
+REC_SEGMENT   = 108
+
 # Application meta words (named in media/camera/camera.conf [meta] and
 # project.conf).  Int[seq], Int[duration-ms], Char[codec], Char[state] and
 # Char[device] are the radio example's, the same words for the same things.
@@ -96,6 +109,10 @@ META_Y         = 1215   # Int: its top edge
 META_ACROSS    = 1216   # Int: its width
 META_DOWN      = 1217   # Int: its height
 META_ACTIVE    = 1218   # Int: how many triggers are going on the camera
+# the recorder's; Int[number], Int[pre], Int[minutes], Char[cause] and Char[why]
+# are the radio example's, and Int[position-ms] is the video agent's
+META_POSITION  = 1209   # Int: how far into the recording
+META_KB        = 1219   # Int: its size, in thousands of bytes
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,
@@ -169,3 +186,75 @@ def segment_specs():
         T(1, 'Raw', 'The video, with its sound if it has any: one MP4 fragment (moof, '
                     'mdat) from a keyframe.',
           meta=META_VIDEO)]
+
+
+# ── MP4: a recording's times ──────────────────────────────────────────────────
+
+def _boxes(data: bytes, i: int, end: int):
+    """(name, where its content starts, where it ends) of each box in data[i:end]."""
+    while i + 8 <= end:
+        size, body = int.from_bytes(data[i:i + 4], 'big'), i + 8
+        if size == 1:
+            size, body = int.from_bytes(data[i + 8:i + 16], 'big'), i + 16
+        if size < body - i:
+            return
+        yield data[i + 4:i + 8], body, min(i + size, end)
+        i += size
+
+
+def _inside(data: bytes, names: tuple, i: int = 0, end: int = None):
+    """The boxes found by going down through names."""
+    for name, a, b in _boxes(data, i, len(data) if end is None else end):
+        if name == names[0]:
+            if len(names) == 1:
+                yield a, b
+            else:
+                yield from _inside(data, names[1:], a, b)
+
+
+def mp4_scales(init: bytes) -> dict:
+    """{track number: (ticks a second, is it the picture)} from a start-up part."""
+    out = {}
+    for a, b in _inside(init, (b'moov', b'trak')):
+        number = scale = None
+        picture = False
+        for c, _ in _inside(init, (b'tkhd',), a, b):
+            c += 20 if init[c] else 12
+            number = int.from_bytes(init[c:c + 4], 'big')
+        for c, _ in _inside(init, (b'mdia', b'mdhd'), a, b):
+            c += 20 if init[c] else 12
+            scale = int.from_bytes(init[c:c + 4], 'big')
+        for c, _ in _inside(init, (b'mdia', b'hdlr'), a, b):
+            picture = init[c + 8:c + 12] == b'vide'
+        if number and scale:
+            out[number] = (scale, picture)
+    return out
+
+
+def _times(fragment: bytes):
+    """(track number, where its time is, how many bytes it has) for each track."""
+    for a, b in _inside(fragment, (b'moof', b'traf')):
+        track = next((int.from_bytes(fragment[c + 4:c + 8], 'big')
+                      for c, _ in _inside(fragment, (b'tfhd',), a, b)), None)
+        for c, _ in _inside(fragment, (b'tfdt',), a, b):
+            yield track, c + 4, 8 if fragment[c] else 4
+
+
+def mp4_time(init: bytes, fragment: bytes) -> float:
+    """When a fragment's picture starts, in seconds on its MP4's clock."""
+    scales = mp4_scales(init)
+    for track, i, n in _times(fragment):
+        scale, picture = scales.get(track, (0, False))
+        if picture:
+            return int.from_bytes(fragment[i:i + n], 'big') / scale
+    return 0.0
+
+
+def mp4_shift(init: bytes, fragment: bytes, seconds: float) -> bytes:
+    """The fragment, seconds earlier: a recording taken from the middle of what a
+    camera sends then starts at 0, as players expect."""
+    scales, out = mp4_scales(init), bytearray(fragment)
+    for track, i, n in _times(fragment):
+        t = int.from_bytes(fragment[i:i + n], 'big') - round(seconds * scales.get(track, (0,))[0])
+        out[i:i + n] = max(0, t).to_bytes(n, 'big')
+    return bytes(out)

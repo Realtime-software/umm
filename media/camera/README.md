@@ -13,7 +13,9 @@ save them, look for movement, or send one on when something happens.
 |---|---|---|
 | camera.py | 5510 Camera | Opens the camera when told to, and sends Frames (JPEG) or Segments (H.264) |
 | observer.py | 5513 Observer | Says when something moves in a camera's picture, or it hears a sound (group observer) |
-| viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page (it only listens) |
+| recorder.py | 5514 CameraRecorder | Records a camera when told to, from a few seconds before (group recording) |
+| (umm/modules/database.py) | 5515 CameraDatabase | Keeps the recordings, and deletes the oldest (group recording) |
+| viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page, and plays the recordings |
 
 They need PyAV, and sound and the observer need numpy: `./runumm setup
 whisper` installs both (with the radio's transcriber), and runumm gives the
@@ -152,6 +154,7 @@ their consent, even where filming them is not: check before leaving it on.
     http://localhost:8910/?camera=v1       video 1 (media/video)
     http://localhost:8910/frame.jpg        the latest JPEG picture
     http://localhost:8910/status           what it has, as JSON
+    http://localhost:8910/recordings       the recordings, to play or save as MP4
 
 To watch from another computer, give the viewer `--http-host 0.0.0.0` (in
 its section of umm.local.conf, `options = --quiet --http-host 0.0.0.0`), or
@@ -190,22 +193,22 @@ for just that, and start a timer for how long to go on recording:
     STATE RUNNING
         NEXT_STATE RECORDING
             RCV_MSG Observer,Started Int[index] 1
-            SND_MSG 5600,101
+            SND_MSG CameraRecorder,Record Int[index] 1 Char[cause] "movement"
     STATE RECORDING
         NEXT_STATE FINISHING
             RCV_MSG Observer,Ended Int[index] 1 Int[active] 0
-            SND_MSG Timer,Request Char[name] "camera-1/finish" UTime 30 Int 1 Msg{5600,103}
+            SND_MSG Timer,Request Char[name] "camera-1/finish" UTime 30 Int 1 Msg{5514,900 Int[index] 1}
     STATE FINISHING
         NEXT_STATE RECORDING
             RCV_MSG Observer,Started Int[index] 1
             SND_MSG Timer,Cancel Char[name] "camera-1/finish"
         NEXT_STATE RUNNING
-            RCV_MSG 5600,103
-            SND_MSG 5600,102
+            RCV_MSG 5514,900 Int[index] 1
+            SND_MSG CameraRecorder,Stop Int[index] 1
 
 Movement again while the timer runs cancels it, so an old timer never stops
-a recording that has started again.  (5600 stands for a recorder: 101 start,
-102 stop, 103 the time is up.)
+a recording that has started again.  (5514,900 is a message only this machine
+uses, for "the time is up".)  The recorder is the next section.
 
 Movement is measured as Video Recorder with Trigger does it: ten times a
 second, on a 64 x 48 grid, against a background that follows the picture over
@@ -217,6 +220,56 @@ must reach the trigger.  The sound level is the radio microphone's.
 It hears of what is in a Segment when the Segment ends, up to a second late;
 UTime[start] says when it happened.  1280 x 720 H.264 at 30 frames a second
 takes about a tenth of one core of a Mac, JPEG less.
+
+
+## The recorder
+
+    ./runumm start recording
+
+starts the recorder, the database agent that keeps the recordings, and the
+viewer.  The recorder decides nothing: it records when it is told to, from its
+tab or by a message, so whatever controls it can be changed without touching
+it.
+
+    ./runumm start send -- 'CameraRecorder,Record Int[index] 1 Char[cause] "movement"'
+    ./runumm start send -- 'CameraRecorder,Stop Int[index] 1'
+
+**The camera must send H.264** (Char[codec] "h264"); its sound is recorded too
+if it is on.  The recorder holds the last few seconds of every camera in
+memory, so a recording starts before what set it off: Int[pre] in Settings, 5
+seconds.  Record again while it records changes nothing, except that it takes
+back a Stop that has not happened yet.  With no Int[index], both are for every
+camera.
+
+    camera  ->  Segment  ->  recorder  ->  Segment (with the recording's number)
+                                              ->  camera-database  ->  a file
+    viewer  ->  Query    ->  camera-database  ->  Row  ->  viewer
+
+The recorder keeps nothing itself, and the viewer never opens the file, so
+each can be on a different computer, with bridges between.  The database is
+the ordinary database agent with media/camera/camera_database.conf.  It keeps
+the recordings in umm/Recordings in your home folder, and deletes the oldest
+beyond 7 days or 10 GB, whichever comes first: about 14 hours of recording at
+the usual 200 KB a second.  The file does not shrink, but its space is used
+again.  To change that, or the folder, edit camera_database.conf and restart
+camera-database.  On a Raspberry Pi use a USB drive, not the SD card.
+
+A few seconds after a recording starts, the recorder asks the database for
+it, and its tab says **Recordings are not being saved** if it is not there.
+
+| Message | When |
+|---|---|
+| 106 Recording | One has started: Int[index] the camera, Int[number], UTime[start], Char[cause], Char[area] |
+| 107 Recorded | It has ended: also Int[duration-ms], Int[kb] and Char[why] |
+
+Char[why] is stopped, off (the camera was turned off), lost (nothing came from
+it for 10 seconds), long (longer than Int[minutes], 10) or changed (the
+camera's settings).  After the last three it goes on by itself as another
+recording.
+
+The viewer's Recordings page lists them, newest first, and plays one with its
+sound; drag its bar to move about in it.  Save makes an MP4 file of it that
+plays anywhere.
 
 
 ## Messages
@@ -239,6 +292,13 @@ takes about a tenth of one core of a Mac, JPEG less.
                   111 Level  112 Started  113 Ended  114 Lost  115 Back
                   (their fields are at the top of observer.py)
 
+    5514 CameraRecorder
+                  101 Record  102 Stop  103 Settings  104 RecorderStatus
+                  105 RecorderState  106 Recording  107 Recorded  108 Segment
+                  (their fields are at the top of recorder.py)
+
+    5515 CameraDatabase   the database agent's: 104 Query, 105 QueryDone, 106 Row ...
+
 The field names are in media/camera/camera.conf and project.conf.  Watch
 the messages with the parser, or on the console (which shows a large Raw
 field as its size):
@@ -249,7 +309,6 @@ field as its size):
 ## Not yet
 
 - Sound on Windows.
-- Saving video: the radio's recorder saves audio; a camera recorder would
-  write Segments to MP4 files the same way.
+- Recording a camera that sends JPEG pictures.
 - A Raspberry Pi camera module (the ribbon-cable kind) is read through
   libcamera, not as /dev/video0; a USB camera on a Pi works as on Linux.
