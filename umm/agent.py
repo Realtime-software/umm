@@ -1476,8 +1476,9 @@ class UMMAgent:
         msg = self._make_msg(MType.UMM, UMMSubType.UNREGISTER,
                              reg_id=reg_id,
                              channel=reg.channel if reg else 1)
-        await self._write(msg)
+        # forgotten even when the router is away, or a reconnect would renew it
         self._registrations.pop(reg_id, None)
+        await self._write(msg)
 
     async def _async_detach(self) -> None:
         try:

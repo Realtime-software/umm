@@ -92,6 +92,9 @@ UMM Manager Guide, section 1.4, has the details.
   after the router had restarted.
 - Fixed: a UTime field with a fraction of a second was recorded in the
   database with the wrong time, up to 18 hours late. (received_at was right.)
+- Fixed: a state machine added its subscriptions again each time the router
+  restarted, until no more were allowed (64), and could ignore the first
+  message after a restart, taking it for a repeat.
 
 
 ## 1.8.1 - 24 December 2026

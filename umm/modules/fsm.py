@@ -600,20 +600,15 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self.register_version_handler(self._client, MT_FSM)
         self.register_shutdown_handler(self._client, MT_FSM)
 
-        # On reconnect, clear the reg_map and re-register everything for the
-        # current state.  The agent's built-in registration replay handles the
-        # infrastructure subscriptions (debug, version, shutdown); we only need
-        # to re-register the state-machine subscriptions which are managed
-        # outside of that mechanism.
+        # The agent framework renews every subscription itself, these too: to
+        # register them again would leave one more set at each reconnect.
+        # A new router numbers agents and messages from the start, so the last
+        # message of the old one must not make a new one look like a repeat.
         def _on_reconnect():
-            self._reg_map.clear()
-            self._prev_reg_ids.clear()
-            # The router lost all subscriptions on disconnect, so forget the
-            # active set — every subscription must be re-registered fresh.
-            self._sub_by_sig.clear()
-            self._register_state(self._current_tuple)
-            self.log_info("FSM re-registered subscriptions after reconnect "
-                          "(state: %s)", state_name_str(self._current_tuple))
+            self._last_origin = self._last_msg_id = None
+            self._register_state(self._current_tuple)    # adds only what is missing
+            self.log_info("FSM reconnected (state: %s)",
+                          state_name_str(self._current_tuple))
 
         self._client.on_reconnect = _on_reconnect
 
