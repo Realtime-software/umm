@@ -79,6 +79,19 @@ UMM Manager Guide, section 1.4, has the details.
   this machine's relay agent stops, as the rules are lost with it.
 - Starting such a group when no relay agent is running says so and sends
   nothing. Before, the rules were sent to nobody and reported as sent.
+- The database agent sends rows back when asked: Query (8,104) names a table
+  and, if you like, times, a limit and tests on fields; a Row comes for each,
+  then QueryDone. No SQL, and from any machine.
+- keep = 7 days, 20 GB in a table's section of database.conf deletes the
+  oldest rows beyond either. Nothing is deleted without it.
+- database.conf finds a field by its meta number or name (Raw[1208] or
+  Raw[video]), as well as the older match number, and message = Camera,Segment
+  can replace mtype and subtype. The agent's log says when nothing fills a
+  column.
+- Fixed: with --permanent, the database agent recorded each message twice
+  after the router had restarted.
+- Fixed: a UTime field with a fraction of a second was recorded in the
+  database with the wrong time, up to 18 hours late. (received_at was right.)
 
 
 ## 1.8.1 - 24 December 2026

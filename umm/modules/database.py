@@ -2,7 +2,7 @@
 umm.modules.database
 ====================
 Database agent — subscribes to UMM messages and writes rows to a relational
-database.  Write-only for now; query support is a future addition.
+database, sends rows back when asked (Query), and deletes old ones (keep).
 
 Supports multiple backends via a simple adapter interface:
   - sqlite   (built-in, zero install — default for demos)
@@ -39,15 +39,29 @@ Config file format — see database.conf for full annotated example::
         Float  -> value_celsius  REAL
         UShort -> alarm          INTEGER
 
-    # Use mword to distinguish multiple TLVs of the same type.
-    # mword values are arbitrary — the publisher and this config must agree.
-    [table.events]
-    mtype    = 200
-    subtype  = 1
+    # A number or a name in brackets says which field, when a message has
+    # several of one type: its meta word, as everywhere else in UMM.  (Some
+    # older publishers number their fields in the match word: that is found too.)
+    [table.video]
+    message  = Camera,Segment          # or mtype = 5510 and subtype = 109
+    keep     = 7 days, 20 GB           # delete the oldest beyond either
     columns =
-        Char[0]  -> event_type  TEXT     # first Char TLV (mword=0)
-        Char[1]  -> description TEXT     # second Char TLV (mword=1)
-        Int      -> severity    INTEGER
+        Int[camera]  -> camera  INTEGER
+        Int[seq]     -> seq     INTEGER
+        Raw[1208]    -> video   BLOB
+
+Reading rows back (mtype 8, or the agent's own)::
+
+    Query (104)     Char[table], and any of UTime[from], UTime[to] (when the
+                    row arrived; a small number is that many seconds ago),
+                    Int[limit] rows (100), Bool[newest] true for the last ones,
+                    Int[after-row] to go on from a row, Int[request] to know the
+                    answer by; and any field of the recorded message, as a
+                    test: Int[camera] 1, Int[seq] >= 500
+    Row (106)       one for each: Int[request], Char[table], Int[row],
+                    UTime[received], then the recorded message's fields
+    QueryDone (105) after them: Int[request], Int[rows] sent, Bool[more]
+    Failed (100)    Int[request], Char[text] why
 
 Auto-columns added to every table:
     id           INTEGER  PRIMARY KEY AUTOINCREMENT (or serial/bigserial)
@@ -60,8 +74,8 @@ TLV type names (case-insensitive):
     Raw, Int, UInt, Short, UShort, Float, Bool, Char, UTime,
     AttId, CoOrd, LogId, MsgRef, RouterId
     Plus any manufacturing types: Temperature, Pressure, ConveyorSpeed, …
-    For types with multiple instances: TypeName[mword] e.g. Char[0], Char[2]
-    Omitting [mword] matches the first TLV of that type found (any mword).
+    For types with multiple instances: TypeName[N] or TypeName[name]
+    Omitting the brackets matches the first TLV of that type not already used.
 """
 
 from __future__ import annotations
@@ -69,15 +83,17 @@ from __future__ import annotations
 import configparser
 import datetime
 import logging
+import queue
 import re
 import struct
 import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, UMMConnectionError
-from ..capability import CapabilityMixin, make_capability, SubtypeSpec
+from ..capability import CapabilityMixin, make_capability, SubtypeSpec, TLVSpec
 from ..core.messages import MType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
 from ..core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_FLOAT, \
@@ -93,6 +109,20 @@ MT_DATABASE = MType.DATABASE   # 8
 ST_RECORD_SAVED  = 101   # DB → bus: published after a successful INSERT
 ST_RECORD_ERROR  = 102   # DB → bus: published when an INSERT fails
 ST_SET_NOTIFY    = 103   # bus → DB: Bool(enable) — turn record notifications on/off
+ST_FAILED        = 100   # DB → asker: a Query refused, and why
+ST_QUERY         = 104   # bus → DB: send rows back
+ST_QUERY_DONE    = 105   # DB → asker: that was the last of them
+ST_ROW           = 106   # DB → asker: one row
+
+# Query's own fields (names in project.conf); any other field in a Query is a test
+META_TEXT = 11
+(META_TABLE, META_FROM, META_TO, META_LIMIT, META_ROW, META_NEWEST, META_ROWS,
+ META_MORE, META_RECEIVED, META_REQUEST, META_AFTER) = range(1230, 1241)
+QUERY_ROWS  = 100               # rows sent when a Query gives no limit
+QUERY_BYTES = 16 * 1024 * 1024  # and at most this much: the asker then goes on from there
+KEEP_EVERY  = 10.0              # seconds between looks for rows to delete
+KEEP_BATCH  = 500
+CHECK_ROWS  = 10                # rows after which a column nothing has filled is reported
 
 # ── TLV type-name → type_id mapping ──────────────────────────────────────────
 
@@ -138,13 +168,16 @@ class ColumnSpec:
     tlv_mword:   int          # mword to match; _SENTINEL_MWORD = any
     col_name:    str          # SQL column name
     sql_type:    str          # SQL type string (TEXT, INTEGER, REAL, …)
+    field:       str = ''     # as the config file writes it, e.g. Raw[video]
 
     def matches(self, tlv: TLV) -> bool:
         if tlv.type_id != self.tlv_type_id:
             return False
         if self.tlv_mword == _SENTINEL_MWORD:
             return True
-        return tlv.match == self.tlv_mword
+        # the meta word says what a field is; publishers older than meta
+        # words number their fields in the match word instead
+        return self.tlv_mword in (tlv.meta or tlv.match, tlv.match)
 
 
 # ── table spec ────────────────────────────────────────────────────────────────
@@ -156,6 +189,49 @@ class TableSpec:
     mtype:      int
     subtype:    int           # 0 = all subtypes
     columns:    List[ColumnSpec] = field(default_factory=list)
+    keep_secs:  Optional[float] = None    # keep: the oldest rows beyond any
+    keep_bytes: Optional[int]   = None    # of these are deleted
+    keep_rows:  Optional[int]   = None
+
+    def set_keep(self, text: str) -> None:
+        """keep = 7 days, 20 GB, 100000 rows (any of them)"""
+        for part in (x.strip() for x in text.split(',')):
+            m = re.fullmatch(r'(\d+(?:\.\d+)?)\s*([A-Za-z]+)', part)
+            unit = m.group(2).lower().rstrip('s') if m else ''
+            n = float(m.group(1)) if m else 0
+            if unit in _KEEP_TIMES and n > 0:
+                self.keep_secs = n * _KEEP_TIMES[unit]
+            elif unit in _KEEP_SIZES and n > 0:
+                self.keep_bytes = int(n * _KEEP_SIZES[unit])
+            elif unit == 'row' and n >= 1:
+                self.keep_rows = int(n)
+            else:
+                # not guessed at: this deletes things
+                raise ValueError(f"[table.{self.table_name}] keep = {text}: cannot read {part!r}; "
+                                 f"write it as 7 days, 12 hours, 500 MB, 20 GB or 100000 rows")
+
+    @property
+    def keeps(self) -> bool:
+        return bool(self.keep_secs or self.keep_bytes or self.keep_rows)
+
+
+_KEEP_TIMES = {'minute': 60, 'hour': 3600, 'day': 86400, 'week': 7 * 86400}
+_KEEP_SIZES = {'kb': 1000, 'mb': 1000 ** 2, 'gb': 1000 ** 3, 'tb': 1000 ** 4}
+
+
+def _names():
+    """The send tool, with the names files read: for names in the config."""
+    from ..tools import send
+    if not _names.ready:
+        import contextlib
+        import io
+        with contextlib.redirect_stdout(io.StringIO()):
+            send._setup_names()
+        _names.ready = True
+    return send
+
+
+_names.ready = False
 
 
 # ── config parser ─────────────────────────────────────────────────────────────
@@ -181,7 +257,7 @@ class DatabaseConfig:
     _COL_RE = re.compile(
         r'^\s*'
         r'(?P<type>\w+)'            # type name
-        r'(?:\[(?P<mword>\d+)\])?'  # optional [mword]
+        r'(?:\[(?P<mword>[\w-]+)\])?'  # optional [number or name]
         r'\s*->\s*'
         r'(?P<col>\w+)'             # column name
         r'\s+'
@@ -209,9 +285,20 @@ class DatabaseConfig:
                                m.group('type'), col_name)
                 return None
 
-        mword = int(mword_str) if mword_str is not None else _SENTINEL_MWORD
+        if mword_str is None:
+            mword = _SENTINEL_MWORD
+        elif mword_str.isdigit():
+            mword = int(mword_str)
+        else:
+            registry_ = _names().meta_registry
+            mword = next((n for n, name in registry_.entries_for_type(type_id)
+                          if name.lower() == mword_str.lower()), None)
+            if mword is None:
+                raise ValueError(f"column {col_name}: no {m.group('type')} field is called "
+                                 f"{mword_str!r}; use its number")
         return ColumnSpec(tlv_type_id=type_id, tlv_mword=mword,
-                          col_name=col_name, sql_type=sql_type)
+                          col_name=col_name, sql_type=sql_type,
+                          field=m.group('type') + (f'[{mword_str}]' if mword_str else ''))
 
     def _parse(self) -> None:
         cfg = configparser.ConfigParser(
@@ -238,8 +325,14 @@ class DatabaseConfig:
             sec = cfg[section]
 
             try:
-                mtype   = int(sec.get('mtype',   '0'))
-                subtype = int(sec.get('subtype', '0'))
+                if sec.get('message'):               # Camera,Segment
+                    import contextlib
+                    import io
+                    with contextlib.redirect_stdout(io.StringIO()):
+                        mtype, subtype = _names().parse_message(sec['message'].strip())[:2]
+                else:
+                    mtype   = int(sec.get('mtype',   '0'))
+                    subtype = int(sec.get('subtype', '0'))
             except ValueError as exc:
                 logger.error("Config error in [%s]: %s", section, exc)
                 continue
@@ -259,12 +352,15 @@ class DatabaseConfig:
                 logger.warning("[%s] has no valid column mappings — skipped", section)
                 continue
 
-            self.tables.append(TableSpec(
+            spec = TableSpec(
                 table_name=table_name,
                 mtype=mtype,
                 subtype=subtype,
                 columns=columns,
-            ))
+            )
+            if sec.get('keep'):
+                spec.set_keep(sec['keep'])
+            self.tables.append(spec)
 
         logger.info("Config loaded: backend=%s, %d table(s)", self.backend, len(self.tables))
 
@@ -273,6 +369,35 @@ class DatabaseConfig:
 
 class _BackendBase:
     """Minimal interface all backends must implement."""
+
+    MARK  = '%s'             # a value's place in a statement (written ? here)
+    BYTES = 'OCTET_LENGTH({})'   # how many bytes a text or binary column holds
+
+    def quoted(self, name: str) -> str:
+        return name
+
+    def rows(self, sql: str, values: List[Any] = ()) -> List[tuple]:
+        """The rows a SELECT gives."""
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(sql.replace('?', self.MARK), tuple(values))
+                return cur.fetchall()
+            finally:
+                cur.close()
+                self._conn.rollback()        # ends the read; nothing was changed
+
+    def change(self, sql: str, values: List[Any] = ()) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            try:
+                cur.execute(sql.replace('?', self.MARK), tuple(values))
+                self._conn.commit()
+            except Exception:
+                self._conn.rollback()
+                raise
+            finally:
+                cur.close()
 
     def connect(self) -> None:
         raise NotImplementedError
@@ -290,6 +415,9 @@ class _BackendBase:
 
 
 class _SQLiteBackend(_BackendBase):
+
+    MARK  = '?'
+    BYTES = 'LENGTH(CAST({} AS BLOB))'
 
     def __init__(self, path: str) -> None:
         self._path = path
@@ -390,6 +518,9 @@ class _PostgresBackend(_BackendBase):
 
 class _MySQLBackend(_BackendBase):
 
+    def quoted(self, name: str) -> str:
+        return f'`{name}`'
+
     def __init__(self, host: str, port: int, name: str,
                  user: str, password: str) -> None:
         self._host = host; self._port = port; self._name = name
@@ -481,9 +612,8 @@ def _extract_value(tlv: TLV) -> Any:
         if tid == 8:   return val.rstrip(b'\x00').decode('utf-8', errors='replace')  # Char
         if tid == 9:                                                # UTime
             if len(val) >= 8:
-                secs, ms = struct.unpack_from('!II', val)
-                ts = secs + ms / 1000.0
-                return datetime.datetime.utcfromtimestamp(ts).isoformat()
+                secs, ms = struct.unpack_from('!IH', val)
+                return _utc_text(secs + ms / 1000.0)
     except struct.error:
         pass
 
@@ -497,6 +627,33 @@ def _extract_value(tlv: TLV) -> Any:
 
     # Last resort: hex string
     return val.hex()
+
+
+def _utc_text(ts: float) -> str:
+    """A time as the UTime columns hold it: UTC, with no zone written."""
+    return (datetime.datetime(1970, 1, 1) + datetime.timedelta(seconds=round(ts, 3))).isoformat()
+
+
+def _timestamp(value: Any) -> float:
+    """A time read from the database, as seconds since 1970."""
+    if not isinstance(value, datetime.datetime):
+        value = datetime.datetime.fromisoformat(str(value))
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=datetime.timezone.utc)
+    return value.timestamp()
+
+
+def _make_tlv(type_id: int, value: Any, meta: int = 0) -> TLV:
+    """The field a column's value came from: _extract_value the other way."""
+    if isinstance(value, (memoryview, bytearray)):
+        value = bytes(value)
+    if type_id == TLV_UTIME:
+        value = _timestamp(value)
+    elif type_id == TLV_BOOL:
+        value = bool(value)
+    elif type_id == TLV_STRING:
+        value = str(value)
+    return TLV(type_id=type_id, value=registry.get_by_id(type_id).pack(value), meta=meta)
 
 
 # ── main module ───────────────────────────────────────────────────────────────
@@ -516,7 +673,8 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
     CAPABILITY = make_capability(
         what        = 'Database',
         mtype       = MT_DATABASE,
-        description = 'Subscribes to UMM messages and writes rows to a SQL database.',
+        description = 'Writes the messages it is told to into a SQL database, sends rows back '
+                      'when asked (Query), and deletes old ones.',
         subtypes    = [
             SubtypeSpec(subtype=101, name='RecordSaved', direction='out',
                         description='Published after a successful INSERT. '
@@ -530,6 +688,45 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
                         description='Enable/disable RecordSaved notifications. '
                                     'Bool(1=enable, 0=disable). '
                                     'Persists until changed or agent restarts.'),
+            SubtypeSpec(subtype=ST_QUERY, name='Query', direction='in',
+                        description='Send rows back: a Row for each, then QueryDone. Any field of '
+                                    'the recorded message may be added as a test, such as '
+                                    'Int[seq] >= 500.',
+                        input_tlvs=[
+                            TLVSpec(TLV_STRING, 'table', 'The table, as the config file names it.',
+                                    meta=META_TABLE),
+                            TLVSpec(TLV_UTIME, 'from', 'Rows that arrived at or after this; a '
+                                    'small number is that many seconds ago.', required=False,
+                                    meta=META_FROM),
+                            TLVSpec(TLV_UTIME, 'to', 'Rows that arrived before this.',
+                                    required=False, meta=META_TO),
+                            TLVSpec(TLV_INT, 'limit', f'The most rows to send ({QUERY_ROWS}).',
+                                    required=False, meta=META_LIMIT),
+                            TLVSpec(TLV_BOOL, 'newest', 'true: the last rows, not the first.',
+                                    required=False, meta=META_NEWEST),
+                            TLVSpec(TLV_INT, 'after-row', 'Go on after this row number.',
+                                    required=False, meta=META_AFTER),
+                            TLVSpec(TLV_INT, 'request', 'Sent back in the answer.',
+                                    required=False, meta=META_REQUEST)],
+                        response_subtype=ST_QUERY_DONE),
+            SubtypeSpec(subtype=ST_QUERY_DONE, name='QueryDone', direction='out',
+                        description='All the rows of a Query have been sent. more: there were '
+                                    'others; ask again with after-row.',
+                        output_tlvs=[TLVSpec(TLV_INT, 'request', 'The Query\'s.', meta=META_REQUEST),
+                                     TLVSpec(TLV_INT, 'rows', 'How many were sent.', meta=META_ROWS),
+                                     TLVSpec(TLV_BOOL, 'more', 'There are more.', meta=META_MORE)],
+                        responds_to=ST_QUERY),
+            SubtypeSpec(subtype=ST_ROW, name='Row', direction='out',
+                        description='One row, oldest first: then the recorded message\'s own fields.',
+                        output_tlvs=[TLVSpec(TLV_INT, 'request', 'The Query\'s.', meta=META_REQUEST),
+                                     TLVSpec(TLV_STRING, 'table', 'Its table.', meta=META_TABLE),
+                                     TLVSpec(TLV_INT, 'row', 'Its number.', meta=META_ROW),
+                                     TLVSpec(TLV_UTIME, 'received', 'When it arrived.',
+                                             meta=META_RECEIVED)]),
+            SubtypeSpec(subtype=ST_FAILED, name='Failed', direction='out',
+                        description='A Query was refused.',
+                        output_tlvs=[TLVSpec(TLV_INT, 'request', 'The Query\'s.', meta=META_REQUEST),
+                                     TLVSpec(TLV_STRING, 'text', 'Why.', meta=META_TEXT)]),
         ],
         author = 'Philip Braham',
         notes  = 'Configure subscriptions and column mappings in database.conf.',
@@ -563,6 +760,10 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
                                   flags         = AttachFlag.NORMAL)
         # Map table_name → TableSpec for quick lookup in callbacks
         self._table_map: Dict[str, TableSpec] = {}
+        self._queries: 'queue.Queue' = queue.Queue()
+        self._used: Dict[str, List[int]] = {}      # table with keep → [rows, bytes] now
+        self._used_lock = threading.Lock()
+        self._unfilled: Dict[str, list] = {}       # table → [rows seen, columns never filled]
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -605,6 +806,14 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
             subtype  = ST_SET_NOTIFY,
             callback = self._on_set_notify,
         )
+        self._client.register_request(
+            mtype    = MT_DATABASE,
+            subtype  = ST_QUERY,
+            callback = self._queries.put,
+        )
+        threading.Thread(target=self._answer_queries, daemon=True, name='db-query').start()
+        if any(spec.keeps for spec in self._config.tables):
+            threading.Thread(target=self._keep_loop, daemon=True, name='db-keep').start()
         logger.info("Notifications %s (use --notify to enable at startup, "
                     "or send SetNotify(103) to toggle)",
                     "ON" if self._notify else "OFF")
@@ -615,6 +824,7 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         for spec in self._config.tables:
             self._table_map[spec.table_name] = spec
 
+        for spec in self._config.tables:
             # Register the subscription for this (mtype, subtype)
             self._client.register(
                 mtype    = spec.mtype,
@@ -648,23 +858,9 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         return failed
 
     def _on_reconnect(self) -> None:
-        """Re-register all subscriptions after reconnecting to the router.
-
-        The router has been queuing messages for us (PERM_KEEP_CONN) and will
-        flush them once we send our final registration with LAST_REQUEST set.
-        The agent framework handles LAST_REQUEST automatically on the last
-        register() call — we just need to re-register everything.
-        """
-        logger.info("Database agent reconnected — re-registering %d subscription(s)",
-                    len(self._config.tables))
-        for spec in self._config.tables:
-            self._client.register(
-                mtype    = spec.mtype,
-                subtype  = spec.subtype if spec.subtype != 0 else 0,
-                callback = self._make_handler(spec),
-            )
-            logger.info("Re-subscribed: mtype=%d subtype=%d → table=%s",
-                        spec.mtype, spec.subtype, spec.table_name)
+        """The agent framework has renewed every subscription by now; to
+        register again here would record each message twice."""
+        logger.info("Database agent reconnected (%d table(s))", len(self._config.tables))
 
     def _on_shutdown_request(self) -> None:
         """Flush and close DB connection before exiting."""
@@ -776,6 +972,12 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
         try:
             self._backend.insert(spec.table_name, cols, values)
             insert_ok = True
+            used = self._used.get(spec.table_name)
+            if used is not None:
+                with self._used_lock:
+                    used[0] += 1
+                    used[1] += self._size_of(spec, values[4:])
+            self._check_filled(spec, values[4:], raw_tlvs)
             self.log_debug("Saved row to %s (mtype=%d subtype=%d)",
                           spec.table_name, msg.mtype, msg.subtype)
         except Exception as exc:
@@ -811,6 +1013,197 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
                 TLV(type_id=TLV_STRING, value=spec.table_name.encode() + b'\x00'),
                 TLV(type_id=TLV_STRING, value=str(insert_exc).encode() + b'\x00'),
             ])
+
+
+    def _check_filled(self, spec: TableSpec, values: List[Any], tlvs: List[TLV]) -> None:
+        """Say, once, when columns have stayed empty: most likely the config
+        file names a field the message does not have."""
+        state = self._unfilled.setdefault(spec.table_name, [0, list(spec.columns)])
+        if state[1] is None:
+            return
+        state[0] += 1
+        by_col = {id(c): v for c, v in zip(spec.columns, values)}
+        state[1] = [c for c in state[1] if by_col[id(c)] is None]
+        if state[0] < CHECK_ROWS and state[1]:
+            return
+        never, state[1] = state[1], None
+        # a table of every subtype has columns only some of them fill
+        if never and (spec.subtype != 0 or len(never) == len(spec.columns)):
+            has = ', '.join(self._field_text(t) for t in tlvs) or 'no fields'
+            logger.warning("table %s: nothing has filled %s in %d rows. The message has: %s",
+                           spec.table_name,
+                           ', '.join(f'{c.col_name} ({c.field})' for c in never), state[0], has)
+
+    @staticmethod
+    def _field_text(tlv: TLV) -> str:
+        handler = registry.get_by_id(tlv.type_id)
+        name = getattr(handler, 'TYPE_NAME', None) or str(tlv.type_id)
+        n = tlv.meta or tlv.match
+        return f'{name}[{n}]' if n else name
+
+    # ── Query: rows back as messages ──────────────────────────────────────────
+
+    def _answer_queries(self) -> None:
+        while True:
+            msg = self._queries.get()
+            request = None
+            try:
+                tlvs = decode_all(msg.tdata.value) if msg.tdata and msg.tdata.value else []
+                request = next((_extract_value(t) for t in tlvs
+                                if (t.type_id, t.meta) == (TLV_INT, META_REQUEST)), None)
+                self._query(msg, tlvs, request)
+            except Exception as exc:
+                if not isinstance(exc, ValueError):
+                    logger.error("Query failed: %s", exc)
+                try:
+                    self._client.reply(msg, MT_DATABASE, ST_FAILED, self._echo(request) + [
+                        _make_tlv(TLV_STRING, str(exc), META_TEXT)])
+                except Exception as exc2:
+                    logger.error("Query not answered: %s", exc2)
+
+    @staticmethod
+    def _echo(request: Optional[int]) -> List[TLV]:
+        return [] if request is None else [_make_tlv(TLV_INT, request, META_REQUEST)]
+
+    def _query(self, msg: UMMMsg, tlvs: List[TLV], request: Optional[int]) -> None:
+        own = {(TLV_STRING, META_TABLE): 'table', (TLV_UTIME, META_FROM): 'from',
+               (TLV_UTIME, META_TO): 'to', (TLV_INT, META_LIMIT): 'limit',
+               (TLV_BOOL, META_NEWEST): 'newest', (TLV_INT, META_AFTER): 'after',
+               (TLV_INT, META_REQUEST): 'request'}
+        ask, tests = {}, []
+        for t in tlvs:
+            key = own.get((t.type_id, t.meta))
+            if key in ('from', 'to'):
+                when = registry.get_by_id(TLV_UTIME).unpack(t.value)
+                ask[key] = when if when >= 1_000_000_000 else time.time() - when
+            elif key:
+                ask[key] = _extract_value(t)
+            else:
+                tests.append(t)
+        spec = self._table_map.get(ask.get('table', ''))
+        if spec is None:
+            raise ValueError(f"there is no table called {ask.get('table', '')!r} here; there is "
+                             + ', '.join(sorted(self._table_map)))
+        limit = ask.get('limit', QUERY_ROWS)
+        if limit < 1:
+            raise ValueError('limit is at least 1')
+        db, where, values = self._backend, [], []
+        for word, op in (('from', '>='), ('to', '<')):
+            if word in ask:
+                where.append(f'received_at {op} ?')
+                values.append(self._when(ask[word]))
+        if 'after' in ask:
+            where.append('id > ?')
+            values.append(ask['after'])
+        for t in tests:
+            col = next((c for c in spec.columns if c.tlv_type_id == t.type_id
+                        and (c.tlv_mword == t.meta or (c.tlv_mword, t.meta) == (_SENTINEL_MWORD, 0))),
+                       None)
+            op = _SQL_OPS.get(t.match)
+            if col is None or op is None:
+                raise ValueError(f'{spec.table_name} has no column for '
+                                 f'{self._field_text(TLV(t.type_id, meta=t.meta))}' if col is None
+                                 else f'{col.col_name}: only = != > < >= <= can be used here')
+            where.append(f'{db.quoted(col.col_name)} {op} ?')
+            values.append(_extract_value(t))
+        table = db.quoted(spec.table_name)
+        newest = ask.get('newest', False)
+        ids = [r[0] for r in db.rows(
+            f"SELECT id FROM {table}{' WHERE ' + ' AND '.join(where) if where else ''} "
+            f"ORDER BY id{' DESC' if newest else ''} LIMIT {int(limit) + 1}", values)]
+        more = len(ids) > limit
+        ids = ids[:limit]
+        if newest:
+            ids.reverse()
+        cols = ', '.join(['id', 'received_at'] + [db.quoted(c.col_name) for c in spec.columns])
+        sent = size = 0
+        for row_id in ids:                  # one at a time: a row may hold a second of video
+            if size >= QUERY_BYTES:
+                more = True
+                break
+            found = db.rows(f'SELECT {cols} FROM {table} WHERE id = ?', [row_id])
+            if not found:                   # deleted since
+                continue
+            row = found[0]
+            out = self._echo(request) + [
+                _make_tlv(TLV_STRING, spec.table_name, META_TABLE),
+                _make_tlv(TLV_INT, row[0], META_ROW),
+                _make_tlv(TLV_UTIME, row[1], META_RECEIVED)]
+            out += [_make_tlv(c.tlv_type_id, v, max(c.tlv_mword, 0))
+                    for c, v in zip(spec.columns, row[2:]) if v is not None]
+            self._client.reply(msg, MT_DATABASE, ST_ROW, out)
+            sent += 1
+            size += sum(len(t.value) for t in out)
+        self._client.reply(msg, MT_DATABASE, ST_QUERY_DONE, self._echo(request) + [
+            _make_tlv(TLV_INT, sent, META_ROWS), _make_tlv(TLV_BOOL, more, META_MORE)])
+
+    def _when(self, ts: float) -> Any:
+        """A time to compare with received_at, as this database holds it."""
+        when = datetime.datetime.fromtimestamp(ts, datetime.timezone.utc)
+        if isinstance(self._backend, _SQLiteBackend):
+            return when.isoformat(timespec='milliseconds')
+        return when.replace(tzinfo=None)
+
+    # ── keep: delete the oldest rows ──────────────────────────────────────────
+
+    @staticmethod
+    def _size_of(spec: TableSpec, values: List[Any]) -> int:
+        """About how much a row takes: _size_sql works it out the same way."""
+        return 60 + sum(8 if c.tlv_type_id not in _SIZED else 0 if v is None else
+                        len(v.encode() if isinstance(v, str) else v)
+                        for c, v in zip(spec.columns, values))
+
+    def _size_sql(self, spec: TableSpec) -> str:
+        db = self._backend
+        # SQLite knows a BLOB's length without reading it
+        blob = 'LENGTH({})' if isinstance(db, _SQLiteBackend) else db.BYTES
+        parts = [f"COALESCE({(blob if c.tlv_type_id == 1 else db.BYTES).format(db.quoted(c.col_name))}, 0)"
+                 for c in spec.columns if c.tlv_type_id in _SIZED]
+        return ' + '.join([str(60 + 8 * (len(spec.columns) - len(parts)))] + parts)
+
+    def _keep_loop(self) -> None:
+        specs = [s for s in self._config.tables if s.keeps]
+        while True:
+            for spec in specs:
+                try:
+                    self.delete_old(spec)
+                except Exception as exc:
+                    logger.warning("table %s: old rows not deleted: %s", spec.table_name, exc)
+            time.sleep(KEEP_EVERY)
+
+    def delete_old(self, spec: TableSpec) -> int:
+        """Delete the oldest rows beyond the table's keep; how many went."""
+        db, table, size = self._backend, self._backend.quoted(spec.table_name), self._size_sql(spec)
+        if spec.table_name not in self._used:
+            n, total = db.rows(f'SELECT COUNT(*), SUM({size}) FROM {table}')[0]
+            self._used[spec.table_name] = [int(n), int(total or 0)]
+        used, gone = self._used[spec.table_name], 0
+        while True:
+            oldest = db.rows(f'SELECT id, received_at, {size} FROM {table} '
+                             f'ORDER BY id LIMIT {KEEP_BATCH}')
+            now, last, n, total = time.time(), None, 0, 0
+            for row_id, received, row_size in oldest:
+                if not ((spec.keep_secs and now - _timestamp(received) > spec.keep_secs)
+                        or (spec.keep_rows and used[0] - n > spec.keep_rows)
+                        or (spec.keep_bytes and used[1] - total > spec.keep_bytes)):
+                    break
+                last, n, total = row_id, n + 1, total + int(row_size)
+            if last is None:
+                break
+            db.change(f'DELETE FROM {table} WHERE id <= ?', [last])
+            with self._used_lock:
+                used[0] -= n
+                used[1] -= total
+            gone += n
+            if n < len(oldest):
+                break
+        if gone:
+            logger.info("table %s: %d old rows deleted", spec.table_name, gone)
+        return gone
+
+
+_SIZED = (1, TLV_STRING)        # Raw and Char: what makes one row bigger than another
+_SQL_OPS = {0: '=', 1: '<>', 2: '>', 3: '<', 4: '>=', 5: '<=', 9: '<', 10: '>'}   # MatchOp
 
 
 # ── CLI entry point ───────────────────────────────────────────────────────────
