@@ -74,6 +74,7 @@ from media.radio.common import META_CAUSE, META_WHY, META_NUMBER, META_FOLDER, M
 
 BOOL, JSON = BoolType(), JsonType()
 DEFAULTS = {'folder': '~/umm/Recordings', 'days': 7, 'gb': 10}
+QUIET = 15.0            # a recording with nothing new for this long is not going on
 LOOK_EVERY = 10.0       # seconds between looks for files that came or went, and old ones
 MARK, HEAD, PIECE, TAIL = b'UMM1', b'H', b'P', b'E'
 HEAD_SIZE, TAIL_SIZE = 1024, 256        # fixed: the first is written again, the last is
@@ -406,7 +407,10 @@ class Files:
                             mime=f.get(('Char', META_MIME), ''))
                 file = self.files[key] = File.create(self.folder, head, init)
                 self.say(f"camera {key[0]}: {file.path.name}")
+            first = not file.look()
             file.add(position, f.get(('Int', META_DURATION), 0), start, init, video)
+            if first:
+                self.send_state()                   # it is recording
             if self.note.startswith('Not saved'):
                 self.note = ''
                 self.send_state()
@@ -490,7 +494,7 @@ class Files:
     def finished(self, file, _passes, _newest):
         end = file.end
         if end is None:                             # being recorded, unless nothing has come
-            if time.time() - file.path.stat().st_mtime < 15 or not file.look():       # for a while
+            if self.going_on(file) or not file.look():       # for a while
                 return
             end = {'duration': file.length(), 'kb': round(file.size / 1000), 'why': 'lost'}
         yield lambda: self.about(file, 'finished', file.head['start']) + [
@@ -530,10 +534,27 @@ class Files:
             self.delete_old()
         self.send_state()
 
+    @staticmethod
+    def going_on(file: File) -> bool:
+        """Whether it is being recorded: not ended, and written to lately."""
+        try:
+            return file.end is None and time.time() - file.path.stat().st_mtime < QUIET
+        except OSError:
+            return False                            # someone took it away
+
+    def summary(self, file: File) -> dict:
+        return {'camera': file.key[0], 'number': file.key[1], 'start': file.head['start'],
+                'cause': file.head['cause'], 'area': file.head['area'],
+                'file': f'{file.path.parent.name}/{file.path.name}', 'bytes': file.size,
+                'ms': file.end['duration'] if file.end else file.length()}
+
     def send_state(self, channel: int = 1) -> None:
         files = self.in_order()
+        now = [f for f in files if self.going_on(f)]
+        last = next((f for f in reversed(files) if f not in now and f.path.exists()), None)
         doc = {'settings': self.settings, 'recordings': len(files), 'bytes': sum(f.size for f in files),
-               'oldest': files[0].head['start'] if files else None, 'deletes': self.told, 'note': self.note}
+               'oldest': files[0].head['start'] if files else None, 'deletes': self.told, 'note': self.note,
+               'now': [self.summary(f) for f in now], 'latest': self.summary(last) if last else None}
         self.agent.send(self.mtype, FILES_STATE, [JSON.make_tlv(json.dumps(doc))], channel=channel)
 
 
@@ -558,7 +579,8 @@ def capability(mtype: int, name: str):
                               meta=META_GB, default='10', minimum=0)]),
             SubtypeSpec(FILES_STATUS, 'FilesStatus', 'Ask what it has.', 'in', response_subtype=FILES_STATE),
             SubtypeSpec(FILES_STATE, 'FilesState', 'What it has.', 'out',
-                        output_tlvs=[T(18, 'JSON', 'settings, recordings, bytes, oldest, note.')]),
+                        output_tlvs=[T(18, 'JSON', 'settings, recordings, bytes, oldest, note; now: '
+                                                 'those being recorded; latest: the last one finished.')]),
         ])
 
 

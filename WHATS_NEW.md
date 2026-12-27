@@ -163,6 +163,8 @@ UMM Manager Guide, section 1.4, has the details.
 - A camera that stops by itself (unplugged, or sending nothing) is tried
   again until it works or you press Stop, and one picture that cannot be
   read no longer turns it off.
+- The RecordingFiles tab says whether it is recording now, and shows the
+  latest file.
 
 
 ## 1.8.1 - 24 December 2026

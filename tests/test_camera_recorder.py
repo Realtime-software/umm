@@ -566,6 +566,25 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(self.another().files[1, 1].end['why'], 'stop')
         self.assertEqual(len(list(self.folder.glob('*/*.mp4'))), 1)
 
+    def test_it_says_what_is_being_recorded_and_the_latest(self):
+        def said(files=None):
+            files = files or self.files
+            files.send_state()
+            return json.loads([f for mt, st, f, *_ in files.agent.sent if st == C.FILES_STATE][-1][('JSON', 0)])
+        self.assertEqual((said()['now'], said()['latest']), ([], None))
+        self.save(1, 3)
+        sent = len(self.files.agent.sent)
+        path = self.save(2, 2, start=T0 + 60, end=False)
+        self.assertEqual(len(self.files.agent.sent), sent + 1)     # as it begins, unasked
+        doc = said()
+        self.assertEqual([(r['number'], r['ms'], r['cause'], r['area']) for r in doc['now']],
+                         [(2, 2000, 'movement', 'door')])
+        self.assertEqual(doc['now'][0]['file'], f'{path.parent.name}/{path.name}')
+        self.assertEqual((doc['latest']['number'], doc['latest']['ms']), (1, 3000))
+        os.utime(path, (time.time() - 60,) * 2)                    # cut off: nothing for a minute
+        doc = said(self.another())
+        self.assertEqual((doc['now'], doc['latest']['number'], doc['latest']['ms']), ([], 2, 2000))
+
     def test_names(self):
         path = self.save(1, area='../a/b: "c"')
         self.assertEqual(path.parent.parent, self.folder)

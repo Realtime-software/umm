@@ -1,7 +1,12 @@
-/* The recordings as files (media/camera/files.py): what it has, where, and how
-   much it keeps.  Fields are named by the meta words in media/camera/camera.conf. */
+/* The recordings as files (media/camera/files.py): whether it is saving one now,
+   the latest, what it has, where, and how much it keeps.  Fields are named by the meta words in media/camera/camera.conf. */
 (() => {
   const size = b => b < 1e6 ? `${Math.round(b / 1e3)} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e9).toFixed(2)} GB`;
+  const long = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+  const why = r => r.cause === 'movement' ? 'movement' + (r.area && r.area !== 'picture' ? ` in ${r.area}` : '')
+    : r.cause === 'hand' ? 'started by hand' : r.cause;
+  const when = t => { const d = new Date(t * 1000), time = d.toLocaleTimeString();
+    return d.toDateString() === new Date().toDateString() ? `today at ${time}` : `${d.toLocaleDateString()} at ${time}`; };
 
   UMM.panel({
     name: 'recordingfiles', what: ['RecordingFiles'], handles: [101, 102],
@@ -11,6 +16,35 @@
       el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : 'Keeps recordings as files')}<br><code>mtype ${M}</code></p></div>`));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
+
+      const run = h(`<div class="card wide"><h3>Now <span class="pill st">asking…</span></h3>
+        <div class="now"></div>
+        <h3 style="margin-top:14px">Latest file</h3>
+        <p class="d late">asking…</p><p class="hint mono name" style="overflow-wrap:anywhere"></p>
+        <div class="br"><button class="btn see">Play recordings</button><span class="res"></span></div></div>`);
+      cards.appendChild(run);
+      const viewer = () => [...document.querySelectorAll('.ag')].find(r => r.offsetParent && /mtype 5518\b/.test(r.textContent));
+      run.querySelector('.see').onclick = () => {
+        const r = viewer();
+        if (!r) return ctx.result(run.querySelector('.res'), {ok: false, msg: 'the recording viewer plays them: start recording-viewer'});
+        r.click();
+      };
+      let busy = [], at = 0;
+      const text = (r, s) => [`Camera ${r.camera}`, when(r.start), why(r), long(s), size(r.bytes)].filter(Boolean).join(' · ');
+      function showNow() {
+        run.querySelector('.now').innerHTML = busy.length
+          ? busy.map(r => `<p class="d">${esc(text(r, r.ms / 1000 + (Date.now() - at) / 1000))}</p><p class="hint mono" style="overflow-wrap:anywhere">${esc(r.file)}</p>`).join('')
+          : '<p class="d">Nothing is being recorded.</p>';
+      }
+      function status(d) {
+        busy = d.now || []; at = Date.now();
+        const pill = run.querySelector('.st');
+        pill.textContent = busy.length ? 'Recording' : 'Not recording'; pill.className = 'pill st' + (busy.length ? ' on' : '');
+        showNow();
+        const r = d.latest;
+        run.querySelector('.late').textContent = r ? text(r, r.ms / 1000) : busy.length ? 'The one being recorded is the first.' : 'None yet.';
+        run.querySelector('.name').textContent = r ? r.file : '';
+      }
 
       const has = h(`<div class="card wide"><h3>What it has <span class="pill st">asking…</span></h3>
         <p class="d what"></p><p class="hint note" role="status"></p>
@@ -42,6 +76,7 @@
       ctx.subscribe(M, 103, [], msg => {
         let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
         const n = d.recordings;
+        status(d);
         has.querySelector('.st').textContent = `${n} recording${n === 1 ? '' : 's'}`;
         has.querySelector('.what').textContent = n ? `${size(d.bytes)}, the oldest from ${new Date(d.oldest * 1000).toLocaleString()}.`
           : 'Nothing yet.';
@@ -50,8 +85,10 @@
           f('#ff').value = d.settings.folder; f('#fd').value = d.settings.days; f('#fg').value = d.settings.gb;
         }
       }).then(() => ctx.send(`${M},102`));
+      let turns = 0;
       const ask = setInterval(() => { if (!el.isConnected) return clearInterval(ask);
-        if (!document.hidden) ctx.send(`${M},102`); }, 5000);
+        if (busy.length) showNow();                 // its length goes on
+        if (++turns % 5 === 0 && !document.hidden) ctx.send(`${M},102`); }, 1000);
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
       el.appendChild(more); ctx.generic(more);

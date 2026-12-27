@@ -303,6 +303,9 @@ that on its tab, or by message:
 
 On a Raspberry Pi use a USB drive, not the SD card: Char[folder] is where.
 
+Its tab says whether a recording is being saved now, and which file is the
+latest.  FilesState has the same: now, a list, and latest.
+
 - Everything known about a recording is inside its file, so there is no index
   to lose or repair.  Files can be renamed, copied, moved away and put back,
   in any folder one level down, while it runs.
