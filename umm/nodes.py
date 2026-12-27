@@ -278,6 +278,8 @@ class NodeService:
         for a in data.get('agents', []):
             d = {k: a.get(k) for k in keep}
             d['why'] = ctl._exit_text(a.get('exit'))
+            if a.get('several'):
+                d['several'] = True
             if own.get('agent.' + a['name']):
                 d['description'] = own['agent.' + a['name']]
             if a.get('router') and elsewhere and d['state'] != 'running':
@@ -604,15 +606,17 @@ def shared_mtypes(reports: List[dict]) -> Dict[int, List[Tuple[str, str]]]:
     than one node have: each gets the messages meant for the other.  The same
     agent (by its name in the configuration) on several machines is not one:
     a viewer, a printer or a speaker on each is started there on purpose.
+    Nor are those that expect it (several = yes: cameras, whatever their names).
     The supervisors (mtype 12 on every node) are left out too."""
-    by: Dict[int, List[Tuple[str, str, str]]] = {}
+    by: Dict[int, List[tuple]] = {}
     for rep in reports:
         for a in (rep or {}).get('agents', []) or []:
             if a.get('state') == 'running' and a.get('mtype') and not a.get('supervisor'):
                 by.setdefault(int(a['mtype']), []).append(
-                    (rep.get('node', '?'), a.get('display_name') or a.get('name'), a.get('name')))
-    return {m: [(node, shown) for node, shown, _ in v] for m, v in sorted(by.items())
-            if any(x[0] != y[0] and x[2] != y[2] for x in v for y in v)}
+                    (rep.get('node', '?'), a.get('display_name') or a.get('name'), a.get('name'),
+                     bool(a.get('several'))))
+    return {m: [(node, shown) for node, shown, *_ in v] for m, v in sorted(by.items())
+            if any(x[0] != y[0] and x[2] != y[2] and not (x[3] and y[3]) for x in v for y in v)}
 
 
 def ask(host: str, port: int, node: str, action: str, name: str = '',

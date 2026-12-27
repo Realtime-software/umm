@@ -1188,6 +1188,8 @@ foreground = true
             self.assertEqual(self.req('POST', '/api/open-web', {'path': page})[0], 200, page)
         # an agent whose mtype is its module's own: no mtype
         self.assertEqual(self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=cmd-console'})[0], 200)
+        self.assertEqual(self.req('POST', '/api/open-web',
+                                  {'path': '/agents?embed=1&agent=camera&mtype=5510&node=my%20pi'})[0], 200)
         for bad in ('/agents?embed=1&agent=t&mtype=x', '/agents?embed=1&agent=t&mtype=2&x=1',
                     '/agents?embed=1&agent=<b>&mtype=2', '//evil.example/agents?embed=1&agent=t&mtype=2'):
             self.assertEqual(self.req('POST', '/api/open-web', {'path': bad})[0], 400, bad)

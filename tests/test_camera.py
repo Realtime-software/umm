@@ -206,6 +206,77 @@ class CameraTest(unittest.TestCase):
         self.assertTrue(2 < K.qscale(75) < 31)
 
 
+class SeveralCamerasTest(unittest.TestCase):
+    """Every camera on a router receives what is sent to one."""
+
+    def setUp(self):
+        self.cams = []
+        for name, node, number in (('Camera', 'pi', 1), ('Camera', 'mac', 2), ('Camera-2', 'mac', 3)):
+            cam = K.Camera(FakeAgent(), C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                           make_encoder=FakeJpeg)
+            cam.name, cam.node = name, node
+            cam.settings['camera'] = number
+            self.cams.append(cam)
+
+    def send(self, handler, line):
+        from umm.tools.send import parse_message
+        tlvs = parse_message('5510,102 ' + line)[2]
+        for cam in self.cams:
+            getattr(cam, handler)(msg(tlvs))
+
+    def on(self):
+        return [cam.settings['camera'] for cam in self.cams if cam.sending]
+
+    def test_one_or_all(self):
+        for to, want in (('', [1, 2, 3]), ('Int[index] 2', [2]), ('Int[index] 9', []),
+                         ('Char[to] "Camera@pi"', [1]), ('Char[to] "camera@MAC"', [2]),
+                         ('Char[to] "Camera"', [1, 2]), ('Char[to] "Camera-2"', [3]),
+                         ('Int[index] 1 Char[to] "Camera@mac"', [])):
+            with self.subTest(to):
+                self.send('on_start', to)
+                self.assertEqual(self.on(), want)
+                self.send('on_stop', '')
+                self.assertEqual(self.on(), [])
+
+    def test_settings_snapshot_and_status(self):
+        self.send('on_settings', 'Int[fps] 5 Int[camera] 7 Int[index] 1')
+        self.assertEqual([c.settings['camera'] for c in self.cams], [7, 2, 3])
+        self.assertEqual([c.settings['fps'] for c in self.cams], [5, 10, 10])
+        self.send('on_snapshot', 'Int[index] 3')
+        self.assertEqual([len(c.snaps) for c in self.cams], [0, 0, 1])
+        for c in self.cams:
+            c.outbox.flush(); c.agent.sent.clear()
+        self.send('on_status', 'Char[to] "Camera@mac"')
+        for c in self.cams:
+            c.outbox.flush()
+        self.assertEqual([len(c.agent.sent) for c in self.cams], [0, 1, 0])
+
+    def test_startup_lines_say_whom_they_are_for(self):
+        from umm.modules.onattach import OnAttach, compiled, load
+        import tempfile
+        a = umm_ctl.parse_config(ROOT / 'umm.conf').agents['camera']
+        self.assertTrue(a.several)
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / 'lines'
+            f.write_text(compiled({a.display_name: a.lines_to_send, 'Other': ['5510,105']}))
+            parsed = OnAttach(None, load(f), node='mac').parsed
+        ((_, mt, st, tlvs),) = parsed['Camera']
+        self.assertEqual((mt, st), (C.MT_CAMERA, C.SETTINGS))
+        for cam in self.cams:
+            cam.settings['quality'] = 20
+            cam.on_settings(msg(tlvs))
+        self.assertEqual([c.settings['quality'] for c in self.cams], [20, 75, 20])
+        self.assertFalse(parsed['Other'][0][3])
+
+    def test_a_second_agent_gets_only_its_own_lines(self):
+        from umm.modules.onattach import OnAttach
+        o = OnAttach(None, {'Camera': ['5510,105'], 'Camera-2': ['5510,105'], 'Bridge': ['5510,105']})
+        for proc, want in (('Camera', 'Camera'), ('Camera-2', 'Camera-2'), ('Camera-3', None),
+                           ('Bridge-A', 'Bridge'), ('Bridge-B', 'Bridge'), ('Camera@me', 'Camera'),
+                           ('Camera-2@me', 'Camera-2'), ('Cameras', None)):
+            self.assertEqual(o._owner(proc), want, proc)
+
+
 class OpenTest(unittest.TestCase):
 
     def open(self, *formats):
@@ -403,6 +474,32 @@ class SoundTest(H264ModeTest):
         self.cam.mic_at -= K.MIC_QUIET + 1
         self.cam.tick()
         self.assertIn('nothing has come', self.cam.sound_state()['why'])
+
+
+class LinuxMicrophoneTest(unittest.TestCase):
+
+    def read(self, works, dev='default', mics=('plughw:2,0', 'plughw:3,0')):
+        """The devices tried, with only those in *works* opening."""
+        import numpy
+        from media.radio import mic as M
+        src, tried = M.Source(dev, None, None, None), []
+        src.np = numpy
+        src.arecord = lambda d: (tried.append(d), None if d in works else f'no {d}')[1]
+        old, M.linux_mics = M.linux_mics, lambda: list(mics)
+        try:
+            src.read_arecord(dev)
+        finally:
+            M.linux_mics = old
+        return tried
+
+    def test_the_first_that_works_when_there_is_no_default(self):
+        self.assertEqual(self.read(['default', 'plughw:2,0']), ['default'])
+        self.assertEqual(self.read(['plughw:3,0']), ['default', 'plughw:2,0', 'plughw:3,0'])
+        from media.radio.mic import SourceError
+        with self.assertRaisesRegex(SourceError, 'no default'):
+            self.read([])
+        with self.assertRaisesRegex(SourceError, 'no plughw:9,0'):      # one chosen by name: only that
+            self.read(['plughw:2,0'], dev='plughw:9,0')
 
 
 class SoundClockTest(unittest.TestCase):

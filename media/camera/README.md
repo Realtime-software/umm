@@ -81,6 +81,33 @@ the camera every time UMM starts:
     Camera,Start
 
 
+## More than one camera
+
+One camera agent for each camera, on as many computers as you like, all on one
+router.  Give each a number of its own (**Camera number** on its tab): the
+viewer, the observer, the recorder and the recordings go by it.  If two have
+the same number, their tabs say so.
+
+- **On another computer:** start its camera agent.  Its settings are kept there.
+- **A second one on the same computer:** put a copy of [agent.camera] in
+  umm.local.conf as [agent.camera-2], with `name = Camera-2` and the same type,
+  5510.  Its settings go in [startup.camera-2].
+
+Every camera receives what is sent to one, so a message can say which it is for:
+
+    Camera,Start Int[index] 2                  camera number 2
+    Camera,Stop Char[to] "Camera@mac-mini"     that agent, on that machine
+    Camera,Stop                                every camera
+
+A tab's buttons are for its own camera only, and the tab lists the others.  An
+agent's startup lines are for that agent only: `several = yes` in its section
+has the supervisor add the Char[to].
+
+One observer, recorder and viewer serve them all.  CameraControl, CameraAlarm
+and CameraNotify each follow one camera: umm.conf says how to add another of
+each.
+
+
 ## JPEG or H.264
 
 **JPEG** (the default) sends a Frame for each picture: one whole JPEG, which
@@ -94,7 +121,9 @@ starting with a keyframe, with the MP4's start-up part beside it so a viewer
 can join at any segment.  It is about a tenth of the size, which matters
 across the internet or a slow bridge, but the picture is a second or two
 behind.  The start-up part and then the segments, written one after another,
-are an MP4 file that plays anywhere.  The encoder is libx264 where PyAV has
+are an MP4 file that plays anywhere.  Only H.264 can be recorded, or carry
+sound: the Camera, CameraRecorder, CameraControl and Observer tabs say so when
+a camera they need is off, sends JPEG, or has a microphone that is not working.  The encoder is libx264 where PyAV has
 it, else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows' Media
 Foundation).  A Snapshot is a JPEG in either mode.
 

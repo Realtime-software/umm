@@ -14,6 +14,57 @@
     !['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname))
     ? url.replace('localhost', location.hostname) : url;
 
+  // What stops a camera from being recorded or listened to, for the tabs of
+  // the agents that depend on it.  They hear every camera's CameraState; a
+  // recorder is one that is running (mtype 5514).
+  UMM.cameras = (ctx, changed) => {
+    const seen = new Map(), asked = Date.now();       // camera number -> what it said last
+    const live = o => ctx.agents().some(a => a.attach_id === o.id);
+    ctx.subscribe(5510, 106, [], msg => {
+      let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
+      seen.set(Number(msg.get('Int', META.index)), {state: msg.get('Char', META.state) || 'off',
+        id: Number(String(msg.origin || '').split('.').pop()), codec: (d.settings || {}).codec,
+        sound: (d.settings || {}).sound, mic: d.sound || {}});
+      changed();
+    }).then(() => ctx.send('5510,105'));
+    setTimeout(changed, 3200);
+    const recording = () => ctx.agents().some(a => a.mtype === 5514);
+    return {
+      recording,
+      ask: () => ctx.send('5510,105'),
+      numbers: () => [...seen.keys()].sort((a, b) => a - b),
+      // why camera n cannot be {record: recorded, sound: listened to}: sentences
+      trouble(n, needs) {
+        const o = seen.get(Number(n)), why = [];
+        if (!o) { if (Date.now() - asked > 3000) why.push(`No camera ${n} has answered. Start it, or check its Camera number.`); return why; }
+        if (o.state === 'off') why.push(`Camera ${n} is off.`);
+        const jpeg = o.codec !== 'h264';
+        if (needs.record && jpeg) why.push(`Camera ${n} sends JPEG pictures, which can't be recorded: set it to send as H.264.`);
+        if (needs.sound && jpeg) why.push(needs.record ? 'JPEG pictures carry no sound either.' : `Camera ${n} sends JPEG pictures, which carry no sound: set it to send as H.264, with sound.`);
+        else if (needs.sound && !o.sound) why.push(needs.either ? `Camera ${n} is not sending sound, so only movement can be reported.` : `Camera ${n} is not sending sound: turn Sound on.`);
+        else if (needs.sound && o.mic.state === 'failed') why.push(`Camera ${n}'s microphone is not working: choose another.`);
+        return why;
+      },
+      // a button to that camera's tab, or null if it is on another router
+      button(n) {
+        const o = seen.get(Number(n)); if (!o || !live(o)) return null;
+        const b = ctx.h(`<button class="btn sm" style="margin-left:6px">Open camera ${ctx.esc(n)}'s tab</button>`);
+        b.onclick = () => ctx.open(o.id);
+        return b;
+      },
+    };
+  };
+  // sentences in a warning line, with a button to each camera's tab
+  UMM.cameraWarning = (into, cams, list) => {
+    const made = JSON.stringify(list); if (into.dataset.made === made) return;
+    into.dataset.made = made; into.replaceChildren(); into.hidden = !list.length;
+    for (const [n, why] of list) {
+      const p = document.createElement('div'); p.style.margin = '4px 0'; p.textContent = why.join(' ');
+      const b = cams.button(n); if (b) p.append(b);
+      into.append(p);
+    }
+  };
+
   UMM.panel({
     name: 'camera', what: ['Camera'], handles: [102, 103, 104, 105, 107],
     render(ctx) {
@@ -23,6 +74,31 @@
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : 'Camera')}<br><code>mtype ${M}</code></p></div>`));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
       let settings = {}, state = 'off', cameras = [], mics = [];
+      // Every camera on the router receives what is sent to a camera, and this
+      // tab hears every camera's CameraState: so each message says whom it is
+      // for, Char[to] "Camera@mac-mini", and only its own agent's are shown.
+      let me = '', node = '', wanted = ctx.node || '';
+      const others = new Map();                       // attach id -> {name, node, number, state}
+      const from = msg => Number(String(msg.origin || '').split('.').pop());
+      const mine = msg => agent.attach_id == null || from(msg) === agent.attach_id;
+      const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+      const to = () => me ? ` Char[to] "${me}"` : '';
+      const where = h('<p class="hint" style="margin:0"></p>');
+      el.firstElementChild.appendChild(where);
+      where.addEventListener('click', e => {
+        const a = e.target.closest('a[data-id]'); if (a) { e.preventDefault(); ctx.open(Number(a.dataset.id)); }
+      });
+      function cameraNames() {
+        const live = new Set(ctx.agents().map(a => a.attach_id));
+        for (const id of [...others.keys()]) if (!live.has(id)) others.delete(id);
+        const n = settings.camera ?? 1, name = o => `camera ${o.number}${o.node ? ' on ' + o.node : ''}`;
+        const twins = [...others.values()].filter(o => o.number === n);
+        where.innerHTML = `This is <b>${esc(name({number: n, node}))}</b>.`
+          + (others.size ? ' Others: ' + [...others].map(([id, o]) =>
+              `<a href="#" data-id="${id}">${esc(name(o))}</a>${o.state === 'off' ? ' (off)' : ''}`).join(', ') + '.' : '')
+          + (twins.length ? `<br><b>${esc(twins.map(o => o.name + (o.node ? ' on ' + o.node : '')).join(' and '))} ${twins.length > 1 ? 'are' : 'is'}
+              camera ${n} too</b>, so their pictures and recordings are mixed up: give this one another Camera number, below.` : '');
+      }
 
       // ── the controls ──────────────────────────────────────────────────────
       const run = h(`<div class="card wide"><h3>Camera <span class="pill st">asking…</span></h3>
@@ -33,6 +109,8 @@
         <p class="hint heard" style="margin:0 0 6px"></p>
         <div class="br"><button class="btn p go">Start</button><button class="btn d stop">Stop</button>
           <button class="btn snap">Take a snapshot</button><span class="res"></span></div>
+        <p class="jpeg" role="status" hidden style="color:var(--danger);margin:8px 0 0">A recorder is running, but it can't record
+          this camera: it sends JPEG pictures, not H.264. <button class="btn sm" style="margin-left:6px">Send H.264 instead</button></p>
         <p class="hint note"></p><p class="hint shot"></p></div>`);
       cards.appendChild(run);
       const pill = run.querySelector('.st'), res = run.querySelector('.res');
@@ -44,11 +122,12 @@
         start.textContent = off ? 'Start' : state === 'starting' ? 'Starting…' : 'Running';
         start.classList.toggle('p', off); stop.classList.toggle('on', !off);
       }
-      run.querySelector('.go').onclick = () => go(`${M},102`);
-      run.querySelector('.stop').onclick = () => go(`${M},103`);
-      run.querySelector('.snap').onclick = () => go(`${M},107`);
+      run.querySelector('.go').onclick = () => go(`${M},102${to()}`);
+      run.querySelector('.stop').onclick = () => go(`${M},103${to()}`);
+      run.querySelector('.snap').onclick = () => go(`${M},107${to()}`);
       // a snapshot's Picture comes back to whoever asked: say it came
       ctx.subscribe(M, 108, [], msg => {
+        if (!mine(msg)) return;
         run.querySelector('.shot').textContent = `Snapshot received at ${msg.ts || 'now'}: `
           + `${msg.get('Int', META.width)}×${msg.get('Int', 1202)}. A viewer shows the latest.`;
       });
@@ -124,7 +203,7 @@
         let s = `Camera,Settings Int[width] ${v('#kw')} Int[fps] ${v('#kf')} Int[quality] ${v('#kq')}`;
         const device = chosen('#kd') || 'default';
         if (device !== 'default' || (settings.device || 'default') !== 'default') s += ` Char[device] ${q(device)}`;
-        if (v('#kn') && v('#kn') !== '1') s += ` Int[camera] ${v('#kn')}`;
+        if (v('#kn') && (v('#kn') !== '1' || (settings.camera ?? 1) !== 1)) s += ` Int[camera] ${v('#kn')}`;
         if (v('#kc') === 'h264') s += ` Char[codec] "h264" Int[duration-ms] ${v('#ks')} Int[bitrate] ${v('#kb')}`;
         else if (settings.codec === 'h264') s += ` Char[codec] "jpeg"`;
         if (v('#kc') === 'h264' && (v('#ka') || settings.sound)) {
@@ -142,28 +221,43 @@
         set.querySelector('.unsent').style.display = dirty ? '' : 'none';
       }
       function keepLine() { set.querySelector('.keep').textContent = `[startup.camera]\n${line()}`; }
+      run.querySelector('.jpeg button').onclick = () => { f('#kc').value = 'h264'; changed(); f('.save').click(); };
       const changed = () => { dirty = true; codecShow(); keepLine(); };
       set.addEventListener('input', changed);
       set.addEventListener('change', changed);
       f('.save').onclick = async () => {
-        const asked = line(), answer = await ctx.send(asked);
+        const asked = line(), answer = await ctx.send(asked + to());
         dirty = !(answer && answer.ok); codecShow();
         ctx.result(set.querySelector('.res'), answer);
         if (!answer.ok) return;
-        const kept = await ctx.keep([104], [asked]);
+        const kept = await ctx.keep([104], [asked], node);
         ctx.result(set.querySelector('.res'), kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       };
 
       // ── what it says ──────────────────────────────────────────────────────
       ctx.subscribe(M, 106, [], msg => {
-        state = msg.get('Char', META.state) || 'off';
         let doc = {}; try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch {}
+        if (!mine(msg)) {
+          others.set(from(msg), {name: doc.name || 'Another', node: doc.node || '', state: msg.get('Char', META.state),
+                                 number: Number(msg.get('Int', META.index))});
+          // the UMM Manager asked for the camera on that machine, not this one
+          if (wanted && node && doc.node && same(doc.node, wanted) && !same(node, wanted)
+              && (doc.name || '') === agent.name) return ctx.open(from(msg));
+          return cameraNames();
+        }
+        state = msg.get('Char', META.state) || 'off';
+        node = doc.node || ''; me = doc.name ? doc.name + (node ? '@' + node : '') : '';
+        if (wanted && node && !same(node, wanted)) {
+          const o = [...others].find(([, o]) => same(o.node, wanted) && o.name === agent.name);
+          if (o) return ctx.open(o[0]);
+        }
         const first = !Object.keys(settings).length;
         settings = doc.settings || settings;
         cameras = doc.cameras || cameras; mics = doc.mics || mics;
         pill.textContent = state;
         pill.className = 'pill st' + (state === 'on' ? ' on' : state === 'starting' ? ' warn' : '');
-        buttons();
+        buttons(); cameraNames();
+        run.querySelector('.jpeg').hidden = settings.codec === 'h264' || !ctx.agents().some(a => a.mtype === 5514);
         run.querySelector('.note').textContent = doc.note || '';
         run.querySelector('.stats').textContent = state === 'on'
           ? `Frame ${msg.get('Int', META.seq)} · ${doc.fps || '–'} fps · ${doc.kbps ? Math.round(doc.kbps / 8) + ' KB/s' : '–'}`
@@ -180,7 +274,7 @@
       // ask again now and then while it runs, for its rate
       const timer = setInterval(() => {
         if (!el.isConnected) return clearInterval(timer);
-        if (state !== 'off') ctx.send(`${M},105`);
+        if (state !== 'off') ctx.send(`${M},105${to()}`);
       }, 5000);
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');

@@ -495,6 +495,7 @@ class AgentDef:
     description:   str           = ''     # what it does, in a line: shown by the Manager
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
+    several:       bool          = False  # several run on one router, with this mtype (cameras)
     # Runtime state
     pid:           Optional[int] = None
     pid_file:      Optional[Path] = None
@@ -502,6 +503,13 @@ class AgentDef:
     @property
     def is_manual(self) -> bool:
         return self.after == 'manual'
+
+    @property
+    def lines_to_send(self) -> List[str]:
+        """Its startup lines, for the supervisor: marked to say whom they are
+        for if several such agents would receive them."""
+        from umm.modules.onattach import TO
+        return [TO + m for m in self.startup_messages] if self.several else self.startup_messages
 
     @property
     def dependency(self) -> Optional[str]:
@@ -1350,6 +1358,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             library       = s.get('library', '').strip() or None,
             needs         = agent_needs,
             description   = s.get('description', '').strip(),
+            several       = s.get('several', 'no').strip().lower() in ('yes', 'true', '1', 'on'),
             # startup_msg, startup_msg_2, ... — sent by the supervisor every
             # time this agent attaches (start, restart), as group ones are once
             startup_messages = [v.strip() for k, v in s.items()
@@ -1362,11 +1371,13 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
     # Python of its own in the home folder, shared by every copy of UMM.  A
     # new copy with no python = for it finds that one by itself.  The
     # microphone, camera, video and observer agents use it too: it has PyAV and numpy.
-    for aname in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT, VIDEO_AGENT,
-                  OBSERVER_AGENT):
-        a = cfg.agents.get(aname)
-        if a and not a.python and _whisper_venv_python().exists():
-            a.python = str(_whisper_venv_python())
+    # So does a second of one (a second camera): the same module.
+    modules = {cfg.agents[n].module for n in (WHISPER_AGENT, MIC_AGENT, CAMERA_AGENT, VIDEO_AGENT,
+                                              OBSERVER_AGENT) if n in cfg.agents}
+    if _whisper_venv_python().exists():
+        for a in cfg.agents.values():
+            if a.module in modules and not a.python:
+                a.python = str(_whisper_venv_python())
 
     # [permissions] — who may send what (security stage 3); umm.local.conf
     # can add or tighten rules for one machine (keys merge as usual)
@@ -1904,7 +1915,7 @@ class ProcessManager:
                 cmd += ['--node-only']
             # Agents' startup_msg lines, compiled for the supervisor to send
             # each time one of them attaches
-            msgs = {a.display_name: a.startup_messages for a in cfg.agents.values()
+            msgs = {a.display_name: a.lines_to_send for a in cfg.agents.values()
                     if a.startup_messages}
             if msgs and '--startup-messages' not in cmd:
                 from umm.modules.onattach import compiled as _compiled
@@ -3034,7 +3045,7 @@ def _agent_data(agent: AgentDef, with_state: bool = True) -> dict:
          'mtype': agent.agent_type, 'restart': agent.restart,
          'router': agent.is_router, 'binary': agent.binary, 'identity': agent.identity,
          'foreground': agent.foreground, 'supervisor': agent.module == 'umm.modules.supervisor',
-         'copy_of': agent.copy_of, 'library': agent.library,
+         'copy_of': agent.copy_of, 'library': agent.library, 'several': agent.several,
          'description': agent.description or _library_summary(agent.library)}
     if with_state:
         d.update(agent.state())

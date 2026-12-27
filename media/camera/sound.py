@@ -17,14 +17,11 @@ The microphone itself is read by the radio's microphone agent's Source
 from __future__ import annotations
 
 import collections
-import re
-import shutil
-import subprocess
 import threading
 import time
 from fractions import Fraction
 
-from media.radio.mic import Source, RATE, BLOCK
+from media.radio.mic import Source, RATE, BLOCK, linux_mics   # noqa: F401
 
 AAC_FRAME = 1024
 SLACK = 0.05           # seconds of rounding and jitter a track leaves alone
@@ -118,18 +115,6 @@ class TestMicrophone:
 
 def microphone(device: str, on_sound, on_end):
     return (TestMicrophone if device == 'test' else Microphone)(device, on_sound, on_end)
-
-
-def linux_mics() -> list:
-    """arecord's names for the sound cards that can record: plughw:1,0."""
-    if not shutil.which('arecord'):
-        return []
-    try:
-        out = subprocess.run(['arecord', '-l'], capture_output=True, text=True, timeout=5,
-                             env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}).stdout
-    except (OSError, subprocess.SubprocessError):
-        return []
-    return [f'plughw:{a},{b}' for a, b in re.findall(r'^card (\d+):.*?device (\d+):', out, re.M)]
 
 
 class AacTrack:

@@ -21,7 +21,7 @@
         <p class="d">It records when it is told to: from here, or by whatever controls it. A recording starts a few
         seconds before that.</p>
         <table class="tbl"><thead><tr><th>Camera</th><th>Now</th><th>Length</th><th>Size</th><th></th></tr></thead><tbody></tbody></table>
-        <p class="hint note" role="status"></p>
+        <div class="trouble" role="status" hidden style="color:var(--danger)"></div><p class="hint note" role="status"></p>
         <div class="br"><button class="btn see">Recordings</button><span class="res"></span></div></div>`);
       cards.appendChild(run);
       const $ = s => run.querySelector(s);
@@ -68,12 +68,18 @@
         ctx.result(f('.res'), kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       };
 
+      // a camera it can never record, said before anything tells it to
+      const cams = UMM.cameras(ctx, trouble);
+      function trouble() {
+        UMM.cameraWarning($('.trouble'), cams, cams.numbers().map(n => [n, cams.trouble(n, {record: true}).filter(w => /JPEG/.test(w))])
+          .filter(([, why]) => why.length));
+      }
       ctx.subscribe(M, 105, [], msg => {
         try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
         at = Date.now();
         const busy = msg.get('Char', META.state) === 'recording';
         $('.st').textContent = busy ? 'recording' : 'ready'; $('.st').className = 'pill st' + (busy ? ' on' : '');
-        $('.note').textContent = doc.note || ''; table();
+        $('.note').textContent = /sends JPEG/.test(doc.note) ? '' : doc.note || ''; table();
         if (!set.contains(document.activeElement)) { f('#rp').value = doc.settings.pre; f('#rm').value = doc.settings.minutes; }
       }).then(() => ctx.send(`${M},104`));
       const tick = setInterval(() => { if (!el.isConnected) return clearInterval(tick);

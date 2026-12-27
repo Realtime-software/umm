@@ -263,7 +263,7 @@ function nodeWarnings() {
     out.push(`Two machines answer as node '${n}': set node = NAME in [settings] of each one's umm.local.conf ('runumm set node=NAME')`);
   const by = {};
   const add = (node, a) => {
-    if (a.state === 'running' && a.mtype != null && !a.supervisor) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name, a.name]); };
+    if (a.state === 'running' && a.mtype != null && !a.supervisor) (by[a.mtype] = by[a.mtype] || []).push([node, a.display_name || a.name, a.name, a.several]); };
   for (const e of others)
     if ((e.release || '') !== (S.release || ''))
       out.push(`${e.node} has UMM ${e.release || '?'}, this machine ${S.release}: update one of them (modules and options can differ between releases).`);
@@ -271,7 +271,7 @@ function nodeWarnings() {
   others.forEach(e => ((e.report || {}).agents || []).forEach(a => add(e.node, a)));
   for (const [mt, who] of Object.entries(by))
     // the same agent on several machines (a viewer, a printer) is there on purpose
-    if (who.some(x => who.some(y => x[0] !== y[0] && x[2] !== y[2])))
+    if (who.some(x => who.some(y => x[0] !== y[0] && x[2] !== y[2] && !(x[3] && y[3]))))
       out.push(`Different agents use mtype ${mt} (${who.map(w => w[1] + ' on ' + w[0]).join(', ')}): each gets the messages meant for the other. Give one another mtype.`);
   return out;
 }
@@ -807,8 +807,11 @@ function panelAgent() {
   if (/umm_gui/.test(a.module || '')) return null;
   return a;
 }
+// the machine it is on: another may run an agent of the same name
+const panelNode = () => selNode || S.node || '';
 function panelPath(a) {
-  return `/agents?embed=1&agent=${encodeURIComponent(a.name)}` + (a.mtype != null ? `&mtype=${a.mtype}` : '');
+  return `/agents?embed=1&agent=${encodeURIComponent(a.name)}` + (a.mtype != null ? `&mtype=${a.mtype}` : '')
+       + (panelNode() ? `&node=${encodeURIComponent(panelNode())}` : '');
 }
 // An agent whose panel is open in a window of its own is not shown here too:
 // only its title stays, until that window is closed.  OWN: the panel's path ->
@@ -862,7 +865,7 @@ function agentPanel() {
   if (own) {
     $('phint').textContent = (selNode ? `on ${selNode}, ` : '') + 'in its own window';
     // not running here as well, unless another agent plays sound from here
-    if (frameUp && frameWant === `${a.name}|${a.mtype}` && !playing.some(n => n !== a.name)) {
+    if (frameUp && frameWant === `${a.name}|${a.mtype}|${panelNode()}` && !playing.some(n => n !== a.name)) {
       clearTimeout(agentPanel.t); $('pframe').src = 'about:blank';
       frameUp = false; frameAt = null; frameWant = null; showPlaying([]);
     }
@@ -888,7 +891,7 @@ function agentPanel() {
     frameUp = false; return;
   }
   note.style.display = 'none';
-  const want = `${a.name}|${a.mtype}`;
+  const want = `${a.name}|${a.mtype}|${panelNode()}`;
   const url = base + panelPath(a);
   if (!frameUp || !frameAt || !frameAt.startsWith(base + '/')) {
     // UMM has just started (its console a moment later), or not loaded yet
@@ -899,7 +902,7 @@ function agentPanel() {
     // not loaded (the console was not up yet): again, for the agent wanted now
     frameWant = want; frameLoad(url);
   } else if (want !== frameWant) {
-    frameWant = want; framePost({umm: 'select', agent: a.name, mtype: a.mtype});
+    frameWant = want; framePost({umm: 'select', agent: a.name, mtype: a.mtype, node: panelNode()});
   }
 }
 $('preload').onclick = () => { const a = panelAgent(); if (!a) return;

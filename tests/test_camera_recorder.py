@@ -222,6 +222,8 @@ class RecorderTest(unittest.TestCase):
         self.tell('CameraRecorder,Record Int[index] 1')
         self.assertIn('H.264', self.state()['note'])
         self.assertEqual(self.state()['cameras'][0]['state'], 'ready')
+        self.camera_state('on', 'h264')
+        self.assertEqual(self.state()['note'], '')          # put right
         self.tell('CameraRecorder,Settings Int[pre] 90')
         self.assertIn('0 to 60', self.state()['note'])
         self.assertEqual(self.state()['settings'], {'pre': 5, 'minutes': 10})

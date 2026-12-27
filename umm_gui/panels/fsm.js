@@ -24,7 +24,7 @@
         : s < 129600 ? `${Math.round(s / 3600)} hours` : `${Math.round(s / 86400)} days`;
       const since = () => { $('.since').textContent = doc.since ? `In this state for ${ago(Date.now() / 1000 - doc.since)}.` : ''; };
 
-      const set = h(`<div class="card wide" hidden><h3>Settings</h3><p class="d obs" hidden></p><div class="fields"></div><p class="warn" role="status" hidden style="color:var(--danger)"></p>
+      const set = h(`<div class="card wide" hidden><h3>Settings</h3><p class="d obs" hidden></p><div class="fields"></div><p class="warn" role="status" hidden style="color:var(--danger)"></p><div class="trouble" role="status" hidden style="color:var(--danger)"></div>
         <div class="br"><button class="btn p save">Change the settings</button><span class="res" role="status"></span></div>
         <p class="hint">Changes are saved too, in umm.local.conf on the computer it runs on.</p></div>`);
       cards.appendChild(set);
@@ -48,6 +48,8 @@
 
       // ── the cameras' observer, for a machine that acts on its reports ─────
       const OBS = 5513;
+      let cams = null;                                // what the cameras say
+      const records = () => /camera_control/.test(doc.file || '');   // it has them recorded
       let seen = null, asked = 0;                     // its last answer, and when it was first asked
       const box = name => boxes().find(b => b.dataset.set === name);
       const watching = () => ['camera', 'cause', 'area'].every(n => doc.settings.some(s => s.name === n));
@@ -94,10 +96,11 @@
       }
       function observer() {
         const says = set.querySelector('.obs'), warn = set.querySelector('.warn');
-        if (!watching()) { says.hidden = warn.hidden = true; return; }
+        const trouble = set.querySelector('.trouble');
+        if (!watching()) { says.hidden = warn.hidden = trouble.hidden = true; return; }
+        cams = cams || UMM.cameras(ctx, observer);
         const n = box('camera').value, cause = box('cause').value, area = box('area').value;
         const moves = reports('movement'), sounds = reports('sound');
-        const cam = seen && seen.cameras.find(c => c.camera === Number(n));
         const quiet = !seen && (!asked || Date.now() - asked < 3000);     // give it time to answer
         const list = [moves.length && 'movement in ' + moves.map(w => `${w.area} (${w.trigger})`).join(', '),
                       sounds.length && `sound (${sounds[0].trigger})`].filter(Boolean).join('; ');
@@ -113,13 +116,14 @@
             else if (cause !== 'sound' && area && !moves.some(w => w.area === area))
               why.push(`The Observer has no area called ${area} on camera ${n}, so movement will never do anything here.`);
             if (cause === 'sound' && !sounds.length) why.push(`The Observer is not listening for sound on camera ${n}.`);
-            else if (cause !== 'movement' && sounds.length && cam && cam.state === 'live' && !cam.sound)
-              why.push(`Camera ${n} is not sending sound${both && moves.length && !why.length ? ', so only movement can be reported' : ''}: turn it on on the Camera tab.`);
             if (both && !moves.length && !sounds.length) why.push(`The Observer is not watching camera ${n} for anything.`);
           }
         }
         if (cause !== 'off' && !quiet && box('who')) why.push(...cannotTell());
         warn.hidden = !why.length; warn.textContent = why.join(' ');
+        // the camera itself: off, or sending what cannot be recorded or heard
+        const bad = cause === 'off' ? [] : cams.trouble(n, {record: records(), sound: cause === 'sound' || (both && sounds.length > 0), either: both && moves.length > 0});
+        UMM.cameraWarning(trouble, cams, bad.length ? [[n, bad]] : []);
       }
       set.addEventListener('input', e => {
         if (e.target.dataset.set === 'camera' && watching() && box('area')) areas(box('area').value);

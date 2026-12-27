@@ -25,6 +25,13 @@ Sends:
                       UTime[start], Int[duration-ms], Int[width], Int[height],
                       Char[codec] h264, Char[mime], Raw[init], Raw[video]
 
+With more than one camera on a router, each message to a camera can say which
+one it is for; without either of these it is for every camera:
+    Int[index] 2         the camera with this number
+    Char[to] "Camera@mac-mini"   this camera agent, on this machine (its tab's
+                         buttons, and its startup lines, say this; the
+                         machine may be left out)
+
 Settings (each optional, in Settings or Start):
     Int[camera] 1        the camera number its frames carry (Int[index])
     Char[device] default the camera: default, a device (macOS "0" or its name,
@@ -65,6 +72,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import signal
 import sys
 import threading
@@ -77,7 +85,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from umm.agent import UMMAgent, reply_channel
 from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
-from umm.core.meta import INT_META_INDEX
+from umm.core.meta import CHAR_META_TO, INT_META_INDEX
 from umm.types.builtin import JsonType
 from media.camera.common import (
     fields, Outbox, INT, CHAR, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
@@ -573,6 +581,7 @@ class Camera:
     def __init__(self, agent, mtype: int, quiet: bool = False, make_source=None,
                  make_encoder=None, make_video=None, make_mic=microphone) -> None:
         self.agent, self.mtype, self.quiet = agent, mtype, quiet
+        self.name, self.node = 'Camera', ''     # its name, and its machine's (runumm says)
         self.make_source = make_source or (lambda dev, fps, width, on_frame, on_end:
                                            Source(dev, fps, width, on_frame, on_end))
         self.make_encoder = make_encoder or Jpeg
@@ -921,6 +930,7 @@ class Camera:
             fr = [t for t in self.frames if t >= now - 5]
             fspan = (fr[-1] - fr[0]) if len(fr) > 1 else 0
             doc = {'settings': dict(self.settings), 'note': self.note,
+                   'name': self.name, 'node': self.node,
                    'cameras': self.cameras, 'dropped': self.dropped,
                    'segments': self.segments, 'sound': self.sound_state(),
                    'mics': self.mics,
@@ -934,26 +944,47 @@ class Camera:
                     JSON.make_tlv(json.dumps(doc))]
         self.send(CAMERA_STATE, tlvs, channel=channel)
 
+    def for_me(self, f: dict) -> bool:
+        """Whether a message is for this camera: every camera on the router
+        receives it, whichever one it names."""
+        number = f.get(('Int', INT_META_INDEX))
+        if number is not None and number != self.settings['camera']:
+            return False
+        name, _, node = f.get(('Char', CHAR_META_TO), '').partition('@')
+        return ((not name or name.lower() == self.name.lower())
+                and (not node or not self.node or node.lower() == self.node.lower()))
+
     def on_start(self, msg) -> None:
-        self.start(settings_from(fields(msg)))
+        f = fields(msg)
+        if self.for_me(f):
+            self.start(settings_from(f))
 
     def on_stop(self, msg) -> None:
-        self.stop()
+        if self.for_me(fields(msg)):
+            self.stop()
 
     def on_settings(self, msg) -> None:
-        self.change(settings_from(fields(msg)))
+        f = fields(msg)
+        if self.for_me(f):
+            self.change(settings_from(f))
 
     def on_status(self, msg) -> None:
-        self.send_state(reply_channel(msg, 1))
+        if self.for_me(fields(msg)):
+            self.send_state(reply_channel(msg, 1))
 
     def on_snapshot(self, msg) -> None:
-        self.snapshot(reply_channel(msg, 1))
+        if self.for_me(fields(msg)):
+            self.snapshot(reply_channel(msg, 1))
 
 
 # ── capability ────────────────────────────────────────────────────────────────
 
 def capability(mtype: int, name: str):
     from umm.capability import make_capability, SubtypeSpec, TLVSpec as T
+    which = [T(2, 'Int', 'Only for the camera with this number (left out: every camera).',
+               meta=INT_META_INDEX, required=False, minimum=0),
+             T(8, 'Char', 'Only for this camera agent: its name, or NAME@MACHINE.',
+               meta=CHAR_META_TO, required=False)]
     sets = [T(2, 'Int', 'The camera number its frames carry (default 1).', meta=META_CAMERA,
               required=False, minimum=0),
             T(8, 'Char', 'The camera: default, a device or its name, or test (a moving '
@@ -983,20 +1014,22 @@ def capability(mtype: int, name: str):
                     'run it; Snapshot takes one picture.',
         subtypes=[
             SubtypeSpec(START, 'Start', 'Open the camera and send frames. Settings given '
-                        'here change them, as Settings does.', 'in', input_tlvs=sets),
-            SubtypeSpec(STOP, 'Stop', 'Stop sending, and close the camera.', 'in'),
+                        'here change them, as Settings does.', 'in', input_tlvs=which + sets),
+            SubtypeSpec(STOP, 'Stop', 'Stop sending, and close the camera.', 'in',
+                        input_tlvs=which),
             SubtypeSpec(SETTINGS, 'Settings', 'Change the settings, until the agent '
-                        'restarts (keep them in [startup.camera]).', 'in', input_tlvs=sets),
+                        'restarts (keep them in [startup.camera]).', 'in', input_tlvs=which + sets),
             SubtypeSpec(CAMERA_STATUS, 'CameraStatus', 'Ask what it is doing.', 'in',
-                        response_subtype=CAMERA_STATE),
+                        input_tlvs=which, response_subtype=CAMERA_STATE),
             SubtypeSpec(CAMERA_STATE, 'CameraState', 'What it is doing, on every change.',
                         'out', output_tlvs=[
                             T(8, 'Char', 'off, starting or on.', meta=META_STATE),
                             frame[0], frame[1],
-                            T(18, 'JSON', 'settings, note, cameras, mics, fps, kbps, dropped, '
+                            T(18, 'JSON', 'settings, name and node (its machine), note, cameras, mics, fps, kbps, dropped, '
                                           'sound (its state, level, and why not).')]),
             SubtypeSpec(SNAPSHOT, 'Snapshot', 'Take one picture now (opening the camera '
-                        'for it if it is off).', 'in', response_subtype=PICTURE),
+                        'for it if it is off).', 'in', input_tlvs=which,
+                        response_subtype=PICTURE),
             SubtypeSpec(PICTURE, 'Picture', 'The picture a Snapshot asked for.', 'out',
                         responds_to=SNAPSHOT, output_tlvs=frame),
             SubtypeSpec(FRAME, 'Frame', 'One picture, while it is on (jpeg).', 'out',
@@ -1017,6 +1050,7 @@ def main() -> None:
                      agent_mtype=args.type)
     apply_permanent(agent, args)
     cam = Camera(agent, args.type, args.quiet)
+    cam.name, cam.node = args.name, os.environ.get('UMM_NODE', '')
 
     def stop(*_):
         try:

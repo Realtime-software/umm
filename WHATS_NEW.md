@@ -135,6 +135,24 @@ UMM Manager Guide, section 1.4, has the details.
   field of the message received.
 - Fixed: on a Raspberry Pi the camera agent could say that PyAV had no v4l2
   input, and not open a camera that works.
+- More than one camera on a router, on one computer or several. Start, Stop,
+  Snapshot, Settings and CameraStatus can say which camera they are for:
+  Int[index] its number, or Char[to] "Camera@mac-mini". Without either they
+  are for every camera, as before. The Camera tab controls its own camera
+  only, says which machine it is on, lists the others, and warns if two have
+  the same number.
+- An agent's section can say several = yes, when several share its mtype:
+  its startup lines then say which one they are for (Char[to]).
+- Fixed: an agent named like another with a dash and more (CameraControl-2)
+  was sent the other's startup lines instead of its own.
+- Fixed: with agents of one name on two machines, the Manager's Agents page
+  could show the other machine's Camera, and saved its settings on both.
+- The tabs that depend on a camera (CameraControl, CameraAlarm, CameraNotify,
+  CameraRecorder, Observer) say when it is off, sends JPEG so cannot be
+  recorded or heard, or has a microphone that is not working, with a button
+  to its tab. The Camera tab offers H.264 when a recorder is running.
+- The default microphone on Linux: where the system has none that works, as
+  on a Raspberry Pi with a USB microphone, the first one found is used.
 
 
 ## 1.8.1 - 24 December 2026

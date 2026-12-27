@@ -1133,7 +1133,7 @@ WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents',
              '/chess': 'UMM Chess', '/tank': 'UMM Tank', '/conveyor': 'UMM Conveyor', '/feed': 'UMM Feeds'}
 # one agent's panel (the Agents page's Own window): the console's Agents page
 # embedded for that agent only
-AGENT_PANEL = re.compile(r'/agents\?embed=1&agent=([\w.%-]{1,80})(?:&mtype=(\d{1,6}))?')
+AGENT_PANEL = re.compile(r'/agents\?embed=1&agent=([\w.%-]{1,80})(?:&mtype=(\d{1,6}))?(?:&node=([\w.%-]{1,120}))?')
 WEB_WINDOWS: Dict[str, object] = {}
 WEB_LOCK = threading.Lock()
 

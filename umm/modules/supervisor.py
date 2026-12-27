@@ -626,7 +626,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         both itself.  With nodes, OnAttach asks the node service whether an
         attach is ours: the same name may run on another machine."""
         from .onattach import OnAttach
-        self._onattach = OnAttach(self._client, messages)
+        self._onattach = OnAttach(self._client, messages, node=self.node or '')
         if self._node_service:
             self._onattach.accept = self._node_service.accept
         if not self.node_only:
@@ -1139,7 +1139,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         local = getattr(self, '_local_conf', None)
         local = Path(local) if local else umm_ctl.default_local_conf(conf)
         cfg = umm_ctl.parse_config(conf, local if local.exists() else None)
-        return {a.display_name: a.startup_messages for a in cfg.agents.values()
+        return {a.display_name: a.lines_to_send for a in cfg.agents.values()
                 if a.startup_messages}
 
     def _kept(self, name: str) -> None:

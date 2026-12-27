@@ -32,8 +32,15 @@
           border-radius:6px;cursor:crosshair;touch-action:none" aria-label="What the observer sees"></canvas>
         <div class="bars" style="max-width:640px;margin-top:8px"></div>
         <div class="br" style="margin-top:8px"><button class="btn p go">Start</button><button class="btn d stop">Stop</button>
-          <span class="res"></span></div><p class="hint note"></p></div>`);
+          <span class="res"></span></div><div class="trouble" role="status" hidden style="color:var(--danger)"></div>
+        <p class="hint note"></p></div>`);
       cards.appendChild(see);
+      // the camera shown is told to be listened to, and sends no sound
+      const cams = UMM.cameras(ctx, trouble);
+      function trouble() {
+        const why = cur === null || !watches('sound').length ? [] : cams.trouble(cur, {sound: true}).filter(w => !/is off|not sending sound/.test(w));
+        UMM.cameraWarning(S('.trouble'), cams, why.length ? [[cur, ['It listens for sound, but: ' + why.join(' ')]]] : []);
+      }
       const S = s => see.querySelector(s), canvas = S('canvas'), g = canvas.getContext('2d');
       S('.go').onclick = async () => ctx.result(S('.res'), await ctx.send(`${M},109`));
       S('.stop').onclick = async () => ctx.result(S('.res'), await ctx.send(`${M},110`));
@@ -162,7 +169,7 @@
         F('.cam').hidden = !cameraRow();
       }
       const cameraRow = () => [...document.querySelectorAll('.ag')].find(r => r.offsetParent && /mtype 5510\b/.test(r.textContent));
-      F('.cam').onclick = () => { const r = cameraRow(); if (r) r.click(); };
+      F('.cam').onclick = () => { const b = cur === null ? null : cams.button(cur), r = cameraRow(); if (b) b.click(); else if (r) r.click(); };
       ctx.subscribe(5510, 106, [], msg => {
         try {
           const s = JSON.parse(msg.get('JSON') || '{}').settings || {};
@@ -235,7 +242,7 @@
       // ── its state, and its picture ────────────────────────────────────────
       function redraw() { cameraText(); bars(); draw(); }
       function cameraText() {
-        micText();
+        micText(); trouble();
         const c = doc.cameras.find(c => c.camera === cur);
         S('.about').textContent = c ? `${c.state === 'live' ? `${c.width}×${c.height}, ${c.codec === 'h264' ? 'H.264' : 'JPEG'}, ${c.sound ? 'with sound' : 'no sound'}`
           : c.state === 'lost' ? 'Lost: nothing is coming from it' : 'Off'}` : '';

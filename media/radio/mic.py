@@ -76,6 +76,7 @@ from __future__ import annotations
 import collections
 import errno
 import json
+import re
 import shutil
 import signal
 import subprocess
@@ -83,6 +84,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from typing import Optional
 
 from umm.agent import UMMAgent, reply_channel
 from umm.cli import standard_parser, parse_standard, apply_permanent
@@ -307,6 +309,20 @@ class Source:
             yield from packet.decode()
 
     def read_arecord(self, dev: str) -> None:
+        """With the default microphone, the first one there is if the system has
+        no default that works, as on a Raspberry Pi with a USB microphone."""
+        self._pending, self.t = self.np.zeros(0, dtype=self.np.int16), time.time()
+        why = self.arecord(dev)
+        for name in linux_mics() if why and dev == 'default' else []:
+            if self.arecord(name) is None:
+                return
+        if why:
+            raise SourceError(f'arecord stopped: {why} (is a microphone plugged in? arecord -l '
+                              f'lists them; Char[device] "plughw:1,0" picks card 1)')
+
+    def arecord(self, dev: str) -> Optional[str]:
+        """Read this device until stopped.  Returns why it would not start, or
+        None; raises SourceError if it stops later."""
         cmd = ['arecord', '-q', '-t', 'raw', '-f', 'S16_LE', '-c', '1', '-r', str(RATE)]
         if dev != 'default':
             cmd += ['-D', dev]
@@ -315,18 +331,32 @@ class Source:
         except FileNotFoundError:
             raise SourceError('no microphone support: this PyAV has no ALSA, and arecord '
                               'is not installed (sudo apt install alsa-utils)')
-        self._pending, self.t = self.np.zeros(0, dtype=self.np.int16), time.time()
+        heard = False
         try:
             while not self.stopping.is_set():
                 data = proc.stdout.read(BLOCK * 2)
                 if not data:
-                    err = proc.stderr.read().decode('utf-8', 'replace').strip()
-                    raise SourceError(f'arecord stopped: {err or "no sound"} (is a microphone '
-                                      f'plugged in? arecord -l lists them; Char[device] '
-                                      f'"plughw:1,0" picks card 1)')
+                    err = proc.stderr.read().decode('utf-8', 'replace').strip() or 'no sound'
+                    if heard:
+                        raise SourceError(f'arecord stopped: {err}')
+                    return err
+                heard = True
                 self.blocks_out(self.np.frombuffer(data, dtype=self.np.int16), self.t)
         finally:
             proc.kill()
+        return None
+
+
+def linux_mics() -> list:
+    """arecord's names for the sound cards that can record: plughw:1,0."""
+    if not shutil.which('arecord'):
+        return []
+    try:
+        out = subprocess.run(['arecord', '-l'], capture_output=True, text=True, timeout=5,
+                             env={'LC_ALL': 'C', 'PATH': '/usr/bin:/bin'}).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return [f'plughw:{a},{b}' for a, b in re.findall(r'^card (\d+):.*?device (\d+):', out, re.M)]
 
 
 class Encoder:

@@ -213,7 +213,8 @@ let configured = [];             // the agents in the confs (the server reads th
 // not running
 const QUERY = new URLSearchParams(location.search);
 const EMBED = QUERY.get('embed') === '1';
-let want = QUERY.get('agent') ? {name: QUERY.get('agent'), mtype: Number(QUERY.get('mtype')) || null} : null;
+let want = QUERY.get('agent') ? {name: QUERY.get('agent'), mtype: Number(QUERY.get('mtype')) || null,
+                                        node: QUERY.get('node') || ''} : null;
 let shownStopped = null;         // the stopped agent whose page is shown
 let parentOrigin = null;         // the UMM Manager's, when it shows this page
 if (EMBED) {
@@ -353,7 +354,10 @@ const capOf = a => caps[a.mtype] || null;
 // its name on the bus; a bridge attaches to this router as NAME-A)
 const confOf = name => configured.find(c => c.name === name) || null;
 function runningAs(c) {
-  return agents.find(a => (c.mtype && a.mtype === c.mtype) || a.name === c.display_name || a.name === c.name)
+  const its = a => a.name === c.display_name || a.name === c.name, type = a => c.mtype && a.mtype === c.mtype;
+  // several may share its type, or its name too (cameras): the one shown now, if it is one of them
+  return (selected && !(want && want.asked) && agents.find(a => a.attach_id === selected.attach_id && its(a)))
+      || agents.find(a => its(a) && type(a)) || agents.find(a => type(a) || its(a))
       || agents.find(a => a.name === `${c.display_name}-A`) || null;
 }
 function pickWanted() {
@@ -364,7 +368,10 @@ function pickWanted() {
     // its mtype, for when it has stopped (the confs may leave it to its module)
     try { if (a.mtype > 0) localStorage.setItem('ummMtype:' + c.name, String(a.mtype)); } catch (e) {}
     shownStopped = null;
-    if (!selected || selected.attach_id !== a.attach_id) select(a);
+    // just asked for: another machine's of the same name may be shown now
+    const again = want.asked && agents.filter(x => x.name === a.name).length > 1;
+    want.asked = false;
+    if (again || !selected || selected.attach_id !== a.attach_id) select(a);
     if (!EMBED) want = null;             // chosen once; then the page is as usual
     return;
   }
@@ -399,7 +406,8 @@ window.addEventListener('message', e => {
   if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(e.origin)) return;
   const d = e.data || {};
   if (d.umm === 'select' && d.agent) {
-    want = {name: String(d.agent), mtype: Number(d.mtype) || null}; shownStopped = null; pickWanted();
+    want = {name: String(d.agent), mtype: Number(d.mtype) || null, node: String(d.node || ''), asked: true};
+    shownStopped = null; pickWanted();
   } else if (d.umm === 'refresh') listAgents();
   else if (d.umm === 'stop-playing') {
     for (const id of [...playing.keys()]) dropPlaying(id);
@@ -572,7 +580,9 @@ function makeCtx(agent, el) {
     // Keep settings for the agent's next start: the supervisor of the machine
     // it runs on writes the lines in its umm.local.conf (NodeKeep, 12,116), in
     // place of those of the given subtypes.  Resolves {ok, msg}.
-    keep(subtypes, lines) {
+    // node: the machine it is on, if the panel knows (another may run one of
+    // the same name); else the one that runs it.
+    keep(subtypes, lines, node = '') {
       const id = 1 + Math.floor(Math.random() * 2147483646);
       const int = v => ({type_id: 2, mword: 0, value: v}), text = v => ({type_id: 8, mword: 0, value: v, exact: true});
       return new Promise(async resolve => {
@@ -583,7 +593,7 @@ function makeCtx(agent, el) {
           resolve(ints[1] === 0 ? {ok: true, msg: `saved on ${texts[0]} for next time`}
                                 : {ok: false, msg: `In use, but not saved: ${texts[1] || 'refused'}`});
         });
-        if (!ctx.sendFields(12, 116, [text(''), text(agent.name), ...lines.map(text), int(id), ...subtypes.map(int)]))
+        if (!ctx.sendFields(12, 116, [text(node), text(agent.name), ...lines.map(text), int(id), ...subtypes.map(int)]))
           return resolve({ok: false, msg: 'Not saved: not connected to the router'});
         setTimeout(() => resolve({ok: false, msg: 'In use, but not saved: no supervisor answered for this agent. '
           + 'If UMM was updated since it started, restart it.'}), 15000);
@@ -596,6 +606,10 @@ function makeCtx(agent, el) {
                 desc: `agents page: ${agent.name}`, dont_send_self: false});
       });
     },
+    // the machine whose agent was asked for (the UMM Manager says), or ''
+    node: (want && want.node) || '',
+    // another agent's tab in place of this one, by its attach id
+    open(id) { const a = agents.find(a => a.attach_id === id); if (want) want.node = ''; if (a) select(a); },
     generic(into, header = false) { genericPanel(Object.assign({}, ctx, {el: into}), header); },
     result(target, r) {                     // show a send's result in an element
       target.className = 'res ' + (r.ok ? 'ok' : 'err'); target.textContent = r.ok ? '✓ ' + r.msg : r.msg;

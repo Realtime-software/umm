@@ -17,8 +17,13 @@ any startup_msg keys in its [agent.NAME] section::
 
 runumm compiles them into one file for the supervisor (``--startup-messages``):
 one line per message, ``NAME<TAB>message``.  NAME is the agent's process
-name; an attaching agent whose name is NAME, or NAME followed by ``-`` (the
-bridge's NAME-A) or ``@`` (an identity), gets NAME's messages.
+name; an attaching agent whose name is NAME, a bridge's NAME-A or NAME-B, or
+NAME followed by ``@`` (an identity), gets NAME's messages.
+
+An agent of which several run on one router with one mtype (cameras) has
+``several = yes`` in its [agent.NAME] section.  Every one of them receives a
+message to that mtype, so runumm marks its lines (``@to``), and they are sent
+with ``Char[to] "NAME@MACHINE"``: the others leave them alone.
 
 Before sending, the supervisor waits (up to 10 s) until the agent has
 subscribed to the message's mtype and subtype, asking the router (ListSubs),
@@ -35,12 +40,15 @@ import time
 from typing import Callable, Dict, List, Optional, Tuple
 
 from ..core.messages import Channel, MType, UMMSubType
+from ..core.meta import CHAR_META_TO
 from ..core.tlv import TLV, TLV_INT, decode_all
+from ..types.builtin import StringType
 
 logger = logging.getLogger(__name__)
 
 READY_TIMEOUT = 10.0
 SVC = int(Channel.SERVICE)
+TO = '@to '                       # a line that is to say whom it is for
 
 
 def load(path) -> Dict[str, List[str]]:
@@ -77,8 +85,9 @@ def _lifecycle(msg) -> Tuple[int, str]:
 class OnAttach:
     """Sends each agent's startup messages whenever it attaches."""
 
-    def __init__(self, client, messages: Dict[str, List[str]]) -> None:
+    def __init__(self, client, messages: Dict[str, List[str]], node: str = '') -> None:
         self.client = client
+        self.node = node          # this machine, for lines that say whom they are for
         self.parsed = self._parse(messages)
         self._started = False
         self._subs: Dict[int, list] = {}
@@ -88,8 +97,7 @@ class OnAttach:
         # (nodes: the same name may run on another machine); None = always
         self.accept: Optional[Callable[[str, str], bool]] = None
 
-    @staticmethod
-    def _parse(messages: Dict[str, List[str]]) -> Dict[str, List[Tuple[str, int, int, List[TLV]]]]:
+    def _parse(self, messages: Dict[str, List[str]]) -> Dict[str, List[Tuple[str, int, int, List[TLV]]]]:
         from ..tools.send import _setup_names, parse_message
         if messages:
             # The names as they are now: an agent added since this process
@@ -99,7 +107,10 @@ class OnAttach:
         for name, lines in messages.items():
             for line in lines:
                 try:
-                    mt, st, tlvs = parse_message(line)
+                    mt, st, tlvs = parse_message(line[len(TO):] if line.startswith(TO) else line)
+                    if line.startswith(TO):
+                        to = f'{name}@{self.node}' if self.node else name
+                        tlvs = list(tlvs) + [StringType().make_tlv(to, meta=CHAR_META_TO)]
                 except Exception as exc:
                     logger.error("startup_msg for %s not understood (%r): %s", name, line, exc)
                     continue
@@ -167,8 +178,11 @@ class OnAttach:
                     ', '.join(sorted(self.parsed)))
 
     def _owner(self, proc_name: str) -> Optional[str]:
-        for name in self.parsed:
-            if proc_name == name or proc_name.startswith((name + '-', name + '@')):
+        """Whose lines an attaching agent gets.  Camera-2 is an agent of its
+        own, not Camera's: only a bridge's two ends are NAME-A and NAME-B."""
+        base = proc_name.split('@')[0]
+        for name in (proc_name, base, base[:-2] if base.endswith(('-A', '-B')) else base):
+            if name in self.parsed:
                 return name
         return None
 

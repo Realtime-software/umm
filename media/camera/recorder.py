@@ -134,6 +134,7 @@ class Recorder:
                     self.finish(cam, 'changed')
             cam.held.append(s)
             cam.heard, cam.codec = time.time(), 'h264'
+            self.jpeg_over(cam)
             while cam.held[0]['end'] < s['end'] - self.settings['pre'] - 1:
                 cam.held.popleft()
             if cam.rec and s['end'] - cam.rec['start'] > 60 * self.settings['minutes']:
@@ -162,6 +163,8 @@ class Recorder:
             cam = self.camera(number)
             changed = codec and codec != cam.codec
             cam.codec = codec or cam.codec
+            if codec == 'h264':
+                self.jpeg_over(cam)
             if state == 'off' or state.startswith('failed'):
                 had = cam.held or cam.rec or cam.want
                 if cam.rec:
@@ -183,6 +186,12 @@ class Recorder:
         self.note = (f'Camera {cam.number} sends JPEG pictures: to record it, set it to send as '
                      f'H.264 (on its tab, or Camera,Settings Char[codec] "h264")')
         self.say(self.note)
+
+    def jpeg_over(self, cam: Camera) -> None:
+        """It sends H.264 now: stop saying that it does not."""
+        if self.note.startswith(f'Camera {cam.number} sends JPEG'):
+            self.note = ''
+            self.send_state()
 
     def record(self, f: dict) -> None:
         number = f.get(('Int', INT_META_INDEX))

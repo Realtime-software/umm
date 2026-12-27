@@ -524,6 +524,9 @@ class MtypeTest(unittest.TestCase):
                 {'name': 'mine', 'display_name': 'Mine', 'state': 'running', 'mtype': 1050},
                 {'name': 'old', 'state': 'stopped', 'mtype': 1300}]}]
         # the same agent on both (relay) is there on purpose; different ones are not
+        several = [{'node': n, 'agents': [{'name': a, 'mtype': 5510, 'state': 'running', 'several': True}]}
+                   for n, a in (('alpha', 'camera'), ('beta', 'camera-2'))]
+        self.assertEqual(nodes.shared_mtypes(several), {})
         self.assertEqual(nodes.shared_mtypes(reports),
                          {1050: [('mac', 'timer'), ('mac', 'timer-2'), ('pi', 'Mine')]})
 

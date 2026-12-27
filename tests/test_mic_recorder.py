@@ -315,6 +315,7 @@ class RecorderTest(unittest.TestCase):
         self.assertEqual(Path(base + '.srt').read_text(),
                          '1\n00:00:00,000 --> 00:00:05,000\nWoof woof.\n\n'
                          '2\n00:00:05,000 --> 00:00:07,000\nGrr.\n\n')
+        self.rec.outbox.flush()                            # sent by a thread of its own
         saved = [f[('Char', C.META_FILE)] for mt, st, f in self.agent.sent if st == C.REC_SAVED]
         self.assertEqual(saved, ['station-100/2026-12-03/22.41.07 R3-1.mp3',
                                  'station-100/2026-12-03/22.42.07 R3-2.mp3'])
