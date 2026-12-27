@@ -817,7 +817,14 @@ FSM_CAPABILITY = make_capability(
         SubtypeSpec(subtype=104, name="StateInfo", direction="out",
                     responds_to=103,
                     description=("Current state report: Int(state_index)  Char(state_name)  "
-                                 "Int(state_count).")),
+                                 "Int(state_count), and JSON: its states, settings, how long "
+                                 "it has been there.")),
+        SubtypeSpec(subtype=105, name="Set", direction="in", response_subtype=104,
+                    description="Change a setting: a SET line of its file, $name in the others.",
+                    input_tlvs=[TLVSpec(type_id=8, name="Char", meta=28, required=True,
+                                        description="The setting's name."),
+                                TLVSpec(type_id=8, name="Char", meta=29, required=True,
+                                        description="What it is to be.")]),
     ],
 )
 

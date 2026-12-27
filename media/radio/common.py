@@ -51,7 +51,7 @@ from typing import Dict, Iterator, List, Optional, Tuple
 
 from umm.core.registry import registry
 from umm.core.tlv import decode_all
-from umm.core.meta import INT_META_INDEX, UTIME_META_START, CHAR_META_TEXT
+from umm.core.meta import INT_META_DAYS, INT_META_INDEX, UTIME_META_START, CHAR_META_TEXT
 from umm.types.builtin import IntType, StringType, RawType, UTimeType
 
 MT_RADIO      = 5500
@@ -136,7 +136,7 @@ META_CAUSE     = 1128   # Char: what started a recording: trigger or hand
 META_WHY       = 1129   # Char: what ended it: timer, quiet, trim, stop, finish, ended
 META_SECONDS   = 1130   # Int: seconds (Monitor's length)
 META_FILE      = 1131   # Char: a file the recorder saved, inside its folder
-META_DAYS      = 1132   # Int: days the recorder keeps files (0: always)
+META_DAYS      = INT_META_DAYS   # Int: days the recorder keeps files (0: always): UMM's own word
 META_MINUTES   = 1133   # Int: minutes of a station in one file
 META_CLIP      = 1134   # Int: a clip number, for the recorder
 META_OK        = 1135   # Bool: a request was done (true) or refused (false)

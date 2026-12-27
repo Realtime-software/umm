@@ -580,7 +580,7 @@ function makeCtx(agent, el) {
           const ints = msg.fields.filter(f => f.type === 'Int').map(f => Number(f.value));
           if (ints[0] !== id) return;
           const texts = msg.fields.filter(f => f.type === 'Char').map(f => unquote(f.value));
-          resolve(ints[1] === 0 ? {ok: true, msg: `saved on ${texts[0]}, for its next start`}
+          resolve(ints[1] === 0 ? {ok: true, msg: `saved on ${texts[0]} for next time`}
                                 : {ok: false, msg: `In use, but not saved: ${texts[1] || 'refused'}`});
         });
         if (!ctx.sendFields(12, 116, [text(''), text(agent.name), ...lines.map(text), int(id), ...subtypes.map(int)]))

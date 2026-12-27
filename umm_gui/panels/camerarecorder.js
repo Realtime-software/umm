@@ -1,6 +1,6 @@
 /* The camera recorder (media/camera/recorder.py): each camera, whether it is
-   being recorded and whether the database has it, Record and Stop by hand, and
-   the settings.  The recordings themselves are on the viewer's tab.  Fields
+   being recorded and whether it is being saved, Record and Stop by hand, and
+   the settings.  The recordings themselves are on the recording viewer's tab.  Fields
    are named by the meta words in media/camera/camera.conf. */
 (() => {
   const META = {state: 1112};
@@ -25,21 +25,18 @@
         <div class="br"><button class="btn see">Recordings</button><span class="res"></span></div></div>`);
       cards.appendChild(run);
       const $ = s => run.querySelector(s);
-      const viewer = () => [...document.querySelectorAll('.ag')].find(r => r.offsetParent && /mtype 5511\b/.test(r.textContent));
+      const viewer = () => [...document.querySelectorAll('.ag')].find(r => r.offsetParent && /mtype 5518\b/.test(r.textContent));
       $('.see').onclick = () => {
         const r = viewer();
-        if (!r) return ctx.result($('.res'), {ok: false, msg: 'the viewer plays them: start camera-viewer'});
+        if (!r) return ctx.result($('.res'), {ok: false, msg: 'the recording viewer plays them: start recording-viewer'});
         r.click();
-        let tries = 0;                                     // its tab takes a moment to draw
-        const t = setInterval(() => { const b = document.querySelector('.recs');
-          if (b || ++tries > 20) clearInterval(t); if (b) b.click(); }, 150);
       };
       $('tbody').onclick = async e => {
         const b = e.target.closest('button'); if (!b) return;
         ctx.result($('.res'), await ctx.send(`${M},${b.dataset.do} Int[index] ${b.dataset.cam}`
           + (b.dataset.do === '101' ? ' Char[cause] "hand"' : '')));
       };
-      const now = c => c.state === 'recording' ? `Recording (${why(c)})${c.saved ? '' : ', not yet seen in the database'}`
+      const now = c => c.state === 'recording' ? `Recording (${why(c)})${c.saved ? '' : ', not yet seen to be saved'}`
         : c.state === 'waiting' ? 'Waiting for the camera'
         : c.live ? 'Ready' : c.codec === 'jpeg' ? 'Sends JPEG: only H.264 can be recorded' : 'Not sending';
       const length = c => { if (c.state !== 'recording') return '';
@@ -57,7 +54,7 @@
         <div class="fr"><div class="field"><label for="rp">Start this long before (s)</label><input id="rp" class="mono" type="number" min="0" max="60"></div>
           <div class="field"><label for="rm">Longest recording (min)</label><input id="rm" class="mono" type="number" min="1" max="60"></div></div>
         <p class="hint">It holds that many seconds of each camera in memory. A longer recording goes on as another.
-          How many recordings are kept is in media/camera/camera_database.conf: a week, or 10 GB.</p>
+          How many recordings are kept is set where they are kept: on the RecordingFiles tab.</p>
         <div class="br"><button class="btn p save">Change the settings</button><span class="res"></span></div>
         <p class="hint">Changes are saved too, in umm.local.conf on the computer the recorder runs on.</p></div>`);
       cards.appendChild(set);
@@ -68,7 +65,7 @@
         ctx.result(f('.res'), answer);
         if (!answer.ok) return;
         const kept = await ctx.keep([103], [`CameraRecorder,Settings ${fields}`]);
-        ctx.result(f('.res'), kept.ok ? {ok: true, msg: `changed, and ${kept.msg}`} : kept);
+        ctx.result(f('.res'), kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       };
 
       ctx.subscribe(M, 105, [], msg => {

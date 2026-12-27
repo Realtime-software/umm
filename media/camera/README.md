@@ -14,8 +14,11 @@ save them, look for movement, or send one on when something happens.
 | camera.py | 5510 Camera | Opens the camera when told to, and sends Frames (JPEG) or Segments (H.264) |
 | observer.py | 5513 Observer | Says when something moves in a camera's picture, or it hears a sound (group observer) |
 | recorder.py | 5514 CameraRecorder | Records a camera when told to, from a few seconds before (group recording) |
-| (umm/modules/database.py) | 5515 CameraDatabase | Keeps the recordings, and deletes the oldest (group recording) |
-| viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page, and plays the recordings |
+| files.py | 5517 RecordingFiles | Keeps the recordings as MP4 files, and deletes the oldest (group recording) |
+| (umm/modules/database.py) | 5515 CameraDatabase | Keeps them in a database, instead or as well (group recording-database) |
+| camera_control.fsm (umm/modules/fsm.py) | 5516 CameraControl | Tells the recorder when, from what the observer says (group surveillance) |
+| viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page |
+| recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
 
 They need PyAV, and sound and the observer need numpy: `./runumm setup
 whisper` installs both (with the radio's transcriber), and runumm gives the
@@ -154,7 +157,6 @@ their consent, even where filming them is not: check before leaving it on.
     http://localhost:8910/?camera=v1       video 1 (media/video)
     http://localhost:8910/frame.jpg        the latest JPEG picture
     http://localhost:8910/status           what it has, as JSON
-    http://localhost:8910/recordings       the recordings, to play or save as MP4
 
 To watch from another computer, give the viewer `--http-host 0.0.0.0` (in
 its section of umm.local.conf, `options = --quiet --http-host 0.0.0.0`), or
@@ -175,7 +177,8 @@ what to do about it is for whoever hears it.
 
 An area is in percent of the picture, from its top left.  It is easier on the
 observer's tab: drag on the picture, name the area, press Set trigger, and see
-its level against the trigger.  With no Int[index] a watch is for every
+its level against the trigger.  Trigger on sets movement and sound together, or
+one of them; either sets it off.  With no Int[index] a watch is for every
 camera that has none of its own.  umm.conf starts it with the whole picture
 and the sound of every camera; the tab writes the lines to keep yours.
 
@@ -187,28 +190,8 @@ and the sound of every camera; the tab writes the lines to keep yours.
 | 114 Lost, 115 Back | A camera failed, or nothing came from it for 10 seconds; and it is sending again.  A camera told to stop is not lost |
 
 Int[active] counts what is still going on that camera, so an Ended with
-Int[active] 0 means all is quiet.  A state machine (umm.modules.fsm) can wait
-for just that, and start a timer for how long to go on recording:
-
-    STATE RUNNING
-        NEXT_STATE RECORDING
-            RCV_MSG Observer,Started Int[index] 1
-            SND_MSG CameraRecorder,Record Int[index] 1 Char[cause] "movement"
-    STATE RECORDING
-        NEXT_STATE FINISHING
-            RCV_MSG Observer,Ended Int[index] 1 Int[active] 0
-            SND_MSG Timer,Request Char[name] "camera-1/finish" UTime 30 Int 1 Msg{5514,900 Int[index] 1}
-    STATE FINISHING
-        NEXT_STATE RECORDING
-            RCV_MSG Observer,Started Int[index] 1
-            SND_MSG Timer,Cancel Char[name] "camera-1/finish"
-        NEXT_STATE RUNNING
-            RCV_MSG 5514,900 Int[index] 1
-            SND_MSG CameraRecorder,Stop Int[index] 1
-
-Movement again while the timer runs cancels it, so an old timer never stops
-a recording that has started again.  (5514,900 is a message only this machine
-uses, for "the time is up".)  The recorder is the next section.
+Int[active] 0 means all is quiet.  That is what recording by itself waits for:
+see below.
 
 Movement is measured as Video Recorder with Trigger does it: ten times a
 second, on a 64 x 48 grid, against a background that follows the picture over
@@ -226,8 +209,8 @@ takes about a tenth of one core of a Mac, JPEG less.
 
     ./runumm start recording
 
-starts the recorder, the database agent that keeps the recordings, and the
-viewer.  The recorder decides nothing: it records when it is told to, from its
+starts the recorder, the files agent that keeps the recordings, and the
+recording viewer.  The recorder decides nothing: it records when it is told to, from its
 tab or by a message, so whatever controls it can be changed without touching
 it.
 
@@ -242,19 +225,14 @@ back a Stop that has not happened yet.  With no Int[index], both are for every
 camera.
 
     camera  ->  Segment  ->  recorder  ->  Segment (with the recording's number)
-                                              ->  camera-database  ->  a file
-    viewer  ->  Query    ->  camera-database  ->  Row  ->  viewer
+                                              ->  recording-files  ->  a file
+    recording-viewer  ->  Query  ->  recording-files  ->  Row  ->  recording-viewer
 
-The recorder keeps nothing itself, and the viewer never opens the file, so
-each can be on a different computer, with bridges between.  The database is
-the ordinary database agent with media/camera/camera_database.conf.  It keeps
-the recordings in umm/Recordings in your home folder, and deletes the oldest
-beyond 7 days or 10 GB, whichever comes first: about 14 hours of recording at
-the usual 200 KB a second.  The file does not shrink, but its space is used
-again.  To change that, or the folder, edit camera_database.conf and restart
-camera-database.  On a Raspberry Pi use a USB drive, not the SD card.
+The recorder keeps nothing itself, and the recording viewer never opens a file, so each
+can be on a different computer, with bridges between.  See "The recordings"
+below for where they are.
 
-A few seconds after a recording starts, the recorder asks the database for
+A few seconds after a recording starts, the recorder asks whether anyone has
 it, and its tab says **Recordings are not being saved** if it is not there.
 
 | Message | When |
@@ -267,9 +245,94 @@ it for 10 seconds), long (longer than Int[minutes], 10) or changed (the
 camera's settings).  After the last three it goes on by itself as another
 recording.
 
-The viewer's Recordings page lists them, newest first, and plays one with its
-sound; drag its bar to move about in it.  Save makes an MP4 file of it that
-plays anywhere.
+The recording viewer, on its tab or at http://localhost:8911/, has the newest
+in front and the earlier ones behind it, with a picture from each.  Go back
+with Earlier and Later, the arrow keys (Page Up and Down: ten at a time; Home
+and End), the scroll wheel, or the day's line at the side.  Click the one in front, or press Enter, to play it
+with its sound; drag its bar to move about in it.  Save makes an MP4 file of
+it that plays anywhere.  List shows them as a table.
+
+
+## The recordings
+
+files.py keeps each as an MP4 file that any player opens:
+
+    umm/Recordings/2026-12-27/camera-1 10-14-06 movement in door.mp4
+
+in your home folder, and deletes the oldest beyond 7 days or 10 GB, whichever
+comes first: about 14 hours of recording at the usual 200 KB a second.  Change
+that on its tab, or by message:
+
+    ./runumm start send -- 'RecordingFiles,Settings Int[days] 30 Int[gb] 100'
+
+On a Raspberry Pi use a USB drive, not the SD card: Char[folder] is where.
+
+- Everything known about a recording is inside its file, so there is no index
+  to lose or repair.  Files can be renamed, copied, moved away and put back,
+  in any folder one level down, while it runs.
+- Each second is on the disk before the next comes.  After a power cut the
+  file plays up to there.
+- It deletes only files it made, never the one being recorded, and nothing at
+  all until it has been given its Settings (umm.conf sends them).
+
+**Or a database.**  runumm start recording-database starts the ordinary
+database agent with camera_database.conf, which has its folder, and how much
+to keep: edit it, and restart camera-database.  It hears the same messages from
+the recorder, and answers the same Query messages from the recording viewer, so neither
+is told which there is.  Its file does not shrink when old recordings go, but
+the space is used again.
+
+Run either, or both, or one on each of two computers.  Every one of them then
+answers each question, and it does not matter:
+
+- to play, the first answer that has the video is enough: they all have the
+  same bytes, numbered by the recorder
+- "I have not got it" counts only when all of them say so, so what one missed
+  is filled in from another
+- the list is all their answers together, with each recording once
+
+Another way to keep them is another agent: listen to 5514's 106, 107 and 108,
+and answer 5515's Query for the tables recordings, finished and segments.
+
+
+## Recording by itself
+
+    ./runumm start surveillance
+
+starts all of it: the camera, the observer, the recorder, the files agent,
+both viewers, and CameraControl, a state machine that tells the recorder when.  Then
+start the camera, on its tab or with Camera,Start.
+
+    START       the camera is off or lost
+    RUNNING     the camera is on, and quiet
+    RECORDING   the observer has reported something: Record
+    FINISHING   all is quiet again: a timer is running.  Something else goes
+                back to RECORDING and cancels the timer; when the time is up,
+                Stop, and RUNNING
+
+Its tab shows which, and has the settings; or by message:
+
+    ./runumm start send -- 'CameraControl,Set Char[name] "after" Char[value] "60"'
+
+| Setting | What it is |
+|---|---|
+| camera | Which camera: 1 |
+| after | Seconds to go on once it is quiet: 30 |
+| cause | What starts a recording: movement, sound, or empty for both |
+| area | Only movement in this area of the observer's; empty for anywhere |
+
+How sensitive it is belongs to the observer, and how long before the movement
+a recording starts to the recorder (Int[pre]).
+
+- A recording started by hand ends too when it next finishes one.
+- What was already going on when it started is not recorded; the next thing is.
+- Stopping it while it records stops the recording.  If the observer stops
+  working while it records, it takes that as quiet after a minute (from the
+  observer's Level messages, so not with Int[every] 0).
+- One state machine looks after one camera.  For a second, copy
+  [agent.camera-control] in umm.conf as the comment there says.
+- To do something else, change media/camera/camera_control.fsm.  Restart
+  (102) reads it again.
 
 
 ## Messages
@@ -297,7 +360,17 @@ plays anywhere.
                   105 RecorderState  106 Recording  107 Recorded  108 Segment
                   (their fields are at the top of recorder.py)
 
-    5515 CameraDatabase   the database agent's: 104 Query, 105 QueryDone, 106 Row ...
+    5516 CameraControl    a state machine's: 103 Status, 104 StateInfo, 105 Set;
+                          900 TimeUp and 901 NothingHeard are its own timers
+
+    5515          what is asked of whoever keeps the recordings, and the answers:
+                  104 Query, 105 QueryDone, 106 Row ... as the database agent's
+
+    5517 RecordingFiles
+                  101 Settings  Char[folder] Int[days] Int[gb]
+                  102 FilesStatus  103 FilesState
+
+    5518 RecordingViewer  has no messages of its own: it asks 5515
 
 The field names are in media/camera/camera.conf and project.conf.  Watch
 the messages with the parser, or on the console (which shows a large Raw

@@ -5,8 +5,9 @@ Camera Recorder Agent - records cameras when it is told to, starting a few
 seconds before it was told.  It decides nothing itself: a state machine or a
 U script tells it when, from what the observer says (or a person does, on its
 tab).  Nor does it keep anything: it sends what is to be kept as messages, and
-a database agent saves them (umm/modules/database.py, with
-camera_database.conf), on this machine or another.
+the files agent saves them (files.py), or a database agent does
+(umm/modules/database.py, with camera_database.conf), or both, on this machine
+or another.
 
 mtype = 5514  (CameraRecorder)
 
@@ -76,7 +77,7 @@ JSON = JsonType()
 LOST_AFTER = 10.0      # seconds without a Segment: the camera is lost
 STOP_WAIT  = 3.0       # seconds a Stop waits for the Segment it came in the middle of
 ASK_EVERY  = 4.0       # seconds between asking whether a recording is being saved
-NOT_SAVED  = ('Recordings are not being saved: start the camera-database agent (group '
+NOT_SAVED  = ('Recordings are not being saved: start the recording-files agent (group '
               'recording), or its bridge if it is on another machine')
 
 
@@ -298,7 +299,7 @@ class Recorder:
                 self.note = NOT_SAVED
                 self.say(self.note)
                 self.send_state()
-            self.announce(cam)                 # for a database that has started since
+            self.announce(cam)                 # for one that has started since
         self.request += 1
         rec['asked'], rec['ask'] = self.request, time.time() + ASK_EVERY
         self.outbox.send(mtype=MT_DATABASE, subtype=db.ST_QUERY, channel=1, tlvs=[
@@ -319,7 +320,7 @@ class Recorder:
     def on_database_error(self, msg) -> None:
         text = [CHAR.unpack(t.value) for t in decode_all(msg.tdata.value) if t.type_id == CHAR.TYPE_ID]
         with self.lock:
-            note = 'The database could not save it: ' + (text[-1] if text else 'no reason given')
+            note = 'It could not be saved: ' + (text[-1] if text else 'no reason given')
             if note != self.note:
                 self.note = note
                 self.say(note)
@@ -375,8 +376,8 @@ def capability(mtype: int, name: str):
     area = T(8, 'Char', 'The area.', meta=META_AREA, required=False)
     return make_capability(
         what='CameraRecorder', instance=name, mtype=mtype,
-        description='Records cameras when it is told to, from a few seconds before. A database '
-                    'agent (camera-database) keeps the recordings, and the viewer plays them.',
+        description='Records cameras when it is told to, from a few seconds before. The '
+                    'recording-files agent keeps the recordings, and the recording viewer plays them.',
         subtypes=[
             SubtypeSpec(RECORD, 'Record', 'Record a camera, until Stop.', 'in', input_tlvs=[
                 camera('Which camera (empty: every one that is sending).'),

@@ -151,7 +151,7 @@
         ctx.result(set.querySelector('.res'), answer);
         if (!answer.ok) return;
         const kept = await ctx.keep([104], [asked]);
-        ctx.result(set.querySelector('.res'), kept.ok ? {ok: true, msg: `changed, and ${kept.msg}`} : kept);
+        ctx.result(set.querySelector('.res'), kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       };
 
       // ── what it says ──────────────────────────────────────────────────────
@@ -201,8 +201,7 @@
           <div class="cams hint">Asking what there is to watch…</div>
           <p class="hint" style="margin-top:6px">What it receives from every camera and video. If a video has no sound, press Turn the sound on in the picture.
             <a class="out" href="${esc(url)}" target="_blank" rel="noopener">Open it in a browser</a>
-            to watch it on its own, or from another computer.</p>
-          <div class="br"><button class="btn recs">Recordings</button></div>`
+            to watch it on its own, or from another computer.</p>`
               : '<p class="hint">This viewer has no web page.</p>'}</div></div>`);
       el.appendChild(card);
       if (!url) return;
@@ -219,13 +218,6 @@
         pic.innerHTML = `<iframe title="${esc(name)}" allow="autoplay" src="${esc(want)}"
             style="display:block;width:100%;aspect-ratio:16/9;border:0"></iframe>`;
       }
-      card.querySelector('.recs').onclick = () => {     // the viewer's own page for them
-        chosen = 'recordings'; shown = `${url}recordings?embed`;
-        which.textContent = 'Recordings'; out.href = `${url}recordings`;
-        pic.innerHTML = `<iframe title="Recordings" allow="autoplay; fullscreen" src="${esc(shown)}"
-            style="display:block;width:100%;height:720px;border:0"></iframe>`;
-        if (poll.list) list(poll.list);
-      };
       cams.addEventListener('click', e => {
         const a = e.target.closest('a[data-cam]');
         if (a) { e.preventDefault(); show(a.dataset.cam, a.textContent); poll.list && list(poll.list); }
@@ -244,7 +236,7 @@
           const s = await (await fetch(`${url}status`)).json();
           poll.list = s.cameras;
           if (s.cameras.length) {
-            if (chosen === null || (chosen !== 'recordings' && !s.cameras.some(c => String(c.key) === chosen))) {
+            if (chosen === null || !s.cameras.some(c => String(c.key) === chosen)) {
               const c = s.cameras.find(c => c.age < 5) || s.cameras[0]; show(c.key, c.name); }
             list(s.cameras);
           } else cams.textContent = 'No camera or video has sent it anything yet.';

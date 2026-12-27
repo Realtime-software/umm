@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 import umm_ctl  # noqa: E402
+from umm.tools.send import parse_message  # noqa: E402
 from umm.core.meta import INT_META_INDEX, UTIME_META_START  # noqa: E402
 from media.radio import common as C  # noqa: E402
 from media.radio.common import fields, chunk_tlvs, text_tlvs, INT, CHAR, UTIME  # noqa: E402
@@ -433,7 +434,7 @@ class RecorderTest(unittest.TestCase):
         keep.write_bytes(b'x')
         os.utime(old, (time.time() - 40 * 86400,) * 2)
         os.utime(keep, (time.time() - 40 * 86400,) * 2)
-        ok, text = self.settings([INT.make_tlv(30, meta=C.META_DAYS)])
+        ok, text = self.settings(parse_message('Recorder,Settings Int[days] 30')[2])   # by its word
         self.assertTrue(ok, text)
         self.assertFalse(old.exists())
         self.assertTrue(keep.exists())                    # not one of its files

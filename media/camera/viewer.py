@@ -7,7 +7,7 @@ wherever the messages reach: the camera can be on another computer, behind a
 bridge.
 
 mtype = 5511  (CameraViewer) - its mtype names it; it sends nothing but
-questions to the recordings' database (Query, to 5515)
+questions to whoever keeps the recordings (Query, to 5515)
 
 Receives:
     5510,101  Frame     every camera's (or one, with --only)
@@ -31,11 +31,6 @@ browser that falls behind skips pictures, or jumps ahead in the video,
 rather than showing old ones.  A video is not live: the page keeps the few
 seconds it is sent ahead, so it plays smoothly.  A browser starts a page
 silent until it is clicked, so there is a button for the sound.
-
-http://localhost:8910/recordings lists what the camera recorder has recorded,
-and plays it, with a bar to move about in it; it can be saved as an MP4.  The
-recordings are fetched from their database (camera-database) a few seconds at
-a time, as messages, so that can be on another computer too.
 """
 
 from __future__ import annotations
@@ -61,7 +56,6 @@ from media.camera.common import (MT_CAMERA, MT_VIEWER, FRAME, PICTURE, SEGMENT, 
                                     fields, frame_from, segment_from)
 from media.video.common import MT_VIDEO, SEGMENT as V_SEGMENT, VIDEO_STATE, META_FILE
 from media.camera.common import META_STATE
-from media.camera.recordings import Recordings, NotThere, PAGE as RECORDINGS_PAGE
 
 PAGE = """<!doctype html>
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
@@ -83,7 +77,7 @@ PAGE = """<!doctype html>
 </style></head><body>
 <script>if(new URLSearchParams(location.search).has('embed'))document.body.className='embed';</script>
 <h1>UMM Viewer <select id="cam" aria-label="Camera or video" hidden></select></h1>
-<p class="sub"><span id="what">Waiting for a camera or a video…</span> <a id="save" href="#" hidden download>Save this picture</a> <a href="/recordings">Recordings</a></p>
+<p class="sub"><span id="what">Waiting for a camera or a video…</span> <a id="save" href="#" hidden download>Save this picture</a></p>
 <div class="view" id="view"><span>Nothing yet: start a camera (Camera,Start) or play a video (Video,Play).</span></div>
 <script>
 const sel=document.getElementById('cam'), view=document.getElementById('view');
@@ -208,7 +202,6 @@ JOIN = 3               # segments of a video a browser that joins starts with
 class Viewer:
     def __init__(self, args, agent=None) -> None:
         self.args = args
-        self.recordings = Recordings(agent)
         self.feeds = {}
         self.lock = threading.Lock()
 
@@ -332,10 +325,6 @@ class Viewer:
                 camera = (parse_qs(url.query).get('camera') or [''])[0]
                 if url.path == '/':
                     self.reply(PAGE.encode(), 'text/html; charset=utf-8')
-                elif url.path == '/recordings':
-                    self.reply(RECORDINGS_PAGE.encode(), 'text/html; charset=utf-8')
-                elif url.path.startswith('/recording'):
-                    self.recording(url.path, parse_qs(url.query))
                 elif url.path == '/status':
                     self.reply(json.dumps(viewer.status()).encode(), 'application/json',
                                anyone=True)
@@ -355,42 +344,6 @@ class Viewer:
                         self.stream(feed)
                 else:
                     self.send_error(404)
-
-            def recording(self, path: str, query: dict) -> None:
-                rec, key = viewer.recordings, (query.get('key') or [''])[0]
-                try:
-                    if path == '/recordings.json':
-                        self.reply(json.dumps(rec.list()).encode(), 'application/json')
-                    elif path == '/recording.json':
-                        self.reply(json.dumps(rec.info(key)).encode(), 'application/json')
-                    elif path == '/recording/init':
-                        self.reply(rec.opened(key)['init'], 'video/mp4')
-                    elif path == '/recording/part':
-                        self.reply(rec.part(key, int((query.get('from') or ['0'])[0])), 'video/mp4')
-                    elif path == '/recording.mp4':
-                        pieces = rec.whole(key)
-                        first = next(pieces)             # it is there, before saying so
-                        self.send_response(200)
-                        self.send_header('Content-Type', 'video/mp4')
-                        self.send_header('Content-Disposition',
-                                         f'attachment; filename="{rec.file_name(key)}"')
-                        self.end_headers()
-                        self.wfile.write(first)
-                        for piece in pieces:
-                            self.wfile.write(piece)
-                    else:
-                        self.send_error(404)
-                except NotThere as exc:
-                    body = json.dumps({'error': str(exc)}).encode()
-                    self.send_response(503)
-                    self.send_header('Content-Type', 'application/json')
-                    self.send_header('Content-Length', str(len(body)))
-                    self.end_headers()
-                    self.wfile.write(body)
-                except ValueError:
-                    self.send_error(400)
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
 
             def video(self, feed: Feed) -> None:
                 q: queue.Queue = queue.Queue(maxsize=20 if feed.video else 3)
@@ -509,7 +462,6 @@ def main() -> None:
     if args.only is None:
         agent.register(mtype=MT_VIDEO, subtype=V_SEGMENT, callback=viewer.on_video)
         agent.register(mtype=MT_VIDEO, subtype=VIDEO_STATE, callback=viewer.on_video_state)
-    viewer.recordings.listen()
     viewer.serve()
     print(f"[VIEWER] {args.name}: showing {viewer.what()}", flush=True)
     try:

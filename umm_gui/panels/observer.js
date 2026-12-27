@@ -104,14 +104,15 @@
       canvas.onpointerup = canvas.onpointercancel = () => { from = null; };
 
       const set = h(`<div class="card wide"><h3>What sets it off</h3>
-        <p class="d">A camera with areas of its own uses only those; the ones for every camera are for the rest.
+        <p class="d">Any one of these does, movement or sound. A camera with areas of its own uses only those; the ones for every camera are for the rest.
         Watch the level above, then set the trigger a little over what the scene reads when nothing is happening.</p>
         <table class="tbl"><thead><tr><th>Area</th><th>Camera</th><th>Where</th><th>Trigger</th><th>Countdown</th><th></th></tr></thead><tbody></tbody></table>
         <div class="fr" style="margin-top:12px">
-          <div class="field"><label for="ow">Trigger on</label><select id="ow"><option value="movement">Movement</option><option value="sound">Sound</option></select></div>
+          <div class="field" style="flex:1 1 175px"><label for="ow">Trigger on</label><select id="ow"><option value="both">Movement and sound</option><option value="movement">Movement</option><option value="sound">Sound</option></select></div>
           <div class="field mo"><label for="oa">Area's name</label><input id="oa" placeholder="door"></div>
           <div class="field"><label for="oe">Camera</label><select id="oe"><option value="one">this camera</option><option value="all">every camera</option></select></div>
-          <div class="field"><label for="ot">Trigger level</label><input id="ot" class="mono" type="number" min="1" max="100" value="40"></div>
+          <div class="field mo"><label for="ot">Movement trigger</label><input id="ot" class="mono" type="number" min="1" max="100" value="40"></div>
+          <div class="field so"><label for="os">Sound trigger</label><input id="os" class="mono" type="number" min="1" max="100" value="60"></div>
           <div class="field"><label for="on">Countdown (s)</label><input id="on" class="mono" type="number" min="0" max="3600" value="2"></div></div>
         <p class="hint where mo"></p>
         <p class="hint so"><span class="mic"></span> <button class="btn sm cam">Open the Camera tab</button></p>
@@ -122,10 +123,12 @@
       const F = s => set.querySelector(s), res = F('.res');
       // send a change, then keep what the observer says it now watches
       let keepNext = false;
-      const go = async line => {
-        const answer = await ctx.send(line);
-        ctx.result(res, answer);
-        if (!answer.ok) return;
+      const go = async (...lines) => {
+        for (const l of lines) {
+          const answer = await ctx.send(l);
+          ctx.result(res, answer);
+          if (!answer.ok) return;
+        }
         await new Promise(r => setTimeout(r, 400));   // its answer to this one, not an earlier state
         keepNext = true; ctx.send(`${M},105`);
       };
@@ -133,7 +136,7 @@
       async function keep() {
         keepNext = false;
         const kept = await ctx.keep([101, 102, 103], keptLines());
-        ctx.result(res, kept.ok ? {ok: true, msg: `changed, and ${kept.msg}`} : kept);
+        ctx.result(res, kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       }
       const line = w => (w.cause === 'sound' ? `Observer,Listen` : `Observer,Watch`)
         + (w.camera === null ? '' : ` Int[index] ${w.camera}`)
@@ -144,9 +147,9 @@
       const shape = () => draft || {x: 0, y: 0, across: 100, down: 100};
       function areaText() { F('.where').textContent = `Area: ${where(shape())}.`; }
       function kind() {
-        const sound = F('#ow').value === 'sound';
-        set.querySelectorAll('.mo').forEach(x => x.style.display = sound ? 'none' : '');
-        set.querySelectorAll('.so').forEach(x => x.style.display = sound ? '' : 'none');
+        const k = F('#ow').value;
+        set.querySelectorAll('.mo').forEach(x => x.style.display = k === 'sound' ? 'none' : '');
+        set.querySelectorAll('.so').forEach(x => x.style.display = k === 'movement' ? 'none' : '');
       }
       // the sound is the camera's: its microphone is chosen there, not here
       const mics = new Map();                         // camera -> its microphone, '' if it sends no sound
@@ -167,14 +170,15 @@
         } catch { return; }
         micText();
       }).then(() => ctx.send('5510,105'));
-      F('#ow').onchange = () => { F('#ot').value = F('#ow').value === 'sound' ? 60 : 40; kind(); };
+      F('#ow').onchange = kind;
       F('.whole').onclick = () => { draft = null; areaText(); draw(); };
       F('.save').onclick = async () => {
         const camera = F('#oe').value === 'all' ? null : cur;
         if (camera === null && F('#oe').value === 'one') return ctx.result(res, {ok: false, msg: 'no camera has been seen yet: choose every camera'});
-        const cause = F('#ow').value;
-        await go(line({cause, camera, area: F('#oa').value.trim() || 'picture', ...shape(),
-                       trigger: F('#ot').value.trim() || 40, countdown: F('#on').value.trim() || 0}));
+        const k = F('#ow').value, countdown = F('#on').value.trim() || 0;
+        await go(...(k === 'both' ? ['movement', 'sound'] : [k]).map(cause => line({
+          cause, camera, area: F('#oa').value.trim() || 'picture', ...shape(), countdown,
+          trigger: cause === 'sound' ? F('#os').value.trim() || 60 : F('#ot').value.trim() || 40})));
         draft = null; areaText();
       };
       function table() {
@@ -192,7 +196,7 @@
           return go(`Observer,Forget Char[cause] "${w.cause}"` + (w.camera === null ? '' : ` Int[index] ${w.camera}`)
                     + (w.cause === 'sound' ? '' : ` Char[area] ${q(w.area)}`));
         F('#ow').value = w.cause; kind(); F('#oa').value = w.cause === 'sound' ? '' : w.area;
-        F('#ot').value = w.trigger; F('#on').value = w.countdown; F('#oe').value = w.camera === null ? 'all' : 'one';
+        F(w.cause === 'sound' ? '#os' : '#ot').value = w.trigger; F('#on').value = w.countdown; F('#oe').value = w.camera === null ? 'all' : 'one';
         if (w.camera !== null && w.camera !== cur && doc.cameras.some(c => c.camera === w.camera)) { cur = w.camera; view = null; }
         draft = w.cause === 'sound' ? null : {x: w.x, y: w.y, across: w.across, down: w.down};
         areaText(); redraw();

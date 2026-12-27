@@ -1,9 +1,20 @@
 """
 media/camera/recordings.py
 ==========================
-The viewer's recordings: what the camera recorder has recorded, read back from
-the database agent that keeps it (camera-database, mtype 5515) with Query
-messages, and the web page that lists and plays it.
+For the recording viewer: what the camera recorder has recorded, read back with
+Query messages (to 5515) from whoever keeps it, and the web page that shows and
+plays it (recordings.html).
+
+Whoever keeps it: the files agent (files.py), the database agent with
+camera_database.conf, or any number of them, here and on other machines.  Each
+answers every question, and it does not matter how many do:
+
+    playing     the first answer that has the video is enough: every one of
+                them has the same bytes, numbered by the recorder
+    not there   "I have not got it" is no answer while another may have it: it
+                is missing only when none of them has it, so what one missed is
+                filled in from another
+    the list    all the answers together; what two of them have appears once
 
 A recording is fetched a few Segments at a time, as the page needs them.  Its
 times are moved to start at 0 (mp4_shift), so it plays as a file would.
@@ -14,6 +25,7 @@ from __future__ import annotations
 import random
 import threading
 import time
+from pathlib import Path
 
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.modules import database as db
@@ -25,58 +37,129 @@ from media.camera.common import (
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER
 
 BOOL = BoolType()
-ANSWER_IN = 10.0       # seconds to wait for the database
+ANSWER_IN = 10.0       # seconds to wait for a first answer
+OTHERS_IN = 2.0        # and then for the others heard from before, since they last sent anything
+NEW_IN = 0.5           # and, for the list, for any not heard from before
 LISTED = 1000          # recordings on the page, the newest
 PART = 5               # Segments fetched at a time
+GAP = 250              # ms between two Segments that still follow each other
+STILLS = 60            # pictures for the page that are kept
+PAGE_FILE = Path(__file__).with_name('recordings.html')
 
 
 class NotThere(Exception):
-    """The database did not answer, or has no such thing."""
+    """Nobody answered, or nobody has it."""
+
+
+def position(f: dict) -> int:
+    return f.get(('Int', META_POSITION), 0)
+
+
+def ends_at(f: dict) -> int:
+    return position(f) + f.get(('Int', META_DURATION), 0)
 
 
 class Recordings:
     def __init__(self, agent) -> None:
         self.agent = agent
-        self.lock = threading.Lock()
-        self.waiting = {}              # request -> {'rows', 'more', 'why', 'done'}
+        self.cond = threading.Condition()
+        self.waiting = {}              # request -> {saver: its answer}
+        self.savers = set()            # those that have answered, by where they are attached
         self.open = {}                 # key -> what is known of a recording being played
+        self.stills = {}               # key -> a second of it, for its picture
 
     def listen(self) -> None:
         for sub in (db.ST_ROW, db.ST_QUERY_DONE, db.ST_FAILED):
             self.agent.register(mtype=MT_DATABASE, subtype=sub, callback=self.on_answer)
 
-    def on_answer(self, msg) -> None:
-        f = fields(msg)
-        with self.lock:
-            w = self.waiting.get(f.get(('Int', db.META_REQUEST)))
-        if w is None:
-            return                     # another's
-        if msg.subtype == db.ST_ROW:
-            w['rows'].append(f)
-        else:
-            w['more'] = f.get(('Bool', db.META_MORE), False)
-            w['why'] = f.get(('Char', db.META_TEXT), '')
-            w['done'].set()
+    # ── asking ────────────────────────────────────────────────────────────────
 
-    def ask(self, table: str, *tests, limit: int = 1, newest: bool = False) -> list:
+    def on_answer(self, msg) -> None:
+        f, saver = fields(msg), msg.origin.pack()
+        with self.cond:
+            answers = self.waiting.get(f.get(('Int', db.META_REQUEST)))
+            if answers is None:
+                return                 # another's
+            a = answers.setdefault(saver, {'rows': [], 'why': '', 'done': False})
+            a['heard'] = time.monotonic()
+            if msg.subtype == db.ST_ROW:
+                a['rows'].append(f)
+            else:
+                a['why'], a['done'] = f.get(('Char', db.META_TEXT), ''), True
+                self.savers.add(saver)
+                self.cond.notify_all()
+
+    def put(self, table: str, *tests, limit: int = 1, newest: bool = False) -> int:
+        """Ask, and go on: take() has the answers."""
         request = random.randint(1, 0x7fffffff)
-        w = {'rows': [], 'more': False, 'why': '', 'done': threading.Event()}
-        with self.lock:
-            self.waiting[request] = w
-        try:
-            self.agent.send(MT_DATABASE, db.ST_QUERY, [
-                CHAR.make_tlv(table, meta=db.META_TABLE), INT.make_tlv(limit, meta=db.META_LIMIT),
-                BOOL.make_tlv(newest, meta=db.META_NEWEST),
-                INT.make_tlv(request, meta=db.META_REQUEST), *tests], channel=1)
-            if not w['done'].wait(ANSWER_IN):
-                raise NotThere('The recordings\' database is not answering: start camera-database '
-                               '(group recording), or its bridge if it is on another machine.')
-        finally:
-            with self.lock:
+        with self.cond:
+            self.waiting[request] = {}
+        self.agent.send(MT_DATABASE, db.ST_QUERY, [
+            CHAR.make_tlv(table, meta=db.META_TABLE), INT.make_tlv(limit, meta=db.META_LIMIT),
+            BOOL.make_tlv(newest, meta=db.META_NEWEST),
+            INT.make_tlv(request, meta=db.META_REQUEST), *tests], channel=1)
+        return request
+
+    def take(self, request: int, enough=None, look: bool = False) -> dict:
+        """{saver: its rows}.  Waits for them all, but no longer than until one's
+        rows are enough(rows); look waits for savers not heard from before too."""
+        asked = time.monotonic()
+        with self.cond:
+            try:
+                while True:
+                    answers, now = self.waiting[request], time.monotonic()
+                    done = {s: a for s, a in answers.items() if a['done']}
+                    good = {s: a['rows'] for s, a in done.items() if not a['why']}
+                    if enough and any(enough(rows) for rows in good.values()):
+                        return good
+                    if not done:
+                        until = asked + ANSWER_IN
+                        if any('heard' in a for a in answers.values()):
+                            until = max(a['heard'] for a in answers.values()) + ANSWER_IN
+                        if now >= until:
+                            raise NotThere(
+                                'Nobody who keeps recordings is answering: start recording-files '
+                                '(group recording), or the bridge if it is on another machine.')
+                    else:
+                        first = min(a['heard'] for a in done.values())
+                        until = first + NEW_IN if look or len(good) < len(done) else first
+                        for s in self.savers - set(done):
+                            heard = max(first, answers.get(s, {}).get('heard', 0))
+                            if now >= heard + OTHERS_IN:
+                                self.savers.discard(s)       # it has gone, until it answers again
+                            else:
+                                until = max(until, heard + OTHERS_IN)
+                        if now >= until:
+                            if not good:
+                                raise NotThere('It could not be read: '
+                                               + '; '.join(sorted({a['why'] for a in done.values()})))
+                            return good
+                    self.cond.wait(until - now)
+            finally:
                 self.waiting.pop(request, None)
-        if w['why']:
-            raise NotThere(f"The database says: {w['why']}")
-        return w['rows']
+
+    def ask(self, table: str, *tests, limit: int = 1, newest: bool = False, enough=None) -> dict:
+        return self.take(self.put(table, *tests, limit=limit, newest=newest), enough)
+
+    def segments(self, key: str, after: int, start: int, limit: int = PART) -> list:
+        """The next Segments that go on past start (ms), from whoever has them,
+        up to the next gap; their positions are beyond after."""
+        def wanted(rows):
+            return [f for f in rows if ends_at(f) > start + 50]
+
+        def enough(rows):
+            rows = wanted(rows)
+            return bool(rows) and position(rows[0]) <= start + GAP
+        found = [r for r in map(wanted, self.ask(
+            'segments', *self.of(key), INT.make_subscription_tlv(after, MatchOp.GT, meta=META_POSITION),
+            limit=limit, enough=enough).values()) if r]
+        if not found:
+            return []
+        rows = min(found, key=lambda r: (position(r[0]), -len(r)))
+        for i in range(1, len(rows)):
+            if position(rows[i]) > ends_at(rows[i - 1]) + GAP:
+                return rows[:i]                    # another may have what is missing here
+        return rows
 
     # ── the list ──────────────────────────────────────────────────────────────
 
@@ -93,77 +176,101 @@ class Recordings:
 
     def list(self) -> list:
         """The recordings whose video has not all been deleted, newest first."""
-        oldest = self.ask('segments')
-        if not oldest:
-            return []
-        since = oldest[0].get(('UTime', UTIME_META_START), 0)
-        ends = {self.key(f): f for f in self.ask('finished', limit=LISTED, newest=True)}
+        asked = [self.put('segments'), self.put('finished', limit=LISTED, newest=True),
+                 self.put('recordings', limit=LISTED, newest=True)]
+        try:
+            oldest, finished, begun = (self.take(r, look=True) for r in asked)
+        finally:
+            with self.cond:
+                for r in asked:
+                    self.waiting.pop(r, None)
         out = {}
-        for f in self.ask('recordings', limit=LISTED, newest=True):
-            key, start = self.key(f), f.get(('UTime', UTIME_META_START), 0)
-            end = ends.get(key)
-            ms = end.get(('Int', META_DURATION), 0) if end else 0
-            if start + ms / 1000 < since:
-                continue
-            out[key] = {'key': key, 'camera': f.get(('Int', INT_META_INDEX)), 'start': start,
-                        'cause': f.get(('Char', META_CAUSE), ''), 'area': f.get(('Char', META_AREA), ''),
-                        'ms': ms if end else None,
-                        'kb': end.get(('Int', META_KB)) if end else None,
-                        'why': end.get(('Char', META_WHY), '') if end else ''}
-        return sorted(out.values(), key=lambda x: -x['start'])
+        for saver, rows in begun.items():
+            if not oldest.get(saver):
+                continue                           # it has no video at all
+            since = oldest[saver][0].get(('UTime', UTIME_META_START), 0)
+            ends = {self.key(f): f for f in finished.get(saver, ())}
+            for f in rows:
+                key, start = self.key(f), f.get(('UTime', UTIME_META_START), 0)
+                end = ends.get(key)
+                ms = end.get(('Int', META_DURATION), 0) if end else 0
+                if start + ms / 1000 < since:
+                    continue
+                x = {'key': key, 'camera': f.get(('Int', INT_META_INDEX)), 'start': start,
+                     'cause': f.get(('Char', META_CAUSE), ''), 'area': f.get(('Char', META_AREA), ''),
+                     'ms': ms if end else None,
+                     'kb': end.get(('Int', META_KB)) if end else None,
+                     'why': end.get(('Char', META_WHY), '') if end else ''}
+                if key in out:                     # the one that knows more, or has more of it
+                    x = max(out[key], x, key=lambda x: (x['why'] not in ('', 'lost'), x['ms'] or 0, x['cause'] != ''))
+                out[key] = x
+        return sorted(out.values(), key=lambda x: (-x['start'], x['key']))[:LISTED]
 
     # ── one of them ───────────────────────────────────────────────────────────
 
     def opened(self, key: str) -> dict:
-        with self.lock:
+        with self.cond:
             known = self.open.get(key)
         if known:
             return known
-        rows = self.ask('segments', *self.of(key))
-        if not rows:
+        found = [r[0] for r in self.ask('segments', *self.of(key), enough=lambda r: r and not position(r[0])
+                                        ).values() if r]
+        if not found:
             raise NotThere('That recording has been deleted: it was among the oldest.')
-        f = rows[0]
-        init, video = f[('Raw', META_INIT)], f[('Raw', META_VIDEO)]
-        first = f.get(('Int', META_POSITION), 0)
+        f = min(found, key=position)
+        init, video, first = f[('Raw', META_INIT)], f[('Raw', META_VIDEO)], position(f)
         known = {'init': init, 'mime': f.get(('Char', META_MIME), ''), 'first': first,
                  'width': f.get(('Int', META_WIDTH), 0), 'height': f.get(('Int', META_HEIGHT), 0),
                  'start': f.get(('UTime', UTIME_META_START), 0) - first / 1000,
                  'segment': f.get(('Int', META_DURATION), 1000),
                  'zero': mp4_time(init, video) - first / 1000}    # its 0 on the camera's clock
-        with self.lock:
+        with self.cond:
             while len(self.open) > 50:
                 self.open.pop(next(iter(self.open)))
             self.open[key] = known
         return known
 
     def info(self, key: str) -> dict:
-        with self.lock:
+        with self.cond:
             self.open.pop(key, None)           # its start may have been deleted since
         known = self.opened(key)
-        last = self.ask('segments', *self.of(key), newest=True)[0]
+        last = [ends_at(r[-1]) for r in self.ask('segments', *self.of(key), newest=True).values() if r]
         return {**{k: known[k] for k in ('mime', 'width', 'height', 'first', 'start')},
-                'length': last.get(('Int', META_POSITION), 0) + last.get(('Int', META_DURATION), 0)}
+                'length': max(last, default=known['first'])}
 
     def part(self, key: str, start: int) -> bytes:
-        """A few Segments from the one that is showing at start (ms); b'' at the end."""
+        """A few Segments from the one that is showing at start (ms), or, over a
+        gap, from the next there is; b'' at the end."""
         known = self.opened(key)
-        after = INT.make_subscription_tlv(int(start - 1.5 * known['segment'] - 50), MatchOp.GT,
-                                          meta=META_POSITION)
-        return b''.join(
-            mp4_shift(known['init'], f[('Raw', META_VIDEO)], known['zero'])
-            for f in self.ask('segments', *self.of(key), after, limit=PART)
-            if f[('Int', META_POSITION)] + f.get(('Int', META_DURATION), 0) > start + 50)
+        return b''.join(mp4_shift(known['init'], f[('Raw', META_VIDEO)], known['zero'])
+                        for f in self.segments(key, int(start - 1.5 * known['segment'] - 50), start))
+
+    def still(self, key: str, at: int) -> bytes:
+        """An MP4 of the Segment at a time (ms), for the recording's picture."""
+        with self.cond:
+            if (key, at) in self.stills:
+                return self.stills[key, at]
+        known = self.opened(key)
+        rows = self.segments(key, int(at - 1.5 * known['segment'] - 50), at, limit=2)
+        if not rows:
+            raise NotThere('There is no picture there.')
+        video = rows[0][('Raw', META_VIDEO)]
+        made = known['init'] + mp4_shift(known['init'], video, mp4_time(known['init'], video))
+        with self.cond:
+            while len(self.stills) >= STILLS:
+                self.stills.pop(next(iter(self.stills)))
+            self.stills[key, at] = made
+        return made
 
     def whole(self, key: str):
         """The recording as an MP4 file, piece by piece."""
         known = self.opened(key)
         yield known['init']
-        zero, after = known['zero'] + known['first'] / 1000, 0
+        zero, after, end = known['zero'] + known['first'] / 1000, -1, known['first']
         while True:
-            rows = self.ask('segments', *self.of(key), INT.make_tlv(after, meta=db.META_AFTER),
-                            limit=PART)
+            rows = self.segments(key, after, end - 50)
             for f in rows:
-                after = f[('Int', db.META_ROW)]
+                after, end = position(f), ends_at(f)
                 yield mp4_shift(known['init'], f[('Raw', META_VIDEO)], zero)
             if not rows:
                 return
@@ -173,88 +280,4 @@ class Recordings:
                 + time.strftime('%Y-%m-%d-%H%M%S', time.localtime(self.opened(key)['start'])) + '.mp4')
 
 
-PAGE = """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>UMM Recordings</title>
-<style>
- :root{--bg:#f6f7f9;--fg:#1d2330;--dim:#5b6475;--line:#dde1e8;--pick:#e4ebfb;--link:#2b5fd9;--bad:#a3271d}
- @media (prefers-color-scheme:dark){:root{--bg:#14171d;--fg:#e3e6ec;--dim:#98a1b3;--line:#2b313d;--pick:#22304f;--link:#7aa2ff;--bad:#ff9a8f}}
- body{font:15px/1.5 system-ui,sans-serif;max-width:68rem;margin:1.5rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
- h1{font-size:1.3rem;margin:0 0 .2rem} .sub{color:var(--dim);margin:0 0 .8rem} a{color:var(--link)}
- .view{background:#000;border-radius:6px;overflow:hidden;color:#98a1b3;display:flex;align-items:center;justify-content:center;min-height:9rem}
- .view video{display:block;width:100%;max-height:70vh} .view span{padding:1rem}
- .bar{display:flex;gap:.8rem;align-items:baseline;flex-wrap:wrap;margin:.6rem 0} .bar select,.bar button{font:inherit;padding:.15rem .5rem}
- table{border-collapse:collapse;width:100%} td,th{text-align:left;padding:.35rem .6rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
- th{color:var(--dim);font-weight:500;font-size:.87rem} tr.day td{color:var(--dim);font-weight:600;border:0;padding-top:.9rem}
- tr.on td{background:var(--pick)} td button{font:inherit;color:var(--link);background:none;border:0;padding:0;cursor:pointer;text-decoration:underline}
- .n{text-align:right} .bad{color:var(--bad)}
- body.embed{margin:0;max-width:none;padding:0 .6rem .6rem} body.embed h1,body.embed .live{display:none} body.embed .sub{margin:.4rem 0}
-</style></head><body>
-<script>if(new URLSearchParams(location.search).has('embed'))document.body.className='embed';</script>
-<h1>UMM Recordings</h1>
-<p class="sub"><span id="what">Choose one below to play it.</span> <a class="live" href="/">Live</a></p>
-<div class="view" id="view"><span>Nothing is playing.</span></div>
-<div class="bar"><label>Camera <select id="cam"><option value="">every camera</option></select></label>
- <button id="again">Look again</button><span id="note" role="status"></span></div>
-<table><thead><tr><th>Time</th><th>Camera</th><th>Recorded for</th><th class="n">Length</th><th class="n">Size</th><th></th></tr></thead><tbody id="list"></tbody></table>
-<script>
-const $=id=>document.getElementById(id), view=$('view'), MS=window.ManagedMediaSource||window.MediaSource;
-const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-let all=[], playing=null, gen=0;
-async function get(url){const r=await fetch(url); if(r.ok)return r;
- let why='It could not be read.'; try{why=(await r.json()).error||why;}catch(e){} throw new Error(why);}
-const say=(t,bad)=>{$('note').textContent=t; $('note').className=bad?'bad':'';};
-const len=ms=>{const s=Math.round(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
-const why=x=>x.cause==='movement'?'Movement'+(x.area&&x.area!=='picture'?' in '+x.area:''):x.cause==='sound'?'Sound':x.cause==='hand'?'By hand':x.cause;
-const END={lost:'camera lost',off:'camera turned off',long:'goes on in the next',changed:'camera changed'};
-function draw(){const c=$('cam').value; let day='', out='';
- for(const x of all){if(c&&String(x.camera)!==c)continue;
-  const d=new Date(x.start*1000), dd=d.toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',year:'numeric'});
-  if(dd!==day){day=dd; out+='<tr class="day"><td colspan="6">'+esc(dd)+'</td></tr>';}
-  out+='<tr'+(x.key===playing?' class="on"':'')+'><td><button data-k="'+x.key+'" title="Play">'+d.toLocaleTimeString()+'</button></td><td>'+x.camera+
-   '</td><td>'+esc(why(x))+(END[x.why]?' <small>('+END[x.why]+')</small>':'')+'</td><td class="n">'+(x.ms===null?'not ended':len(x.ms))+
-   '</td><td class="n">'+(x.kb===null?'':(x.kb/1000).toFixed(1)+' MB')+'</td><td><a href="/recording.mp4?key='+x.key+'" download>Save</a></td></tr>';}
- $('list').innerHTML=out||'<tr><td colspan="6">No recordings yet.</td></tr>';}
-async function load(){say('Asking the database\\u2026');
- try{all=await (await get('/recordings.json')).json(); say('');}catch(e){say(e.message,true); return;}
- const c=$('cam').value, cams=[...new Set(all.map(x=>x.camera))].sort((a,b)=>a-b);
- $('cam').innerHTML='<option value="">every camera</option>'+cams.map(n=>'<option'+(String(n)===c?' selected':'')+'>'+n+'</option>').join(''); draw();}
-$('again').onclick=load; $('cam').onchange=draw;
-$('list').onclick=e=>{const b=e.target.closest('button'); if(b)play(b.dataset.k);};
-async function play(key){const g=++gen, x=all.find(x=>x.key===key); playing=key; draw();
- view.innerHTML='<span>Opening\\u2026</span>'; scrollTo({top:0});
- let info; try{info=await (await get('/recording.json?key='+key)).json();}catch(e){if(g===gen)view.innerHTML='<span>'+esc(e.message)+'</span>'; return;}
- if(g!==gen)return;
- $('what').textContent='Camera '+x.camera+' \\u00b7 '+new Date(info.start*1000).toLocaleString()+' \\u00b7 '+why(x)+' \\u00b7 '+len(info.length);
- const type='video/mp4; codecs="'+info.mime+'"';
- if(!MS||!MS.isTypeSupported(type)){view.innerHTML='<span>This browser cannot play it: use Save, and open the file.</span>'; return;}
- view.innerHTML='<video controls playsinline></video>';
- const v=view.querySelector('video'), ms=new MS(), q='key='+key, total=info.length/1000; v.disableRemotePlayback=true;
- v.src=URL.createObjectURL(ms);
- ms.addEventListener('sourceopen',async()=>{
-  const sb=ms.addSourceBuffer(type); ms.duration=total;
-  const put=b=>new Promise((ok,no)=>{sb.onupdateend=ok; sb.onerror=no; sb.appendBuffer(b);});
-  const range=t=>{for(let i=0;i<v.buffered.length;i++)if(t>=v.buffered.start(i)-.05&&t<v.buffered.end(i)-.05)return [v.buffered.start(i),v.buffered.end(i)];};
-  let busy=true, ended=-1;                       // ended: nothing more from there
-  try{await put(await (await get('/recording/init?'+q)).arrayBuffer());}catch(e){return;}
-  busy=false; if(info.first)v.currentTime=info.first/1000;
-  const timer=setInterval(async()=>{
-   if(g!==gen)return clearInterval(timer);
-   if(busy||ms.readyState==='closed')return;
-   const t=v.currentTime, r=range(t), at=r?r[1]:t;
-   if(!r)for(let i=0;i<v.buffered.length;i++){const s=v.buffered.start(i); if(s>t&&s-t<3){v.currentTime=s+.01; return;}}   // over a gap
-   if(at>=total-.15||at===ended){if(ms.readyState==='open'&&r)try{ms.endOfStream();}catch(e){} return;}
-   if(r&&at-t>12)return;
-   busy=true;
-   try{const b=await (await get('/recording/part?'+q+'&from='+Math.round(at*1000))).arrayBuffer();
-    if(g!==gen)return;
-    if(!b.byteLength)ended=at;
-    else{await put(b); if(v.buffered.length&&v.buffered.start(0)<t-90){await new Promise(ok=>{sb.onupdateend=ok; sb.remove(0,t-60);});}}
-    say('');
-   }catch(e){if(g===gen)say(e.message||'It could not be read.',true); await new Promise(ok=>setTimeout(ok,2000));}
-   busy=false;},200);
-  v.play().catch(()=>{});
- },{once:true});}
-load();
-</script></body></html>
-"""
+PAGE = PAGE_FILE.read_text(encoding='utf-8')

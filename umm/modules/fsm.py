@@ -26,6 +26,23 @@ Config file format (identical to original C++ FSM)::
 Pass-through SND_MSG (prefixed *): re-sends the received message with the
 specified mtype,subtype, preserving the original TLV data.
 
+Settings, before the first STATE, and what to send as it starts, and if it is
+stopped in a state::
+
+    SET after 30                      # Seconds to go on for
+    SET cause "" movement sound       # What starts it (the values it may have)
+    ON_START
+        SND_MSG  Observer,ObserverStatus
+    STATE Recording
+        ON_STOP
+            SND_MSG  Recorder,Stop
+        NEXT_STATE Idle
+            RCV_MSG  Observer,Ended Char[cause] $cause
+            SND_MSG  Timer,Request UTime $after Int 1 Msg{20,1}
+
+$after is the setting's value; a field whose setting is empty is left out.
+Set (105), Char[name] and Char[value], changes one while it runs.
+
 Run standalone::
 
     python -m umm.modules.fsm --config plant.fsm --router localhost --port 5000
@@ -39,8 +56,12 @@ Or embed::
 
 from __future__ import annotations
 
+import json
 import logging
+import os
 import re
+import signal
+import threading
 import sys
 import struct
 import time
@@ -49,10 +70,11 @@ from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, UMMConnectionError, reply_channel
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_MSG, TLV_STRING, META_NONE
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_INT, TLV_MSG, TLV_STRING, META_NONE
 from ..core.messages import MType, UMMSubType, SType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
-from ..core.meta import INT_META_INDEX, INT_META_COUNT, CHAR_META_IDENTIFIER
+from ..core.meta import (INT_META_INDEX, INT_META_COUNT, CHAR_META_IDENTIFIER, CHAR_META_NAME,
+                         CHAR_META_VALUE)
 from ..mixins import DebugMixin, VersionMixin, ShutdownMixin
 from ..capability import CapabilityMixin, FSM_CAPABILITY
 
@@ -65,6 +87,7 @@ ST_FSM_FORCE      = 101  # Force a state change
 ST_FSM_RESTART    = 102  # Reload config, optional new start state
 ST_FSM_STATUS     = 103  # Request current state
 ST_FSM_STATE_INFO = 104  # Response: current state info
+ST_FSM_SET        = 105  # Change a setting ($name in the file)
 
 PASS_THROUGH_FLAG = 0x01   # M-word flag on SND_MSG meaning "forward original data"
 
@@ -168,9 +191,76 @@ class State:
     """One STATE block — may contain wildcards in dimensions."""
     name:        tuple        # tuple of dimension strings (may contain *)
     transitions: List[Transition] = field(default_factory=list)
+    on_stop:     List[FsmMessage] = field(default_factory=list)   # sent if stopped in it
+
+
+@dataclass
+class Setting:
+    """One SET line: a value the file uses as $name."""
+    name:    str
+    value:   str
+    allowed: List[str] = field(default_factory=list)   # empty: anything
+    number:  bool      = False                         # only a number, 0 or more
+    about:   str       = ''                            # the line's comment
+
+    def check(self, value: str) -> str:
+        """*value*, or ValueError if this setting cannot have it."""
+        if self.allowed and value not in self.allowed:
+            raise ValueError(f"{self.name} can be " + ', '.join(v or '"" (empty)' for v in self.allowed))
+        if self.number and not _NUMBER.match(value):
+            raise ValueError(f"{self.name} is a number, 0 or more, not '{value}'")
+        if any(c in value for c in '"\0\r\n'):
+            raise ValueError(f"{self.name} cannot hold a quote or a new line")
+        return value
 
 
 # ── config file parser ────────────────────────────────────────────────────────
+
+_NUMBER = re.compile(r'^\d+(\.\d+)?$')
+_UP_TO_COMMENT = re.compile(r'(?:[^#"]|"[^"]*"|")*')     # a # in quotes is no comment
+
+
+def parse_settings(lines: List[str]) -> Dict[str, Setting]:
+    """The SET lines of a file: SET name value [other values allowed...]  # what it is"""
+    found: Dict[str, Setting] = {}
+    for n, raw in enumerate(lines, start=1):
+        line = _UP_TO_COMMENT.match(raw).group()
+        m = re.match(r'^\s*SET\s+(\S+)\s+(.*\S)\s*$', line, re.IGNORECASE)
+        if not m:
+            if re.match(r'^\s*SET\b', line, re.IGNORECASE):
+                raise ValueError(f"line {n}: SET needs a name and a value (\"\" for none)")
+            continue
+        if not re.match(r'^[A-Za-z]\w*$', m.group(1)):
+            raise ValueError(f"line {n}: '{m.group(1)}' cannot be a setting's name")
+        values = [a if a is not None else b for a, b in
+                  ((x.group(1), x.group(2)) for x in re.finditer(r'"([^"]*)"|(\S+)', m.group(2)))]
+        found[m.group(1)] = Setting(
+            name=m.group(1), value=values[0], allowed=values if len(values) > 1 else [],
+            number=len(values) == 1 and bool(_NUMBER.match(values[0])),
+            about=raw[len(line):].strip().lstrip('#').strip())
+    return found
+
+
+def _fill_in(line: str, values: Dict[str, str]) -> str:
+    """*line* with each $name replaced by its value.  A field that is only a
+    $name, such as Char[cause] $cause, is left out when the value is empty."""
+    def value(name: str) -> str:
+        if name not in values:
+            raise ValueError(f"${name}: there is no SET {name}")
+        return values[name]
+
+    def whole(m) -> str:
+        v = value(m.group(2))
+        if v == '':
+            return ''
+        return m.group(1) + (v if _NUMBER.match(v) else f'"{v}"')
+
+    out = []
+    for i, part in enumerate(re.split(r'("[^"]*")', line)):
+        if i % 2 == 0:                                   # not in quotes
+            part = re.sub(r'(\b[A-Za-z]\w*(?:\[[^\]]*\])?\s*[<>=!~*]*\s*)\$([A-Za-z]\w*)', whole, part)
+        out.append(re.sub(r'\$([A-Za-z]\w*)', lambda m: value(m.group(1)), part))
+    return ''.join(out)
 
 def _names():
     """The send tool, with the names it knows loaded: messages, and fields."""
@@ -340,7 +430,8 @@ def _parse_msg_line(line: str) -> FsmMessage:
                       pass_through=pass_through)
 
 
-def parse_config(config_file: str | Path):
+def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = None,
+                 on_start: Optional[List[FsmMessage]] = None):
     """
     Parse an FSM config file.
 
@@ -358,6 +449,13 @@ def parse_config(config_file: str | Path):
         SUBSCRIPTIONS all               # register every trigger once (default)
         SUBSCRIPTIONS per-state         # subscribe per current state, re-sync
 
+        SET after 30                    # a setting, $after below; *values* gives
+                                        # others than the file's
+
+    Before any STATE, ON_START with SND_MSG lines: sent when it starts, or starts
+    again; they are added to *on_start* if it is given.  In a STATE, ON_STOP with SND_MSG lines:
+    sent if the agent is stopped in it.
+
     And NEXT_STATE with SAME keyword:
         NEXT_STATE (SAME, EStopped, SAME)
         NEXT_STATE (Idle, Running, SAME)
@@ -371,12 +469,19 @@ def parse_config(config_file: str | Path):
     with open(config_file, 'r', encoding='utf-8') as f:
         lines = f.readlines()
 
+    try:
+        settings = {s.name: s.value for s in parse_settings(lines).values()}
+    except ValueError as exc:
+        raise ValueError(f"{config_file}, {exc}") from None
+    settings.update(values or {})
+    fill = (lambda text: _fill_in(text, settings)) if settings else (lambda text: text)
+
     # Join continuation lines (state names may span parens)
     joined = []
     buf    = ""
     for raw in lines:
         # a comment runs from # to the end of the line, unless it is in quotes
-        line = re.match(r'(?:[^#"]|"[^"]*"|")*', raw).group().rstrip()
+        line = _UP_TO_COMMENT.match(raw).group().rstrip()
         buf += line
         # If we have unclosed parens, continue accumulating
         if buf.count('(') > buf.count(')'):
@@ -393,7 +498,12 @@ def parse_config(config_file: str | Path):
             continue
 
         try:
-            if re.match(r'^INITIAL_STATE\s+', stripped, re.IGNORECASE):
+            if re.match(r'^SET\s+', stripped, re.IGNORECASE):
+                if current_state is not None:
+                    raise ValueError("SET lines go before the first STATE")
+                continue
+
+            elif re.match(r'^INITIAL_STATE\s+', stripped, re.IGNORECASE):
                 rest = stripped[13:].strip()
                 initial_state_name = parse_state_name(rest)
                 continue
@@ -418,6 +528,18 @@ def parse_config(config_file: str | Path):
                 current_trans = None
                 states.append(current_state)
 
+            elif re.match(r'^ON_START$', stripped, re.IGNORECASE):
+                if current_state is not None:
+                    raise ValueError("ON_START goes before the first STATE")
+                current_trans = Transition(next_state=(),
+                                           snd_msgs=on_start if on_start is not None else [])
+
+            elif re.match(r'^ON_STOP$', stripped, re.IGNORECASE):
+                if current_state is None:
+                    raise ValueError("ON_STOP before STATE")
+                # its SND_MSG lines are read as a transition's
+                current_trans = Transition(next_state=(), snd_msgs=current_state.on_stop)
+
             elif re.match(r'^NEXT_STATE\s+', stripped, re.IGNORECASE):
                 if current_state is None:
                     raise ValueError("NEXT_STATE before STATE")
@@ -429,7 +551,9 @@ def parse_config(config_file: str | Path):
             elif re.match(r'^RCV_MSG\s+', stripped, re.IGNORECASE):
                 if current_trans is None:
                     raise ValueError("RCV_MSG before NEXT_STATE")
-                rest = stripped.split(None, 1)[1].strip()
+                if not current_trans.next_state:
+                    raise ValueError("ON_START and ON_STOP take only SND_MSG lines")
+                rest = fill(stripped.split(None, 1)[1].strip())
                 msg  = _parse_msg_line(rest)
                 if any(t.type_id == TLV_MSG for t in msg.tlvs):
                     raise ValueError("Msg{...} goes in a SND_MSG line, not a RCV_MSG")
@@ -438,7 +562,7 @@ def parse_config(config_file: str | Path):
             elif re.match(r'^SND_MSG\s+', stripped, re.IGNORECASE):
                 if current_trans is None:
                     raise ValueError("SND_MSG before NEXT_STATE")
-                rest = stripped.split(None, 1)[1].strip()
+                rest = fill(stripped.split(None, 1)[1].strip())
                 msg  = _parse_msg_line(rest)
                 current_trans.snd_msgs.append(msg)
 
@@ -519,12 +643,25 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                  flags=AttachFlag.NORMAL)
         self._last_origin: Optional[Tuple[int, int]] = None
         self._last_msg_id: int = 0
+        self._settings: Dict[str, Setting] = {}     # the file's SET lines
+        self._values:   Dict[str, str]     = {}     # what Set has changed
+        self._on_start: List[FsmMessage]   = []     # the file's ON_START lines
+        self._note  = ''                            # the last Set that was refused
+        self._since = time.time()                   # when it came to this state
+        self._stopping = False
+        self._exit = False                          # a program of its own (_main)
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
     def load(self) -> None:
         """Parse config file and resolve state references."""
-        self._states, self._initial_name, _sub_mode = parse_config(self.config_file)
+        with open(self.config_file, 'r', encoding='utf-8') as f:
+            self._settings = parse_settings(f.readlines())
+        self._values = {k: v for k, v in self._values.items() if k in self._settings}
+        on_start: List[FsmMessage] = []
+        self._states, self._initial_name, _sub_mode = parse_config(
+            self.config_file, self._values, on_start)
+        self._on_start = on_start
         # A SUBSCRIPTIONS directive in the file overrides the launch default.
         if _sub_mode == 'per-state':
             self._per_state_subs = True
@@ -614,6 +751,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
         self.log_info("FSM running. Initial state: %s",
                       state_name_str(self._current_tuple))
+        self._send_all(self._on_start)
         self._client.run()
 
     def _register_triggers(self) -> None:
@@ -758,6 +896,87 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             callback = self._on_status_request,
             channel  = 0,   # ALL
         )
+        self._client.register(
+            mtype    = MT_FSM,
+            subtype  = ST_FSM_SET,
+            callback = self._on_set,
+            channel  = 0,   # ALL
+        )
+
+    # ── settings, and stopping ────────────────────────────────────────────────
+
+    def _on_stop_messages(self) -> List[FsmMessage]:
+        """The ON_STOP lines of the state it is in (of the most specific one)."""
+        here = [s for s in self._states if s.on_stop and state_matches(self._current_tuple, s.name)]
+        return min(here, key=lambda s: wildcard_count(s.name)).on_stop if here else []
+
+    def _waiting_for(self) -> List[FsmMessage]:
+        return [m for s in self._states if state_matches(self._current_tuple, s.name)
+                for t in s.transitions for m in t.rcv_msgs]
+
+    def _on_set(self, msg: UMMMsg) -> None:
+        """Set: Char[name] and Char[value], once or more.  All of them, or none."""
+        words = [(t.meta, t.value.rstrip(b'\0').decode('utf-8', 'replace'))
+                 for t in (decode_all(msg.tdata.value) if msg.tdata.value else [])
+                 if t.type_id == TLV_STRING]
+        changes = dict(zip((v for m, v in words if m == CHAR_META_NAME),
+                           (v for m, v in words if m == CHAR_META_VALUE)))
+        try:
+            if not changes:
+                raise ValueError('Set takes Char[name] and Char[value]')
+            for name, value in changes.items():
+                if name not in self._settings:
+                    raise ValueError(f"there is no setting '{name}' in {self.config_file.name}")
+                self._settings[name].check(value)
+            values = {**self._values, **changes}
+            on_start: List[FsmMessage] = []
+            states, _, _ = parse_config(self.config_file, values, on_start)
+        except Exception as exc:
+            self._note = str(exc)
+            self.log_error("FSM setting refused: %s", exc)
+            self._send_state_info(reply_channel(msg, 1))
+            return
+        self._note = ''
+        undo, waiting = self._on_stop_messages(), self._waiting_for()
+        self._values, self._states, self._on_start = values, states, on_start
+        self._state_index = {s.name: i for i, s in enumerate(states)}
+        # What it waits for here, or would have to undo, has changed (another
+        # camera, say): undo it as it was begun, and start again.
+        again = (undo, waiting) != (self._on_stop_messages(), self._waiting_for())
+        if again:
+            self._send_all(undo)
+            self._current_tuple = self._initial_name or states[0].name
+            self._since = time.time()
+        self._register_state(self._current_tuple)
+        if again:
+            self._send_all(self._on_start)
+        self.log_info("FSM settings: %s", ', '.join(f'{k}={v}' for k, v in changes.items()))
+        self._send_state_info(reply_channel(msg, 1))
+
+    def _send_all(self, msgs: List[FsmMessage]) -> None:
+        for m in msgs:
+            self._send(mtype=m.mtype, subtype=m.subtype, tlvs=m.tlvs or None)
+
+    def _on_shutdown_request(self) -> None:
+        self.stop()
+
+    def stop(self, *_) -> None:
+        """Send the state's ON_STOP messages, and end.  On a thread of its own:
+        it is called from the event loop, or a signal, and sending needs both."""
+        if self._stopping:
+            return
+        self._stopping = True
+
+        def end():
+            try:
+                for m in self._on_stop_messages():
+                    self._client.send(m.mtype, m.subtype, m.tlvs or None)
+            except Exception as exc:
+                self.log_error("FSM: ON_STOP not sent: %s", exc)
+            self._client.disconnect()
+            if self._exit:
+                os._exit(0)
+        threading.Thread(target=end, daemon=True).start()
 
     # ── message callbacks ─────────────────────────────────────────────────────
 
@@ -837,13 +1056,16 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         if trans is None:
             return
 
+        if self._stopping:
+            return
+
         # Send all SND_MSGs for this transition
         for snd in trans.snd_msgs:
             if snd.pass_through:
                 self._send(
                     mtype   = snd.mtype,
                     subtype = snd.subtype,
-                    tlvs    = [msg.tdata] if msg.tdata.type_id != TLV_TERM else None,
+                    tlvs    = decode_all(msg.tdata.value) if msg.tdata.value else None,
                 )
             else:
                 self._send(
@@ -865,6 +1087,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         # gates on the current state.  In opt-in per-state mode, re-sync the
         # current state's subscriptions.
         if self._current_tuple != old_tuple:
+            self._since = time.time()
             self.log_info("FSM state change: %s → %s", old_str, new_str)
             if self._per_state_subs:
                 self._register_state_dynamic(self._current_tuple)
@@ -873,10 +1096,14 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         """Respond to a GetState request (ST_FSM_STATUS) with the current state.
 
         Replies on (MT_FSM, ST_FSM_STATE_INFO) with:
-            Int(state_index)  Char(state_name)  Int(state_count)
-        Any agent — the GUI, the parser, another FSM — can query this to see
+            Int(state_index)  Char(state_name)  Int(state_count)  JSON
+        The JSON is for its tab: states, settings, since (when it came to this
+        state) and note.  Any agent — the GUI, the parser, another FSM — can query this to see
         where the machine currently is (e.g. to spot a state it is stuck in).
         """
+        self._send_state_info(reply_channel(msg, 1))
+
+    def _send_state_info(self, channel: int = 1) -> None:
         idx = -1
         for i, s in enumerate(self._states):
             if s.name == self._current_tuple or state_matches(self._current_tuple, s.name):
@@ -889,8 +1116,14 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             TLV(type_id=TLV_INT,    meta=INT_META_INDEX,       value=struct.pack('!i', idx)),
             TLV(type_id=TLV_STRING, meta=CHAR_META_IDENTIFIER, value=name_bytes),
             TLV(type_id=TLV_INT,    meta=INT_META_COUNT,       value=struct.pack('!i', len(self._states))),
+            registry.get_by_name('JSON').make_tlv(json.dumps({
+                'states': [state_name_str(s.name) for s in self._states],
+                'file': self.config_file.name, 'since': round(self._since, 1), 'note': self._note,
+                'settings': [{'name': s.name, 'value': self._values.get(s.name, s.value),
+                              'allowed': s.allowed, 'number': s.number, 'about': s.about}
+                             for s in self._settings.values()]})),
         ]
-        self._send(MT_FSM, ST_FSM_STATE_INFO, tlvs, channel=reply_channel(msg, 1))
+        self._send(MT_FSM, ST_FSM_STATE_INFO, tlvs, channel=channel)
 
     def _on_force_state(self, msg: UMMMsg) -> None:
         """Force a state change via UMM message."""
@@ -901,6 +1134,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 if 0 <= state_num < len(self._states):
                     self._current = state_num
                     self._current_tuple = self._states[state_num].name
+                    self._since = time.time()
                     if self._per_state_subs:
                         self._register_state_dynamic(self._current_tuple)
                     self.log_info("FSM forced to state %d: %s",
@@ -927,7 +1161,9 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._current_tuple = self._initial_name
         else:
             self._current_tuple = self._states[self._current].name
+        self._since = time.time()
         self._register_state(self._current_tuple)
+        self._send_all(self._on_start)
 
     @property
     def current_state(self) -> str:
@@ -968,6 +1204,10 @@ def _main() -> None:
                     agent_type=args.type)
     fsm._debug_flag = args.debug
     apply_permanent(fsm._client, args)
+    fsm._exit = True
+    if hasattr(signal, 'SIGTERM'):
+        signal.signal(signal.SIGTERM, fsm.stop)        # how runumm stops an agent
+    signal.signal(signal.SIGINT, fsm.stop)
     try:
         fsm.run()
     except KeyboardInterrupt:

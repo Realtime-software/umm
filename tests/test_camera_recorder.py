@@ -18,8 +18,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
+import urllib.error
+import urllib.request
+from http.server import ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -33,6 +37,8 @@ from umm.agent import UMMAgent  # noqa: E402
 from umm.modules import database as db  # noqa: E402
 from umm.tools.send import parse_message  # noqa: E402
 from media.camera import common as C  # noqa: E402
+from media.camera import files as F  # noqa: E402
+from media.camera import recording_viewer as V  # noqa: E402
 from media.camera import recorder as R  # noqa: E402
 from media.camera import recordings as P  # noqa: E402
 from media.camera.common import fields, INT, CHAR  # noqa: E402
@@ -251,7 +257,8 @@ class RecorderTest(unittest.TestCase):
 
 
 class SavedTest(unittest.TestCase):
-    """Through a router, the recorder and the database agent, and back."""
+    """Through a router, the recorder and whoever saves, and back."""
+    SAVERS = ('database',)
 
     def start(self, *a):
         env = dict(os.environ, UMM_RESTRICTED_MODE='OPEN')
@@ -283,7 +290,12 @@ class SavedTest(unittest.TestCase):
         self.agent.register(C.MT_RECORDER, C.REC_STATE, lambda m: self.states.append(
             json.loads(fields(m)[('JSON', 0)])))
         self.recorder = self.start('media.camera.recorder', '--quiet')
-        self.start('umm.modules.database', '--config', str(conf), '--type', '5515')
+        self.folder = Path(tmp.name) / 'files'
+        self.saver = {}
+        if 'database' in self.SAVERS:
+            self.saver['database'] = self.start('umm.modules.database', '--config', str(conf), '--type', '5515')
+        if 'files' in self.SAVERS:
+            self.saver['files'] = self.start('media.camera.files', '--quiet')
         self.view = P.Recordings(self.agent)
         self.view.listen()
         P.ANSWER_IN, was = 1.0, P.ANSWER_IN
@@ -296,7 +308,8 @@ class SavedTest(unittest.TestCase):
                 return False
             finally:
                 self.agent.send(C.MT_RECORDER, C.REC_STATUS)
-        self.assertTrue(wait_until(ready, 20))
+                self.tell(f'5517,101 Char[1136] "{self.folder}"')
+        self.assertTrue(wait_until(lambda: ready() and len(self.view.savers) == len(self.SAVERS), 20))
         P.ANSWER_IN = 10.0
 
     def tell(self, line):
@@ -356,11 +369,315 @@ class SavedTest(unittest.TestCase):
         self.assertLess(max(b - a for a, b in zip(times, times[1:])), 0.15)
 
 
+class SavedInFilesTest(SavedTest):
+    SAVERS = ('files',)
+
+    def test_it_is_a_file(self):
+        init = init_of()
+        sent = [(init, fragment(100 + i, os.urandom(5_000))) for i in range(6)]
+        got = self.record(sent)
+        path, = self.folder.glob('*/*.mp4')
+        self.assertRegex(str(path.relative_to(self.folder)),
+                         r'^\d{4}-\d\d-\d\d/camera-1 \d\d-\d\d-\d\d sound\.mp4$')
+        rows, = self.view.ask('segments', *self.view.of(got['key']), limit=50).values()
+        self.assertEqual([f[('Raw', C.META_VIDEO)] for f in rows], [v for _, v in sent][1:])
+        self.assertEqual({f[('Raw', C.META_INIT)] for f in rows}, {init})
+
+    @unittest.skipUnless(av, 'needs PyAV and numpy')
+    def test_any_player_opens_it(self):
+        self.test_a_real_one_plays_from_0()
+        path, = self.folder.glob('*/*.mp4')
+        times = [f.time for f in av.open(str(path)).decode(video=0)]
+        self.assertAlmostEqual(times[0], 0, delta=0.05)
+        self.assertGreater(len(times), 60)
+
+
+class SavedInBothTest(SavedTest):
+    """Two answers to each question, and neither matters."""
+    SAVERS = ('database', 'files')
+
+    def test_one_goes_and_it_goes_on(self):
+        got = self.record([(init_of(), fragment(100 + i, os.urandom(5_000))) for i in range(6)])
+        self.assertEqual(len(self.view.list()), 1)
+        self.saver['database'].terminate()
+        self.saver['database'].wait(10)
+        self.assertEqual([x['key'] for x in self.view.list()], [got['key']])
+        t = time.monotonic()
+        self.assertEqual(self.view.info(got['key'])['length'], 5000)
+        self.assertLess(time.monotonic() - t, 1)        # it is not waited for again
+
+
+class Saver:
+    """Answers as one that has some of the Segments: {position: video}."""
+
+    def __init__(self, name, has, wait=0.0, number=7, cause='sound', ended=True):
+        self.origin = SimpleNamespace(pack=lambda: name.encode())
+        self.has, self.wait, self.number, self.cause, self.ended = has, wait, number, cause, ended
+
+    def rows(self, table, tests, limit, newest):
+        base = [INT.make_tlv(1, meta=P.INT_META_INDEX), INT.make_tlv(self.number, meta=META_NUMBER),
+                C.UTIME.make_tlv(T0, meta=P.UTIME_META_START)]
+        if table == 'recordings':
+            return [base + [CHAR.make_tlv(self.cause, meta=META_CAUSE)]]
+        if table == 'finished':
+            return [base + [INT.make_tlv(max(self.has) + 1000, meta=C.META_DURATION),
+                            CHAR.make_tlv('stop', meta=META_WHY)]] if self.ended and self.has else []
+        after = next((INT.unpack(t.value) for t in tests if t.meta == C.META_POSITION), -1)
+        at = sorted(p for p in self.has if p > after)
+        at = at[-limit:] if newest else at[:limit]
+        return [base[:2] + [C.UTIME.make_tlv(T0 + p / 1000, meta=P.UTIME_META_START),
+                            INT.make_tlv(p, meta=C.META_POSITION), INT.make_tlv(1000, meta=C.META_DURATION),
+                            CHAR.make_tlv('avc1', meta=C.META_MIME), C.RAW.make_tlv(init_of(), meta=C.META_INIT),
+                            C.RAW.make_tlv(self.has[p], meta=C.META_VIDEO)] for p in at]
+
+
+class Bus:
+    """An agent whose questions these savers answer, each in its own time."""
+
+    def __init__(self, *savers):
+        self.savers, self.view = savers, None
+
+    def send(self, mtype, subtype, tlvs=None, channel=1, **kw):
+        f = fields(msg(tlvs))
+        request = INT.make_tlv(f[('Int', db.META_REQUEST)], meta=db.META_REQUEST)
+
+        def answer(s):
+            time.sleep(s.wait)
+            rows = s.rows(f[('Char', db.META_TABLE)], tlvs, f[('Int', db.META_LIMIT)], f[('Bool', db.META_NEWEST)])
+            for sub, out in [(db.ST_ROW, r) for r in rows] + [(db.ST_QUERY_DONE, [])]:
+                self.view.on_answer(SimpleNamespace(subtype=sub, origin=s.origin,
+                                                    tdata=msg([request] + out).tdata))
+        for s in self.savers:
+            threading.Thread(target=answer, args=(s,), daemon=True).start()
+
+
+class ThreeRulesTest(unittest.TestCase):
+    """However many savers answer, and whatever each of them missed."""
+
+    def view(self, *savers):
+        bus = Bus(*savers)
+        bus.view = P.Recordings(bus)
+        for name, value in (('OTHERS_IN', 0.6), ('NEW_IN', 0.2), ('ANSWER_IN', 1.0)):
+            self.addCleanup(setattr, P, name, getattr(P, name))
+            setattr(P, name, value)
+        return bus.view
+
+    @staticmethod
+    def video(positions):
+        return {p * 1000: fragment(100 + p, bytes([p]) * 50) for p in positions}
+
+    def shown(self, data):
+        return [C.mp4_time(init_of(), data[i - 4:]) for i in range(len(data)) if data[i:i + 4] == b'moof']
+
+    def test_the_first_answer_is_enough(self):
+        v = self.view(Saver('quick', self.video(range(8))), Saver('slow', self.video(range(8)), wait=0.4))
+        v.list()
+        t = time.monotonic()
+        self.assertEqual(self.shown(v.part('1-7', 0)), [0, 1, 2, 3, 4])
+        self.assertLess(time.monotonic() - t, 0.3)
+
+    def test_what_one_missed_comes_from_the_other(self):
+        # the quick one has nothing from 3 to 5; the slow one, not the start
+        v = self.view(Saver('quick', self.video([0, 1, 2, 6, 7])), Saver('slow', self.video(range(2, 8)), wait=0.1))
+        self.assertEqual(len(v.list()), 1)
+        self.assertEqual(v.info('1-7')['first'], 0)
+        self.assertEqual(self.shown(v.part('1-7', 0)), [0, 1, 2])
+        self.assertEqual(self.shown(v.part('1-7', 3000)), [3, 4, 5, 6])
+        self.assertEqual(self.shown(b''.join(v.whole('1-7'))), list(range(8)))
+
+    def test_missing_only_when_nobody_has_it(self):
+        v = self.view(Saver('a', self.video([0, 1, 6])), Saver('b', self.video([0, 1, 5, 6])))
+        v.list()
+        self.assertEqual(self.shown(v.part('1-7', 2000)), [5, 6])
+        self.assertEqual(self.shown(b''.join(v.whole('1-7'))), [0, 1, 5, 6])
+        self.assertEqual(v.part('1-7', 7000), b'')
+
+    def test_the_list_is_all_of_them_once(self):
+        v = self.view(Saver('a', self.video([0, 1]), ended=False), Saver('b', self.video([0, 1, 2]), wait=0.1),
+                      Saver('c', self.video([0]), number=9, cause='movement'))
+        self.assertEqual(sorted((x['key'], x['ms'], x['cause']) for x in v.list()),
+                         [('1-7', 3000, 'sound'), ('1-9', 1000, 'movement')])
+
+    def test_one_that_has_gone_is_waited_for_once(self):
+        a, b = Saver('a', self.video([0, 1])), Saver('b', self.video([0, 1]))
+        v = self.view(a, b)
+        v.list()
+        b.wait = 60
+        times = []
+        for _ in range(2):
+            t = time.monotonic()
+            self.assertEqual(v.part('1-7', 2000), b'')
+            times.append(time.monotonic() - t)
+        self.assertGreater(times[0], 0.5)
+        self.assertLess(times[1], 0.3)
+
+    def test_nobody(self):
+        with self.assertRaisesRegex(P.NotThere, 'recording-files'):
+            self.view().list()
+
+
+class FilesTest(unittest.TestCase):
+    """The files agent alone: cut off, copied, deleted."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.files = self.another()
+
+    def another(self, days=0, gb=0):
+        f = F.Files(FakeAgent(), C.MT_FILES, quiet=True, worker=False)
+        f.settings = {'folder': str(self.folder), 'days': days, 'gb': gb}
+        f.files.clear()
+        f.look()
+        return f
+
+    @staticmethod
+    def message(subtype, tlvs):
+        return SimpleNamespace(mtype=C.MT_RECORDER, subtype=subtype, channel=1, tdata=msg(tlvs).tdata)
+
+    def save(self, number, segments=3, start=None, end=True, files=None, area='door', first=0):
+        files, start = files or self.files, start or T0
+        about = [INT.make_tlv(1, meta=P.INT_META_INDEX), INT.make_tlv(number, meta=META_NUMBER)]
+        files.on_recording(self.message(C.RECORDING, about + [
+            C.UTIME.make_tlv(start, meta=P.UTIME_META_START), CHAR.make_tlv('movement', meta=META_CAUSE),
+            CHAR.make_tlv(area, meta=C.META_AREA)]))
+        for i in range(first, first + segments):
+            files.on_segment(self.message(C.REC_SEGMENT, about + [
+                INT.make_tlv(i * 1000, meta=C.META_POSITION), INT.make_tlv(1000, meta=C.META_DURATION),
+                C.UTIME.make_tlv(start + i, meta=P.UTIME_META_START), CHAR.make_tlv('avc1', meta=C.META_MIME),
+                C.RAW.make_tlv(init_of(), meta=C.META_INIT),
+                C.RAW.make_tlv(fragment(100 + i, bytes([i]) * 1000), meta=C.META_VIDEO)]))
+        if end:
+            files.on_recorded(self.message(C.RECORDED, about + [
+                INT.make_tlv(segments * 1000, meta=C.META_DURATION), CHAR.make_tlv('stop', meta=META_WHY)]))
+        return files.files[1, number].path
+
+    def test_a_power_cut_keeps_what_came_before(self):
+        path = self.save(1, 4, end=False)
+        os.truncate(path, path.stat().st_size - 300)           # half of the last Segment
+        again = self.another()
+        f = again.files[1, 1]
+        self.assertEqual(([p.position for p in f.look()], f.length()), ([0, 1000, 2000], 3000))
+        self.save(1, 2, files=again, first=3)                  # and it goes on, over the half
+        self.assertEqual([p.position for p in self.another().files[1, 1].look()], [0, 1000, 2000, 3000, 4000])
+        self.assertEqual(self.another().files[1, 1].end['why'], 'stop')
+        self.assertEqual(len(list(self.folder.glob('*/*.mp4'))), 1)
+
+    def test_names(self):
+        path = self.save(1, area='../a/b: "c"')
+        self.assertEqual(path.parent.parent, self.folder)
+        self.assertRegex(path.name, r'^camera-1 [\d-]{8} movement in \.\. a b c\.mp4$')
+        self.assertNotEqual(self.save(2, area='../a/b: "c"'), path)          # at the same second
+
+    def test_only_its_own_are_deleted_and_the_oldest_first(self):
+        now = time.time()
+        paths = [self.save(n, start=now - (9.5 - n) * 86400) for n in range(1, 6)]
+        other = paths[0].parent / 'holiday.mp4'
+        other.write_bytes(paths[0].read_bytes()[len(init_of()) + 1024:])
+        torn = paths[1].parent / 'notes.mp4'
+        torn.write_text('not a video')
+        files = self.another(days=7)
+        self.assertEqual(files.delete_old(), 0)                # not until it has been told
+        files.told = True
+        self.assertEqual(files.delete_old(), 2)
+        self.assertEqual([p.exists() for p in paths], [False, False, True, True, True])
+        self.assertTrue(other.exists() and torn.exists())
+        files.settings.update(days=0, gb=1.5 * paths[4].stat().st_size / 1e9)
+        self.assertEqual(files.delete_old(), 2)
+        self.assertEqual(sorted(files.files), [(1, 5)])
+        self.assertFalse(paths[3].parent.exists())             # nor is an empty day kept
+
+    def test_the_one_being_recorded_stays(self):
+        path = self.save(1, end=False)
+        files = self.another(gb=1e-9)
+        files.told = True
+        self.assertEqual((files.delete_old(), path.exists()), (0, True))
+
+    def test_taken_away_and_put_back(self):
+        path = self.save(1)
+        kept = self.folder / 'kept.mp4'
+        path.rename(kept)
+        self.files.look()
+        self.assertEqual(self.files.files, {})
+        (self.folder / 'old').mkdir()
+        kept.rename(self.folder / 'old' / 'the parcel.mp4')
+        self.files.look()
+        self.assertEqual(self.files.files[1, 1].head['area'], 'door')
+
+    def test_it_says_when_it_cannot_write(self):
+        blocked = self.folder / 'file'
+        blocked.write_text('')
+        self.files.settings['folder'] = str(blocked)
+        with self.assertRaises(KeyError):
+            self.save(1, 1, end=False)
+        sent = [s for s in self.files.agent.sent if s[:2] == (C.MT_DATABASE, db.ST_RECORD_ERROR)]
+        self.assertEqual(len(sent), 1)
+        self.assertIn('Not saved', self.files.note)
+
+    def test_settings_by_their_words(self):
+        line = f'RecordingFiles,Settings Char[folder] "{self.folder}" Int[days] 9 Int[gb] 3'
+        self.files.on_settings(msg(parse_message(line)[2]))
+        self.assertEqual(self.files.settings, {'folder': str(self.folder), 'days': 9, 'gb': 3})
+        self.assertTrue(self.files.told)
+        self.files.on_settings(msg(parse_message('RecordingFiles,Settings Char[folder] "here"')[2]))
+        self.assertIn('whole path', self.files.note)
+        self.assertEqual(self.files.settings['folder'], str(self.folder))
+
+    def test_what_it_cannot_look_for(self):
+        for tlvs in ([CHAR.make_tlv('frames', meta=db.META_TABLE)],
+                     [CHAR.make_tlv('segments', meta=db.META_TABLE), CHAR.make_tlv('x', meta=META_CAUSE)]):
+            with self.assertRaises(ValueError):
+                self.files.query(tlvs, fields(self.message(0, tlvs)))
+
+
+class PageTest(unittest.TestCase):
+    """The recording viewer's web page and what it fetches."""
+
+    def setUp(self):
+        has = ThreeRulesTest.video(range(4))
+        bus = Bus(Saver('a', has))
+        bus.view = P.Recordings(bus)
+        server = ThreadingHTTPServer(('127.0.0.1', 0), V.handler(bus.view))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: (server.shutdown(), server.server_close()))
+        self.url = f'http://127.0.0.1:{server.server_port}'
+
+    def get(self, path, **headers):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(self.url + path, headers=headers)) as r:
+                return r.status, r.read(), r.headers
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.read(), e.headers
+
+    def test_what_it_serves(self):
+        self.assertIn(b'<title>UMM Recordings</title>', self.get('/')[1])
+        self.assertEqual([x['key'] for x in json.loads(self.get('/recordings.json')[1])], ['1-7'])
+        self.assertEqual(json.loads(self.get('/recording.json?key=1-7')[1])['length'], 4000)
+        self.assertEqual(self.get('/recording/init?key=1-7')[1], init_of())
+        whole = self.get('/recording.mp4?key=1-7')
+        self.assertTrue(whole[1].startswith(init_of()))
+        self.assertIn('attachment', whole[2]['Content-Disposition'])
+        self.assertEqual([self.get(p)[0] for p in ('/other', '/recording.json?key=x')], [404, 400])
+
+    def test_a_picture_comes_in_parts_too(self):
+        status, all_of_it, _ = self.get('/recording/still?key=1-7&at=2000')
+        self.assertEqual((status, C.mp4_time(init_of(), all_of_it[len(init_of()):])), (200, 0))
+        status, part, headers = self.get('/recording/still?key=1-7&at=2000', Range='bytes=2-9')
+        self.assertEqual((status, part), (206, all_of_it[2:10]))
+        self.assertEqual(headers['Content-Range'], f'bytes 2-9/{len(all_of_it)}')
+
+
 class ConfigTest(unittest.TestCase):
 
     def test_umm_conf_has_them(self):
         cfg = umm_ctl.parse_config(ROOT / 'umm.conf')
         a, d = cfg.agents['camera-recorder'], cfg.agents['camera-database']
+        f, v = cfg.agents['recording-files'], cfg.agents['recording-viewer']
+        self.assertEqual((v.module, v.agent_type), ('media.camera.recording_viewer', C.MT_REC_VIEWER))
+        self.assertEqual((f.module, f.agent_type), ('media.camera.files', C.MT_FILES))
+        self.assertEqual([parse_message(line)[:2] for line in f.startup_messages], [(C.MT_FILES, C.FILES_SETTINGS)])
         self.assertEqual((a.module, a.agent_type), ('media.camera.recorder', C.MT_RECORDER))
         self.assertEqual((d.module, d.agent_type), ('umm.modules.database', C.MT_DATABASE))
         self.assertEqual([parse_message(line)[:2] for line in a.startup_messages],

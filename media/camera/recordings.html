@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UMM Recordings</title>
+<style>
+ :root{--bg:#f6f7f9;--fg:#1d2330;--dim:#5b6475;--line:#dde1e8;--pick:#e4ebfb;--link:#2b5fd9;--bad:#a3271d;--ctl:#fff}
+ @media (prefers-color-scheme:dark){:root{--bg:#14171d;--fg:#e3e6ec;--dim:#98a1b3;--line:#2b313d;--pick:#22304f;--link:#7aa2ff;--bad:#ff9a8f;--ctl:#1f242e}}
+ *{box-sizing:border-box}
+ body{font:15px/1.5 system-ui,sans-serif;max-width:76rem;margin:1.2rem auto;padding:0 1rem;background:var(--bg);color:var(--fg)}
+ a{color:var(--link)} button,select{font:inherit;color:inherit;background:var(--ctl);border:1px solid var(--line);border-radius:6px;padding:.2rem .7rem}
+ button{cursor:pointer} button:disabled{opacity:.4;cursor:default} :focus-visible{outline:2px solid var(--link);outline-offset:2px}
+ h1{font-size:1.3rem;margin:0;margin-right:auto}
+ .bar{display:flex;gap:.6rem .9rem;align-items:center;flex-wrap:wrap;margin:.5rem 0} .bar label{color:var(--dim)}
+ .two{display:flex} .two button{border-radius:0} .two button:first-child{border-radius:6px 0 0 6px} .two button:last-child{border-radius:0 6px 6px 0;border-left:0}
+ .two button[aria-pressed=true]{background:var(--pick);font-weight:600}
+ #note{color:var(--dim)} #note.bad{color:var(--bad)} [hidden]{display:none!important}
+ #travel{display:grid;grid-template-columns:minmax(0,1fr) 9.5rem;gap:.8rem}
+ #stage{position:relative;height:min(66vh,40rem);min-height:17rem;border-radius:10px;overflow:hidden;
+  background:radial-gradient(ellipse at 50% 0,#33405e,#141926 60%,#0b0e16);color:#c9d0de}
+ #empty{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;padding:1rem;text-align:center}
+ .card{position:absolute;left:0;right:0;bottom:.9rem;margin:auto;width:min(92%,calc((min(66vh,40rem) - 7.6rem)*16/9));aspect-ratio:16/9;background:#05070b;border-radius:8px;overflow:hidden;
+  box-shadow:0 6px 28px #000a;transform-origin:50% 0;transition:transform .35s ease,opacity .35s ease,filter .35s ease;cursor:pointer;border:1px solid #ffffff2e}
+ .card video{width:100%;height:100%;object-fit:contain;display:block;background:#05070b}
+ .card .when{position:absolute;left:0;right:0;top:0;padding:.1rem .6rem;font-size:.8rem;background:#0b0e16d9;color:#e6eaf2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:3px solid var(--c)}
+ .card.front{cursor:default} .card.front.playing .when{display:none}
+ .card .go{position:absolute;inset:0;margin:auto;width:4.2rem;height:4.2rem;border-radius:50%;border:2px solid #fff;background:#0b0e16a6;color:#fff;font-size:1.5rem;padding:0 0 0 .3rem}
+ .card:not(.front) .go,.card.playing .go{display:none}
+ .card .msg{position:absolute;left:0;right:0;bottom:0;padding:.4rem .7rem;background:#0b0e16d9;color:#ffb4a8}
+ #side{display:grid;grid-template-rows:auto 1fr auto auto;gap:.4rem;height:min(66vh,40rem);min-height:17rem}
+ #line{position:relative;border-left:2px solid var(--line);margin-left:3.2rem;cursor:pointer;touch-action:manipulation}
+ #line .h{position:absolute;left:-3.2rem;width:2.8rem;text-align:right;font-size:.75rem;color:var(--dim);transform:translateY(-50%);font-variant-numeric:tabular-nums}
+ #line .m{position:absolute;left:0;width:1.7rem;height:4px;margin-top:-2px;border-radius:0 2px 2px 0;background:var(--c)}
+ #line .m.on{width:3.4rem;height:8px;margin-top:-4px;box-shadow:0 0 0 2px var(--bg),0 0 0 3px var(--fg);z-index:1}
+ .key{font-size:.8rem;color:var(--dim)} .key i{display:inline-block;width:.9rem;height:.35rem;border-radius:2px;background:var(--c);margin-right:.35rem;vertical-align:middle}
+ .movement{--c:#1D9E75} .sound{--c:#D85A30} .hand{--c:#7a88a6}
+ #cap{font-weight:600;margin-right:auto;font-variant-numeric:tabular-nums} #cap small{font-weight:400;color:var(--dim);display:block}
+ table{border-collapse:collapse;width:100%} td,th{text-align:left;padding:.35rem .6rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
+ th{color:var(--dim);font-weight:500;font-size:.87rem} tr.day td{color:var(--dim);font-weight:600;border:0;padding-top:.9rem}
+ tr.on td{background:var(--pick)} td button{color:var(--link);background:none;border:0;padding:0;text-decoration:underline} .n{text-align:right}
+ body.embed{margin:0;max-width:none;padding:0 .4rem .4rem} body.embed h1{display:none}
+ @media (max-width:34rem){#travel{grid-template-columns:minmax(0,1fr) 5.6rem} #line{margin-left:2.6rem} #line .h{left:-2.7rem;width:2.4rem} #line .m.on{width:2.6rem}}
+ @media (prefers-reduced-motion:reduce){.card{transition:none}}
+</style></head><body>
+<script>if(new URLSearchParams(location.search).has('embed'))document.body.className='embed';</script>
+<div class="bar"><h1>UMM Recordings</h1>
+ <label>Day <select id="day"></select></label>
+ <label>Camera <select id="cam"><option value="">every camera</option></select></label>
+ <span class="two" role="group" aria-label="Show them as"><button id="asTravel" aria-pressed="true">In time</button><button id="asList" aria-pressed="false">List</button></span>
+ <button id="again">Look again</button><span id="note" role="status"></span></div>
+<div id="travel">
+ <div id="stage" tabindex="0" role="group" aria-label="Recordings: up and down arrows go earlier and later, Enter plays"><div id="empty">Looking for recordings&hellip;</div></div>
+ <div id="side"><button id="up" title="Earlier (up arrow)">&#9650; Earlier</button><div id="line"></div>
+  <button id="down" title="Later (down arrow)">&#9660; Later</button>
+  <div class="key"><div class="movement"><i></i>Movement</div><div class="sound"><i></i>Sound</div><div class="hand"><i></i>By hand</div></div></div>
+</div>
+<div class="bar" id="foot"><span id="cap" aria-live="polite"></span><button id="play">Play</button><a id="save" href="#" download>Save</a></div>
+<table id="table" hidden><thead><tr><th>Time</th><th>Camera</th><th>Recorded for</th><th class="n">Length</th><th class="n">Size</th><th></th></tr></thead><tbody id="list"></tbody></table>
+<script>
+const $=id=>document.getElementById(id), stage=$('stage'), MS=window.ManagedMediaSource||window.MediaSource, DEEP=6;
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+// all: every recording, newest first; seen: those of the camera chosen; cur: the key of the one in front
+let all=[], seen=[], cur=null, playing=null, gen=0, loaded=false;
+const cards=new Map();
+async function get(url){const r=await fetch(url); if(r.ok)return r;
+ let why='It could not be read.'; try{why=(await r.json()).error||why;}catch(e){} throw new Error(why);}
+const say=(t,bad)=>{$('note').textContent=t; $('note').className=bad?'bad':'';};
+const len=ms=>{const s=Math.round(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
+const kind=x=>['movement','sound'].includes(x.cause)?x.cause:'hand';
+const why=x=>x.cause==='movement'?'Movement'+(x.area&&x.area!=='picture'?' in '+x.area:''):x.cause==='sound'?'Sound':x.cause==='hand'?'By hand':x.cause||'Recorded';
+const END={lost:'camera lost',off:'camera turned off',long:'goes on in the next',changed:'camera changed'};
+const dayOf=x=>{const d=new Date(x.start*1000); return new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();};
+const time=x=>new Date(x.start*1000).toLocaleTimeString();
+function dayName(t){const n=new Date(), today=new Date(n.getFullYear(),n.getMonth(),n.getDate()).getTime(), d=new Date(t);
+ return t===today?'Today':t===new Date(n.getFullYear(),n.getMonth(),n.getDate()-1).getTime()?'Yesterday':
+  d.toLocaleDateString(undefined,{weekday:'long',day:'numeric',month:'long',...(d.getFullYear()===n.getFullYear()?{}:{year:'numeric'})});}
+const at=()=>seen.findIndex(x=>x.key===cur);
+
+function choose(){                                     // the camera or the recordings changed
+ const c=$('cam').value; seen=all.filter(x=>!c||String(x.camera)===c);
+ if(at()<0){const was=all.find(x=>x.key===cur);        // the nearest in time to what was in front
+  cur=!seen.length?null:was?seen.reduce((a,b)=>Math.abs(b.start-was.start)<Math.abs(a.start-was.start)?b:a).key:seen[0].key;}
+ const days=new Map(); for(const x of seen){const d=dayOf(x); days.set(d,(days.get(d)||0)+1);}
+ $('day').innerHTML=[...days].map(([d,n])=>'<option value="'+d+'">'+esc(dayName(d))+' ('+n+')</option>').join('');
+ draw(); drawList();}
+
+function go(i){if(!seen.length)return; const x=seen[Math.max(0,Math.min(seen.length-1,i))]; if(x.key===cur)return; stop(); cur=x.key; draw(); drawList();}
+
+function draw(){
+ const i=at(), x=seen[i]; $('empty').hidden=!!x;
+ if(!x)$('empty').textContent=!loaded?'Looking for recordings\u2026':all.length?'None from that camera.':'No recordings yet.';
+ for(const id of ['up','down','play'])$(id).disabled=!x; $('save').hidden=!x;
+ const want=new Set(); if(x)for(let d=-1;d<DEEP;d++)if(seen[i+d])want.add(seen[i+d].key);
+ for(const [k,el] of cards)if(!want.has(k)){el.remove(); cards.delete(k);}
+ if(x)for(let d=DEEP-1;d>=-1;d--){const y=seen[i+d]; if(!y)continue;
+  let el=cards.get(y.key); if(!el){el=make(y); cards.set(y.key,el); stage.append(el); place(el,d+(d<0?0:1)); el.offsetWidth;}
+  place(el,d);
+  el.querySelector('.when').textContent=(d?(dayOf(y)===dayOf(x)?'':dayName(dayOf(y))+' ')+time(y)+' \u00b7 ':'')+'Camera '+y.camera+' \u00b7 '+why(y);}
+ drawLine(x);
+ if(!x){$('cap').textContent=''; return;}
+ const day=dayOf(x), those=seen.filter(y=>dayOf(y)===day); $('day').value=day;
+ $('up').disabled=i===seen.length-1; $('down').disabled=i===0;
+ $('cap').innerHTML=esc(dayName(day)+', '+time(x))+': '+(those.length-those.indexOf(x))+' of '+those.length+
+  '<small>Camera '+x.camera+' \u00b7 '+esc(why(x))+' \u00b7 '+(x.ms===null?'still recording':len(x.ms))+(END[x.why]?' ('+END[x.why]+')':'')+'</small>';
+ $('save').href='/recording.mp4?key='+x.key;
+ $('play').textContent=playing===x.key?'Stop':'Play';}
+
+function make(x){const el=document.createElement('div'); el.className='card '+kind(x); el.dataset.k=x.key;
+ el.innerHTML='<video muted playsinline preload="auto" disableremoteplayback tabindex="-1" src="'+still(x)+'"></video><div class="when"></div><button class="go" aria-label="Play">\u25b6</button>'; return el;}
+// its picture: a moment after what set it off, which is some seconds in
+const still=x=>'/recording/still?key='+x.key+'&at='+(x.ms===null?0:Math.max(0,Math.min(5500,x.ms-600)))+'#t=0.01';
+function place(el,d){                                   // d: how many behind the front one; -1 has gone past
+ const room=stage.clientHeight-el.offsetHeight-28;       // above the front one, shared among those behind
+ el.style.transform=d<0?'translateY(24%) scale(1.25)':'translateY('+(-room*(1-Math.pow(.8,d))/(1-Math.pow(.8,DEEP-1))).toFixed(1)+'px) scale('+Math.pow(.91,d)+')';
+ el.style.opacity=d<0||d>=DEEP?0:1; el.style.filter=d>0?'brightness('+(1-d*.12).toFixed(2)+')':''; el.style.zIndex=50-d; el.style.pointerEvents=d<0?'none':'';
+ el.classList.toggle('front',d===0); el.inert=d!==0&&d<0;
+ el.querySelector('.go').tabIndex=d?-1:0;}
+
+function drawLine(x){const line=$('line'); if(!x){line.innerHTML=''; return;}
+ const day=dayOf(x), those=seen.filter(y=>dayOf(y)===day), hour=y=>(new Date(y.start*1000)-day)/3600000;
+ let a=Math.floor(Math.min(...those.map(hour))), b=Math.ceil(Math.max(...those.map(hour))+.01);
+ while(b-a<4){if(a>0)a--; if(b<24&&b-a<4)b++;}          // the hours that have any, and at least four
+ const step=b-a>12?3:b-a>6?2:1, pos=h=>(2+96*(h-a)/(b-a)).toFixed(2)+'%'; let out='';
+ for(let h=a;h<=b;h+=step)out+='<span class="h" style="top:'+pos(h)+'">'+String(h%24).padStart(2,'0')+':00</span>';
+ for(const y of those)out+='<span class="m '+kind(y)+(y===x?' on':'')+'" data-k="'+y.key+'" title="'+esc(time(y)+', '+why(y))+'" style="top:'+pos(hour(y))+'"></span>';
+ line.innerHTML=out;}
+
+function drawList(){let day=null, out='';
+ for(const x of seen){const d=dayOf(x); if(d!==day){day=d; out+='<tr class="day"><td colspan="6">'+esc(dayName(d))+'</td></tr>';}
+  out+='<tr'+(x.key===cur?' class="on"':'')+'><td><button data-k="'+x.key+'" title="Play">'+esc(time(x))+'</button></td><td>'+x.camera+
+   '</td><td>'+esc(why(x))+(END[x.why]?' <small>('+END[x.why]+')</small>':'')+'</td><td class="n">'+(x.ms===null?'not ended':len(x.ms))+
+   '</td><td class="n">'+(x.kb===null?'':(x.kb/1000).toFixed(1)+' MB')+'</td><td><a href="/recording.mp4?key='+x.key+'" download>Save</a></td></tr>';}
+ $('list').innerHTML=out||'<tr><td colspan="6">No recordings yet.</td></tr>';}
+
+async function load(quiet){if(!quiet)say('Looking\u2026');
+ let got; try{got=await (await get('/recordings.json')).json();}catch(e){loaded=true; say(e.message,true); if(!all.length)$('empty').textContent='No recordings to show.'; return;}
+ loaded=true; if(!quiet||$('note').className)say(got.length>=1000?'The newest 1000.':'');
+ if(JSON.stringify(got)===JSON.stringify(all)&&quiet)return;
+ const newest=at()===0&&!playing;                       // stay with the newest, if that is what was in front
+ all=got; if(newest)cur=null;
+ const c=$('cam').value, cams=[...new Set(all.map(x=>x.camera))].sort((a,b)=>a-b);
+ $('cam').innerHTML='<option value="">every camera</option>'+cams.map(n=>'<option'+(String(n)===c?' selected':'')+'>'+n+'</option>').join('');
+ choose();}
+
+function show(list){$('table').hidden=!list; $('travel').hidden=$('foot').hidden=list; $('asList').setAttribute('aria-pressed',list); $('asTravel').setAttribute('aria-pressed',!list); if(list)stop();}
+$('asList').onclick=()=>show(true); $('asTravel').onclick=()=>show(false);
+$('again').onclick=()=>load(); $('cam').onchange=()=>{stop(); choose();};
+$('day').onchange=()=>{go(seen.findIndex(x=>dayOf(x)===+$('day').value)); if(!$('table').hidden)document.querySelector('tr.on')?.scrollIntoView({block:'center'});};
+$('up').onclick=()=>go(at()+1); $('down').onclick=()=>go(at()-1);
+$('play').onclick=()=>playing?stop():play();
+$('list').onclick=e=>{const b=e.target.closest('button'); if(!b)return; show(false); stop(); cur=b.dataset.k; draw(); drawList(); play();};
+stage.onclick=e=>{const c=e.target.closest('.card'); if(!c)return;
+ if(c.dataset.k!==cur)go(seen.findIndex(x=>x.key===c.dataset.k)); else if(!playing)play();};
+$('line').onclick=e=>{const y=e.clientY; let best=null, far=1e9;
+ for(const m of $('line').querySelectorAll('.m')){const r=m.getBoundingClientRect(), d=Math.abs((r.top+r.bottom)/2-y); if(d<far){far=d; best=m;}}
+ if(best)go(seen.findIndex(x=>x.key===best.dataset.k));};
+let turned=0, last=0;
+stage.addEventListener('wheel',e=>{if(e.ctrlKey||!seen.length)return; e.preventDefault();
+ if(e.timeStamp-last>250)turned=0; last=e.timeStamp; turned+=e.deltaY*(e.deltaMode?30:1);
+ if(Math.abs(turned)>=45){go(at()+(turned<0?1:-1)); turned=0;}},{passive:false});
+document.addEventListener('keydown',e=>{if($('travel').hidden||e.metaKey||e.ctrlKey||e.altKey||/^(SELECT|INPUT)$/.test(e.target.tagName))return;
+ const i=at(), n=seen.length-1, k=e.key;
+ const to=k==='ArrowUp'?i+1:k==='ArrowDown'?i-1:k==='PageUp'?i+10:k==='PageDown'?i-10:k==='Home'?n:k==='End'?0:null;
+ if(to!==null){e.preventDefault(); go(to);}
+ else if(k==='Escape')stop();
+ else if((k==='Enter'||k===' ')&&!/^(BUTTON|A|VIDEO)$/.test(e.target.tagName)){e.preventDefault(); playing?stop():play();}});
+
+function stop(){gen++; if(!playing)return; const el=cards.get(playing), x=all.find(y=>y.key===playing); playing=null; $('play').textContent='Play';
+ if(el&&x){const n=make(x); el.classList.remove('playing'); el.querySelector('video').replaceWith(n.querySelector('video')); el.querySelector('.msg')?.remove();}}
+async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.get(x.key); playing=x.key; $('play').textContent='Stop'; el.classList.add('playing'); el.querySelector('.msg')?.remove();
+ const fail=t=>{if(g!==gen)return; stop(); const m=document.createElement('div'); m.className='msg'; m.textContent=t; el.append(m);};
+ let info; try{info=await (await get('/recording.json?key='+x.key)).json();}catch(e){return fail(e.message);}
+ if(g!==gen)return;
+ const type='video/mp4; codecs="'+info.mime+'"';
+ if(!MS||!MS.isTypeSupported(type))return fail('This browser cannot play it: use Save, and open the file.');
+ const v=document.createElement('video'), ms=new MS(), q='key='+x.key, total=info.length/1000; v.controls=v.playsInline=true; v.disableRemotePlayback=true;
+ el.querySelector('video').replaceWith(v); v.src=URL.createObjectURL(ms);
+ ms.addEventListener('sourceopen',async()=>{
+  URL.revokeObjectURL(v.src);
+  const sb=ms.addSourceBuffer(type); ms.duration=total;
+  const put=b=>new Promise((ok,no)=>{sb.onupdateend=ok; sb.onerror=no; sb.appendBuffer(b);});
+  const range=t=>{for(let i=0;i<v.buffered.length;i++)if(t>=v.buffered.start(i)-.05&&t<v.buffered.end(i)-.05)return [v.buffered.start(i),v.buffered.end(i)];};
+  let busy=true, ended=-1;                       // ended: nothing more from there
+  try{await put(await (await get('/recording/init?'+q)).arrayBuffer());}catch(e){return fail(e.message||'It could not be played.');}
+  busy=false; if(info.first)v.currentTime=info.first/1000;
+  const timer=setInterval(async()=>{
+   if(g!==gen)return clearInterval(timer);
+   if(busy||ms.readyState==='closed')return;
+   const t=v.currentTime, r=range(t), from=r?r[1]:t;
+   if(from>=total-.15||from===ended){if(ms.readyState==='open'&&r)try{ms.endOfStream();}catch(e){} return;}
+   if(r&&from-t>12)return;
+   busy=true;
+   try{const b=await (await get('/recording/part?'+q+'&from='+Math.round(from*1000))).arrayBuffer();
+    if(g!==gen)return;
+    if(!b.byteLength)ended=from;
+    else{await put(b); if(v.buffered.length&&v.buffered.start(0)<t-90){await new Promise(ok=>{sb.onupdateend=ok; sb.remove(0,t-60);});}
+     // nobody has what comes next: go on from what there is
+     if(!range(v.currentTime)&&v.currentTime===t)for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)>t){v.currentTime=v.buffered.start(i)+.01; break;}
+     if(r&&t>=from-.3)for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)>from+.05){v.currentTime=v.buffered.start(i)+.01; break;}}
+    if($('note').className)say('');
+   }catch(e){if(g===gen)say(e.message||'It could not be read.',true); await new Promise(ok=>setTimeout(ok,2000));}
+   busy=false;},200);
+  v.play().catch(()=>{});
+ },{once:true});}
+new ResizeObserver(()=>{const i=at(); for(const [k,el] of cards)place(el,seen.findIndex(x=>x.key===k)-i);}).observe(stage);
+draw(); load(); setInterval(()=>{if(!playing&&!document.hidden)load(true);},20000);
+</script></body></html>

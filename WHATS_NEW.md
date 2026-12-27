@@ -97,12 +97,30 @@ UMM Manager Guide, section 1.4, has the details.
   message after a restart, taking it for a repeat.
 - Record a camera (group recording): the new camera recorder (mtype 5514)
   records when it is told to, from its tab or by message, starting a few
-  seconds before. A database agent of its own (camera-database, 5515) keeps
-  the recordings, a week or 10 GB of them, and the viewer lists and plays
-  them, with their sound, or saves one as an MP4 file. The camera must send
-  H.264.
+  seconds before. The camera must send H.264.
+- The recordings are ordinary MP4 files (recording-files, mtype 5517), a week
+  or 10 GB of them, or are kept in a database (group recording-database), or
+  both: any number of agents can keep them, here or on other machines, and
+  what one missed is filled in from another.
+- A recording viewer (recording-viewer, mtype 5518, http://localhost:8911)
+  goes back in time through them, like Time Machine: the newest in front,
+  earlier ones behind, and the day's line at the side with a mark for each.
+  It plays them with their sound, or saves one as an MP4 file.
 - database.conf: create_tables = yes, index = COLUMNS, and a path in the home
   folder (~/).
+- Record by itself (group surveillance): a state machine, camera-control
+  (mtype 5516), tells the recorder to start when the observer reports
+  movement or sound, and to stop a set time after it has gone quiet. The
+  time, what starts it, the area and the camera are on its tab.
+- State machine files: SET gives a file settings, used as $name and changed
+  by the new Set message (105); ON_START and ON_STOP say what to send when
+  the agent starts, and if it is stopped in a state. Every state machine now
+  has a tab, with its state and settings.
+- Fixed: Int[days] in the radio recorder's Settings did nothing when it was
+  typed by name, in umm.conf or in a message: old files were not deleted. If
+  you have such a line, they will be from now on. (On its tab it worked.)
+- Fixed: a state machine's pass-through (SND_MSG *mtype,subtype) wrapped the
+  message's fields inside another, so nobody could read them.
 
 
 ## 1.8.1 - 24 December 2026

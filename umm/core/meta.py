@@ -80,6 +80,7 @@ CHAR_META_PAGES      = 25  # which pages: 1-3,5
 CHAR_META_PAPER      = 26  # a paper size: A4, Letter
 CHAR_META_STATUS     = 27  # how something is going, in a word: printing, done
 CHAR_META_NAME       = 28  # the name someone gives a thing, to refer to it by (a timer)
+CHAR_META_VALUE      = 29  # what a setting is to be, as text (a state machine)
 
 # Meta values for Float (type_id = 6) — physical measurement semantics
 FLOAT_META_TEMPERATURE  = 1   # temperature (°C unless otherwise agreed)
@@ -207,6 +208,7 @@ class MetaRegistry:
         self.register(TLV_STRING, CHAR_META_PAPER, "paper")
         self.register(TLV_STRING, CHAR_META_STATUS, "status")
         self.register(TLV_STRING, CHAR_META_NAME, "name")
+        self.register(TLV_STRING, CHAR_META_VALUE, "value")
 
         # Float meta
         self.register(TLV_FLOAT, FLOAT_META_TEMPERATURE,   "temperature")

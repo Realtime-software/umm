@@ -42,8 +42,10 @@ MT_CAMERA  = 5510
 MT_VIEWER  = 5511            # the viewer sends nothing: its mtype only names it
 MT_OBSERVER = 5513           # observer.py says what its messages are
 MT_RECORDER = 5514           # recorder.py
-MT_DATABASE = 5515           # the recordings' own database agent (umm/modules/database.py,
-                             # with camera_database.conf)
+MT_DATABASE = 5515           # what is asked of whoever keeps the recordings, and the answers:
+                             # files.py, or a database agent with camera_database.conf, or both
+MT_REC_VIEWER = 5518         # recording_viewer.py's own
+MT_FILES    = 5517           # files.py's own (5516 is camera_control.fsm's)
 
 FRAME         = 101
 START         = 102
@@ -82,6 +84,11 @@ RECORDING     = 106
 RECORDED      = 107
 REC_SEGMENT   = 108
 
+# RecordingFiles (5517)
+FILES_SETTINGS = 101
+FILES_STATUS   = 102
+FILES_STATE    = 103
+
 # Application meta words (named in media/camera/camera.conf [meta] and
 # project.conf).  Int[seq], Int[duration-ms], Char[codec], Char[state] and
 # Char[device] are the radio example's, the same words for the same things.
@@ -113,6 +120,7 @@ META_ACTIVE    = 1218   # Int: how many triggers are going on the camera
 # are the radio example's, and Int[position-ms] is the video agent's
 META_POSITION  = 1209   # Int: how far into the recording
 META_KB        = 1219   # Int: its size, in thousands of bytes
+META_GB        = 1220   # Int: how much to keep, in thousands of millions of bytes
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,
@@ -231,8 +239,12 @@ def mp4_scales(init: bytes) -> dict:
     return out
 
 
-def _times(fragment: bytes):
+def mp4_times(fragment: bytes) -> list:
     """(track number, where its time is, how many bytes it has) for each track."""
+    return list(_times(fragment))
+
+
+def _times(fragment: bytes):
     for a, b in _inside(fragment, (b'moof', b'traf')):
         track = next((int.from_bytes(fragment[c + 4:c + 8], 'big')
                       for c, _ in _inside(fragment, (b'tfhd',), a, b)), None)

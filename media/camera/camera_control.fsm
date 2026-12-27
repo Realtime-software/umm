@@ -1,0 +1,74 @@
+# camera_control.fsm - records a camera while the observer reports something,
+# and for a while after it has gone quiet.  One state machine for each camera:
+# umm.conf has [agent.camera-control] for camera 1, and says how to add more.
+#
+# Change these on its tab, or by message:
+#   CameraControl,Set Char[name] "after" Char[value] "60"
+# A [startup.camera-control] in umm.local.conf keeps them.
+
+SET camera 1                      # Which camera
+SET after 30                      # Seconds to go on recording once it is quiet
+SET cause "" movement sound       # What starts a recording (empty: both)
+SET area ""                       # Only movement in this area (empty: anywhere)
+
+ON_START                          # is the camera on already?
+    SND_MSG Camera,CameraStatus
+
+# START: the camera is off, or lost, or this has only just started.
+# Something reported means the camera is on, whether or not it said so.
+STATE START
+    NEXT_STATE RUNNING
+        RCV_MSG Camera,CameraState Int[index] $camera Char[state] "on"
+        RCV_MSG Observer,Back Int[index] $camera
+    NEXT_STATE RECORDING
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] $cause Char[area] $area
+        SND_MSG *CameraRecorder,Record
+
+# RUNNING: the camera is on, and quiet.
+# The * sends on what the observer said: the camera, what, where and when.
+STATE RUNNING
+    NEXT_STATE RECORDING
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] $cause Char[area] $area
+        SND_MSG *CameraRecorder,Record
+    NEXT_STATE START
+        RCV_MSG Camera,CameraState Int[index] $camera Char[state] "off"
+        RCV_MSG Observer,Lost Int[index] $camera
+
+# RECORDING: something is going on.  Int[active] 0: nothing else is.
+# If the observer stops working it can never say so, and the recording would
+# go on for good; so a minute after its last Level, treat that as quiet.
+STATE RECORDING
+    ON_STOP
+        SND_MSG CameraRecorder,Stop Int[index] $camera
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
+    NEXT_STATE FINISHING
+        RCV_MSG Observer,Ended Int[index] $camera Int[active] 0
+        RCV_MSG CameraControl,NothingHeard Int[index] $camera
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
+        SND_MSG Timer,Request Char[name] "camera-$camera/finish" UTime $after Int 1 Msg{CameraControl,TimeUp Int[index] $camera}
+    NEXT_STATE RECORDING
+        RCV_MSG Observer,Level Int[index] $camera
+        SND_MSG Timer,Request Char[name] "camera-$camera/unheard" UTime 60 Int 1 Msg{CameraControl,NothingHeard Int[index] $camera}
+    NEXT_STATE START
+        RCV_MSG Camera,CameraState Int[index] $camera Char[state] "off"
+        RCV_MSG Observer,Lost Int[index] $camera
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
+        SND_MSG CameraRecorder,Stop Int[index] $camera
+
+# FINISHING: quiet again, and still recording until the time is up.
+STATE FINISHING
+    ON_STOP
+        SND_MSG CameraRecorder,Stop Int[index] $camera
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/finish"
+    NEXT_STATE RECORDING
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] $cause Char[area] $area
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/finish"
+        SND_MSG *CameraRecorder,Record
+    NEXT_STATE RUNNING
+        RCV_MSG CameraControl,TimeUp Int[index] $camera
+        SND_MSG CameraRecorder,Stop Int[index] $camera
+    NEXT_STATE START
+        RCV_MSG Camera,CameraState Int[index] $camera Char[state] "off"
+        RCV_MSG Observer,Lost Int[index] $camera
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/finish"
+        SND_MSG CameraRecorder,Stop Int[index] $camera
