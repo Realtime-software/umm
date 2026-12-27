@@ -1250,6 +1250,33 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     return {'window': True, 'url': url}
 
 
+def web_window_list() -> list:
+    """The open windows as (path, label), for a menu: the agents' panels by
+    name, each with its machine, then the console's pages."""
+    agents, pages = [], []
+    for path in list(WEB_WINDOWS):
+        panel = AGENT_PANEL.fullmatch(path)
+        if panel:
+            node = panel.group(3)
+            agents.append((path, unquote(panel.group(1)) + (f' ({unquote(node)})' if node else '')))
+        else:
+            pages.append((path, WEB_PAGES.get(path, path)))
+    return sorted(agents, key=lambda a: a[1].lower()) + sorted(pages, key=lambda a: a[1])
+
+
+def bring_forward(path: str) -> bool:
+    """The window of that path in front, out of the Dock if it was there."""
+    w = WEB_WINDOWS.get(path)
+    if w is None:
+        return False
+    try:
+        w.restore()
+        w.show()
+    except Exception:
+        return False                         # closed as it was chosen
+    return True
+
+
 def close_web(path: str) -> dict:
     """Close the window an agent's panel (or a console page) has."""
     with WEB_LOCK:
@@ -1437,6 +1464,59 @@ def mac_identity() -> None:
         pass                                 # a name and an icon are not worth a failure
 
 
+AGENTS_MENU = 'Agents'
+MAC_MENU: Dict[str, object] = {}             # kept: the notifications do not keep it
+
+
+def mac_agents_menu() -> None:
+    """macOS: the Agents menu lists the windows that are open now, a tick by
+    the one in front.  The window library's menus cannot change once made, so
+    this one is filled as the menu bar is opened, and as windows come and go."""
+    if sys.platform != 'darwin' or MAC_MENU:
+        return
+    try:
+        from AppKit import NSApp, NSMenuItem, NSNotificationCenter, NSObject
+
+        class UMMAgentsMenu(NSObject):
+            def changed_(self, _note):
+                # after the library's own handling: a window closing is still
+                # listed until then
+                self.performSelector_withObject_afterDelay_('fill:', None, 0.1)
+
+            def fill_(self, _note):
+                bar = NSApp().mainMenu()
+                item = bar.itemWithTitle_(AGENTS_MENU) if bar else None
+                if item is None:
+                    return
+                menu, front = item.submenu(), NSApp().keyWindow()
+                menu.removeAllItems()
+                last = None
+                for path, label in web_window_list():
+                    panel = bool(AGENT_PANEL.fullmatch(path))
+                    if last and not panel:
+                        menu.addItem_(NSMenuItem.separatorItem())
+                    last = panel
+                    row = menu.addItemWithTitle_action_keyEquivalent_(label, 'choose:', '')
+                    row.setTarget_(self)
+                    row.setRepresentedObject_(path)
+                    w = WEB_WINDOWS.get(path)
+                    row.setState_(int(front is not None and getattr(w, 'native', None) == front))
+                if last is None:
+                    menu.addItemWithTitle_action_keyEquivalent_('No agent windows open', None, '')
+
+            def choose_(self, row):
+                threading.Thread(target=bring_forward, args=(str(row.representedObject()),),
+                                 daemon=True).start()
+        me = MAC_MENU['me'] = UMMAgentsMenu.alloc().init()
+        center = NSNotificationCenter.defaultCenter()
+        for name, does in (('NSMenuDidBeginTrackingNotification', 'fill:'),
+                           ('NSWindowDidBecomeKeyNotification', 'changed:'),
+                           ('NSWindowWillCloseNotification', 'changed:')):
+            center.addObserver_selector_name_object_(me, does, name, None)
+    except Exception:
+        pass                                 # the menu says none are open; the rest works
+
+
 def open_window(url: str, runumm: 'Runumm') -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
@@ -1525,6 +1605,8 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
                           MenuAction('Forward', in_front('history.forward()')),
                           MenuAction('Reload', in_front('location.reload()'))]),
         ]
+        if sys.platform == 'darwin':         # filled by mac_agents_menu
+            menu.insert(2, Menu(AGENTS_MENU, [MenuAction('No agent windows open', lambda: None)]))
     except Exception:
         menu = None
     WINDOW['open'] = True
@@ -1537,6 +1619,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
     except OSError:
         opts = {}
     mac_identity()
+    mac_agents_menu()
     try:
         webview.start(menu=menu, **opts) if menu else webview.start(**opts)
     except TypeError:                      # an older pywebview

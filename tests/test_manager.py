@@ -201,6 +201,26 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.req('GET', '/api/windows'), (200, {'open': []}))
         self.assertEqual(self.req('POST', '/api/close-web', {'path': path}), (200, {'closed': False}))
 
+    def test_the_open_windows_for_the_agents_menu(self):
+        calls = []
+
+        class Win:
+            def restore(self):
+                calls.append('restore')
+
+            def show(self):
+                calls.append('show')
+        a = '/agents?embed=1&agent='
+        paths = ['', a + 'timer&mtype=2&node=pi', a + 'timer&mtype=2&node=mac', a + 'Camera%202']
+        for p in paths:
+            umm_manager.WEB_WINDOWS[p] = Win()
+            self.addCleanup(umm_manager.WEB_WINDOWS.pop, p, None)
+        self.assertEqual([label for _, label in umm_manager.web_window_list()],
+                         ['Camera 2', 'timer (mac)', 'timer (pi)', 'UMM Console'])
+        self.assertTrue(umm_manager.bring_forward(paths[1]))
+        self.assertEqual(calls, ['restore', 'show'])
+        self.assertFalse(umm_manager.bring_forward(a + 'closed'))
+
     def test_message_only_group(self):
         # a group of messages only is in the status, for its card, and may be started
         st = self.req('GET', '/api/status')[1]
