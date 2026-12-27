@@ -489,6 +489,7 @@ class AgentDef:
     bridge_env:    dict          = field(default_factory=dict)  # parsed UMM_BRIDGE_* env
     identity:      Optional[str] = None   # attach on auth_port, proving this identity
     python:        Optional[str] = None   # this agent's own interpreter (else [settings] python)
+    surveillance:  bool          = False  # started by runumm surveillance on this machine
     copy_of:       Optional[str] = None   # made by runumm copy (UMM Manager's Add another)
     library:       Optional[str] = None   # added by runumm library add: the entry's name
     needs:         list          = field(default_factory=list)  # Needs from its needs = line
@@ -649,6 +650,9 @@ class Config:
     router_b:      str           = ''         # remote router for bridge (empty = not configured)
     port_b:        int           = 5300
     node:          str           = ''         # this machine's node name (else the host name)
+    # [surveillance], written by runumm surveillance
+    surveillance_on:   bool      = False      # its agents start with UMM, its cameras turned on
+    surveillance_issues: List[str] = field(default_factory=list)
     agents:        Dict[str, AgentDef] = field(default_factory=dict)
     groups:        Dict[str, GroupDef] = field(default_factory=dict)
     pid_dir:       Path          = Path('.pids')
@@ -965,6 +969,7 @@ class Config:
         if self.mode_error:
             issues.append(f"ERROR  {self.mode_error}")
         issues += self._mode_issues()
+        issues += self.surveillance_issues
         issues += self._message_section_issues()
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
@@ -1466,10 +1471,60 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             cfg.agents[agent_name] = agent
         else:
             cfg.agents[agent_name].bridge_env = parsed
+    if cfg_parser.has_section('surveillance'):
+        _apply_surveillance(cfg, cfg_parser['surveillance'])
+    else:
+        _apply_surveillance(cfg, {})
     _settle_mode(cfg)
     return cfg
 
 
+
+
+CAMERA_MODULE = 'media.camera.camera'
+SURVEILLANCE = 'surveillance'               # the group, the section and the command
+
+
+def _surveillance_agents(cfg: Config, only: List[str], without: List[str]) -> tuple:
+    """The agents surveillance has on this machine, and the names given that
+    are no agent's.  With none given: the whole group on the machine with the
+    router, only the camera on one that uses another's."""
+    known = {}
+    for a in cfg.agents.values():
+        known[a.name.lower()] = known[a.display_name.lower()] = a
+    unknown = [n for n in only + without if n.lower() not in known]
+    if only:
+        chosen = [known[n.lower()] for n in only if n.lower() in known]
+    else:
+        chosen = cfg.get_group(SURVEILLANCE)
+        if not router_here(cfg):
+            chosen = [a for a in chosen if a.module == CAMERA_MODULE]
+    leave = {known[n.lower()].name for n in without if n.lower() in known}
+    return [a for a in chosen if a.name not in leave], unknown
+
+
+def _apply_surveillance(cfg: Config, s) -> None:
+    """The [surveillance] section: agents, without, on.  When it is on, its
+    agents start with UMM (so after a power failure too), and its cameras are
+    turned on each time they attach, sending H.264 unless set otherwise."""
+    def names(key):
+        return (s.get(key, '') or '').replace(',', ' ').split()
+    chosen, unknown = _surveillance_agents(cfg, names('agents'), names('without'))
+    cfg.surveillance_on = (s.get('on', '') or '').strip().lower() in ('yes', 'true', 'on', '1')
+    if unknown:
+        cfg.surveillance_issues.append(f"ERROR  [surveillance]: no agent is called {', '.join(unknown)}")
+    for a in chosen:
+        a.surveillance = True
+        if not cfg.surveillance_on:
+            continue
+        if a.is_manual:
+            a.after = 'supervisor' if 'supervisor' in cfg.agents else 'router'
+        if a.module == CAMERA_MODULE:
+            said = ' '.join(a.startup_messages)
+            if 'Char[codec]' not in said:
+                a.startup_messages.append('Camera,Settings Char[codec] "h264"')
+            if not re.search(r'\bCamera,Start\b', said):
+                a.startup_messages.append('Camera,Start')
 
 
 def _console_password_file(cfg: 'Config') -> Optional[str]:
@@ -2607,8 +2662,9 @@ def _global_args(argv: Optional[List[str]] = None) -> List[str]:
 def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
               extra_args: Optional[List[str]] = None,
               ask_if_running: bool = True, missing: bool = False,
-              here: bool = False) -> None:
-    """missing: start the default agents that are not running, and stop
+              here: bool = False, only: Optional[set] = None) -> None:
+    """only: with missing, just those of these names.
+    missing: start the default agents that are not running, and stop
     nothing (what a node's supervisor runs for NodeStart with no name).
     here: on the main node, do not ask the other nodes to start theirs."""
     if cfg.mode_error:
@@ -2646,6 +2702,8 @@ def cmd_start(cfg: Config, target: Optional[str], pm: ProcessManager,
         return
 
     agents = resolve_target(cfg, target)
+    if only is not None:
+        agents = [a for a in agents if a.name in only]
     if not agents:
         return
 
@@ -3647,6 +3705,139 @@ def _project_venv_python(root: Path) -> str:
     """ROOT/.venv's Python, if there is one."""
     p = root / ('.venv/Scripts/python.exe' if sys.platform == 'win32' else '.venv/bin/python3')
     return str(p) if p.exists() else ''
+
+
+def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
+                     debug: bool = False) -> int:
+    """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status].
+    start: UMM if it is not running, this machine's surveillance agents, the
+    cameras turned on; then whether it is all working.  It stays on: UMM
+    starts it again with everything else, until surveillance stop."""
+    what = (words[0] if words else 'start').lower()
+    rest = [w for w in words[1:] for w in w.replace(',', ' ').split()]
+    if what not in ('start', 'stop', 'status') or (rest and what != 'start'):
+        err("runumm surveillance start [AGENT ...] [without AGENT ...], stop or status")
+        return 2
+    if cfg.mode_error:
+        err(cfg.mode_error)
+        return 1
+    if what == 'status':
+        return _surveillance_report(cfg, as_json)
+
+    def again() -> Config:
+        new = parse_config(cfg.config_files[0], _local_path(cfg))
+        export_mode(new)                          # the mode, this machine's name
+        return new
+    if what == 'stop':
+        if cfg.surveillance_on:
+            _set_local_setting(cfg, 'on', 'no', SURVEILLANCE)
+            cfg = again()
+        pm = ProcessManager(cfg, debug=debug)
+        _reload_settings(cfg)                     # its cameras are not turned on again
+        head("Stopping surveillance")
+        print()
+        ours = [a for a in cfg.agents.values() if a.surveillance]
+        # the cameras last: those that record finish what they are recording
+        for a in sorted(cfg._order(ours), key=lambda a: (a.module == CAMERA_MODULE,
+                                                         a.name == 'recording-files')):
+            if a.status() == 'running' or a.launcher_pid():
+                pm.stop(a)
+            a.forget_exit()
+        print()
+        ok("Surveillance is off on this machine. UMM is still running; "
+           "'runumm surveillance' starts it again.")
+        return 0
+
+    text = local_text = ''
+    local = _local_path(cfg)
+    if local.exists():
+        text = local_text = local.read_text(encoding='utf-8')
+    if rest:                                      # which agents, from now on
+        low = [w.lower() for w in rest]
+        cut = low.index('without') if 'without' in low else len(rest)
+        only, without = [w for w in rest[:cut] if w.lower() != 'all'], rest[cut + 1:]
+        chosen, unknown = _surveillance_agents(cfg, only, without)
+        if unknown or not chosen:
+            err(f"No agent is called {', '.join(unknown)}" if unknown else "That leaves no agents")
+            info(f"Surveillance's: {', '.join(a.name for a in cfg.get_group(SURVEILLANCE))}")
+            return 2
+        text = _with_setting(text, 'agents', ' '.join(only) or None, SURVEILLANCE)
+        text = _with_setting(text, 'without', ' '.join(without) or None, SURVEILLANCE)
+    text = _with_setting(text, 'on', 'yes', SURVEILLANCE)
+    if text != local_text and _write_local_checked(cfg, text, "Surveillance is on"):
+        return 1
+    cfg = again()
+    pm = ProcessManager(cfg, debug=debug)
+    ours = [a for a in cfg.agents.values() if a.surveillance]
+    sup = cfg.agents.get('supervisor')
+    if pm.check_router() and sup is not None and sup.status() == 'running':
+        _reload_settings(cfg)                     # and a camera that runs is turned on
+        cmd_start(cfg, None, pm, missing=True, only={a.name for a in ours})
+    else:
+        cmd_start(cfg, None, pm, ask_if_running=False)
+    if not pm.check_router():
+        err(f"No router answers at {cfg.router}:{cfg.port}, so surveillance has not started")
+        return 1
+    return _surveillance_report(cfg, as_json, wait=40)
+
+
+def _surveillance_report(cfg: Config, as_json: bool = False, wait: float = 0) -> int:
+    """Print whether the cameras are watched and recorded; asked again for up
+    to WAIT seconds while something is not right yet, or until nothing has
+    changed for a while.  0 if all is well."""
+    from media.camera import surveillance as S
+    from umm.agent import UMMAgent
+    here = [{'name': a.name, 'display_name': a.display_name, 'state': a.state()['state']}
+            for a in cfg.agents.values() if a.surveillance]
+    rep = {'ok': False, 'on': cfg.surveillance_on, 'cameras': [], 'recordings': None,
+           'problems': [f"UMM is not running: no router answers at {cfg.router}:{cfg.port}."]}
+    if _port_open(cfg.router, cfg.port):
+        agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+        if agent.connect():
+            controls = {a.agent_type for a in cfg.agents.values()
+                        if a.agent_type and any('camera_control.fsm' in o for o in a.options)}
+            if wait and not as_json:
+                info("Checking that it is all working (this can take half a minute)...")
+            until, faults, since = time.monotonic() + wait, None, 0.0
+            try:
+                while True:
+                    names = S.running(agent)
+                    controls |= {mt for n, mt in names if n.startswith('CameraControl') and mt}
+                    rep = S.report(S.ask(agent, controls or (S.MT_CONTROL,)), cfg.surveillance_on,
+                                   any(n.startswith('CameraDatabase') for n, _ in names))
+                    now, was = time.monotonic(), faults
+                    faults = [rep['problems'], [c['problems'] for c in rep['cameras']]]
+                    since = now if faults != was else since
+                    if rep['ok'] or now >= until or now - since > 12:
+                        break
+                    time.sleep(1.5)
+            finally:
+                agent.disconnect()
+    down = [a['name'] for a in here if a['state'] != 'running']
+    rep['here'] = here
+    if not cfg.surveillance_on and len(down) == len(here) and not rep['cameras']:
+        rep['problems'] = []                      # off, which is no fault
+    if cfg.surveillance_on and down:
+        rep['ok'] = False
+        rep['problems'].append(f"Not running on this machine: {', '.join(down)}.")
+    if as_json:
+        print_json(rep)
+        return 0 if rep['ok'] else 1
+    head("Surveillance")
+    print()
+    print(f"  {'On' if cfg.surveillance_on else 'Off'} on this machine"
+          f" ({', '.join(a['name'] for a in here)})")
+    print()
+    for kind, text in S.lines(rep):
+        {'ok': ok, 'bad': warn, 'info': info}[kind](text)
+    print()
+    if rep['ok']:
+        ok("It is all working")
+    elif rep['cameras'] or cfg.surveillance_on:
+        warn("Something needs putting right: see above")
+    else:
+        info("Start it: runumm surveillance")
+    return 0 if rep['ok'] else 1
 
 
 def _set_local_python(cfg: Config, python: str, section: str = 'settings') -> Path:
@@ -5681,7 +5872,7 @@ def _cmd_agent_help(args, p) -> None:
 COMMANDS = ['start', 'stop', 'restart', 'status', 'agents', 'validate', 'show', 'logs',
             'version', 'killall', 'cleanstart', 'identity', 'key', 'setup', 'help',
             'mode', 'console-password', 'set', 'keep', 'copy', 'nodes', 'needs', 'library', 'wrap', 'u',
-            'print', 'manager']
+            'print', 'manager', 'surveillance']
 
 
 def _print_group_lines(gdef: 'GroupDef') -> None:
@@ -6283,6 +6474,12 @@ Commands:
                       to its supervisor: runumm --node pi start relays.  The
                       name must be an agent or group in that machine's own
                       umm.conf; foreground agents are started there
+  surveillance [start [AGENT ...] [without AGENT ...] | stop | status]
+                      Start UMM if need be, this machine's surveillance agents
+                      and its cameras, and say whether it all works.  It stays
+                      on, and starts with UMM, until surveillance stop.  Agents
+                      named are the ones this machine has from then on ('all':
+                      the usual ones).  status --json: the same as JSON
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -6379,7 +6576,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','keep','copy','nodes','needs',
-                            'library','wrap','u','print','manager','umm-manager'],
+                            'library','wrap','u','print','manager','umm-manager','surveillance'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -6409,7 +6606,7 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
                                            'console-password', 'set', 'keep', 'copy', 'needs',
-                                           'library', 'wrap', 'u', 'print'):
+                                           'library', 'wrap', 'u', 'print', 'surveillance'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -6453,6 +6650,9 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_set(cfg, ([args.target] if args.target else []) + extra_args))
     if args.command == 'keep':
         sys.exit(cmd_keep(cfg, args.target, extra_args))
+    if args.command == 'surveillance':
+        sys.exit(cmd_surveillance(cfg, ([args.target] if args.target else []) + extra_args,
+                                  args.json, args.debug))
     if args.command == 'copy':
         sys.exit(cmd_copy(cfg, args.target, extra_args))
 

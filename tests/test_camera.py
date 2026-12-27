@@ -8,6 +8,7 @@ fed frames by hand (no camera, no encoder); and the viewer's feeds.
 from __future__ import annotations
 
 import sys
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -178,6 +179,55 @@ class CameraTest(unittest.TestCase):
         state, doc = self.state()
         self.assertEqual(state, 'off')
         self.assertIn('busy', doc['note'])
+
+    def test_a_camera_that_fails_is_tried_again_until_stop(self):
+        self.cam.start({})
+        for wait in (3, 6, 12):
+            self.cam.ended(FakeSource.made[-1], 'unplugged')
+            state, doc = self.state()
+            self.assertEqual((state, doc['again'], doc['note']), ('off', True, 'unplugged'))
+            self.assertAlmostEqual(self.cam.again_at - time.time(), wait, delta=1)
+            n = len(FakeSource.made)
+            self.cam.tick()
+            self.assertEqual(len(FakeSource.made), n)          # not yet
+            self.cam.again_at -= wait + 1
+            self.cam.tick()
+            self.assertEqual(len(FakeSource.made), n + 1)
+            self.assertTrue(FakeSource.made[-1].running)
+        FakeSource.made[-1].on_frame(FRAME, time.time())       # it is back
+        self.assertEqual((self.state()[0], self.state()[1]['note']), ('on', ''))
+        self.cam.ended(FakeSource.made[-1], 'unplugged')
+        self.cam.stop()
+        self.cam.tick()
+        self.assertEqual((self.cam.again_at, self.state()[1]['again']), (0.0, False))
+
+    def test_a_camera_that_goes_quiet_is_opened_again(self):
+        self.cam.start({})
+        FakeSource.made[-1].on_frame(FRAME, time.time())
+        self.cam.tick()
+        self.assertEqual(self.state()[0], 'on')
+        self.cam.opened_at -= 100
+        self.cam.last_t -= K.OPEN_WAIT + 1
+        self.cam.tick()
+        self.assertEqual((self.state()[0], self.state()[1]['again']), ('off', True))
+
+    def test_a_picture_that_cannot_be_read_is_skipped(self):
+        class Packet:
+            def __init__(self, frames):
+                self.got = frames
+
+            def decode(self):
+                if self.got is None:
+                    raise ValueError("Invalid argument: 'avcodec_send_packet()' returned 22")
+                return self.got
+
+        def read(packets):
+            src = K.Source('test', 10, 640, None, None)
+            return list(src.frames(SimpleNamespace(demux=lambda _s: iter(packets)), None))
+        bad = Packet(None)
+        self.assertEqual(read([bad, Packet([1]), bad, Packet([2, 3])]), [1, 2, 3])
+        with self.assertRaises(ValueError):                    # never a picture: open it again
+            read([bad] * (K.BAD_PACKETS + 1))
 
     def test_a_stuck_camera_is_given_up_and_its_late_frames_ignored(self):
         self.cam.start({'fps': 5, 'device': 'test'})

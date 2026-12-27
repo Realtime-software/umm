@@ -139,6 +139,11 @@ it open and changes only the encoder.  Changing the device, width or fps
 opens it again; the new open waits for the last one to let go of the
 camera, as a Mac camera opened twice at once waits for ever.
 
+A picture that cannot be read, such as a USB camera's first as it wakes, is
+skipped.  A camera that stops by itself (unplugged, or no picture for 20
+seconds) goes to off with the reason in its note, and is tried again after 3
+seconds, then 6, up to once a minute, until it works or you press Stop.
+
 If a camera sends no picture within 20 seconds of Start (it is stuck, or
 another app has it), the camera agent gives up, says so in CameraState's
 note, and goes back to off.  Unplug the camera and plug it in again; if it
@@ -327,6 +332,12 @@ and answer 5515's Query for the tables recordings, finished and segments.
 
 
 ## Recording by itself
+
+    ./runumm surveillance
+
+starts everything, UMM and the camera included, and says whether it is all
+working; it stays on, starting whenever UMM does, until
+./runumm surveillance stop.  Or, one step at a time:
 
     ./runumm start surveillance
 

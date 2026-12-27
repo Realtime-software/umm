@@ -106,6 +106,9 @@ _FIELDS = [('camera', 'Int', META_CAMERA), ('device', 'Char', META_DEVICE),
 WARM_UP = 0.8          # seconds a camera opened for a Snapshot settles its exposure
 SNAP_WAIT = 15.0       # seconds a Snapshot waits for a picture
 OPEN_WAIT = 20.0       # seconds Start waits for the camera's first picture
+AGAIN = 3.0            # seconds until a camera that failed is tried again, doubling to
+AGAIN_MOST = 60.0
+BAD_PACKETS = 90       # this many in a row that are no picture: reopen the camera
 CLOSE_WAIT = 5.0       # seconds a camera reopened waits for the last open to let go
 # settings that need the camera opened again; the others only change the encoders
 REOPEN = ('device', 'fps', 'width')
@@ -309,9 +312,11 @@ class Source:
 
     def frames(self, container, stream):
         """The frames, waiting when there are none yet: a camera on a Mac
-        answers "try again" (EAGAIN) until it has a picture, which is not an error."""
+        answers "try again" (EAGAIN) until it has a picture, which is not an error.
+        Nor is a picture that cannot be read, such as a USB camera's first as it
+        wakes: the next will do."""
         packets = container.demux(stream)
-        tries = 0
+        tries = bad = 0
         while not self.stopping.is_set():
             try:
                 packet = next(packets)
@@ -325,7 +330,15 @@ class Source:
                 packets = container.demux(stream)
                 continue
             tries = 0
-            yield from packet.decode()
+            try:
+                frames = packet.decode()
+            except ValueError:                 # FFmpeg refused it, as PyAV puts it
+                bad += 1
+                if bad >= BAD_PACKETS:
+                    raise
+                continue
+            bad = 0
+            yield from frames
 
 
 class Jpeg:
@@ -601,6 +614,8 @@ class Camera:
         self.state = 'off'             # off, starting, on (failed: off with a note)
         self.note = ''
         self.sending = False           # Start asked for frames
+        self.again_at = 0.0            # it failed, though it is to be on: when to try again
+        self.fails = 0                 # how many times running
         self.source, self.token = None, None
         self.last_source = None        # the camera closed last, maybe still letting go
         self.jpeg = None
@@ -723,10 +738,14 @@ class Camera:
                                       self.on_segment, sound=s['sound']) if s['codec'] == 'h264' else None)
 
     def ended(self, src, why: str) -> None:
-        """The camera stopped by itself, or could not be opened."""
+        """The camera stopped by itself, or could not be opened.  If it is meant
+        to be on, tick() tries it again, until Stop."""
         with self.lock:
             if src is not self.source:
                 return
+            if self.sending:                    # nobody asked it to stop
+                self.fails += 1
+                self.again_at = time.time() + min(AGAIN_MOST, AGAIN * 2 ** min(self.fails - 1, 9))
             self.source, self.sending, self.state = None, False, 'off'
             video, self.video = self.video, None
             if video is not None:
@@ -748,6 +767,7 @@ class Camera:
             if self.state == 'starting':
                 self.state = 'on' if self.sending else 'starting'
                 if self.sending:
+                    self.note = ''
                     self.say(f"on: {frame.width}x{frame.height} from the camera")
                     changed = True
                 else:
@@ -761,6 +781,8 @@ class Camera:
             # interval, so a camera's jitter doesn't skip frames it should send
             gap = t - self.last_t if self.last_t else 0.0
             self.last_t = t
+            if self.fails and t - self.opened_at > AGAIN_MOST:
+                self.fails = 0                     # it has settled down
             early = max(0.005, min(0.5 * gap, 0.5 / fps))
             due = self.sending and t >= self.next_due - early
             if not (snap or due):
@@ -832,7 +854,7 @@ class Camera:
             reopen = self.source is not None and any(
                 new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
             self.settings.update(new)
-            self.note = ''
+            self.note, self.again_at, self.fails = '', 0.0, 0
             if reopen:
                 self.close()
             self.mic_note = ''
@@ -856,7 +878,7 @@ class Camera:
 
     def stop(self) -> None:
         with self.lock:
-            self.sending, self.note = False, ''
+            self.sending, self.note, self.again_at, self.fails = False, '', 0.0, 0
             self.settle()
             self.say(f"off after {self.seq} frames")
         self.send_state()
@@ -877,6 +899,8 @@ class Camera:
             elif self.source is not None and differs:
                 self.encoders()             # the camera stays open
                 self.settle_mic()
+            elif self.again_at:
+                self.again_at = time.time()     # with the new settings, at once
         self.send_state()
 
     def snapshot(self, channel: int) -> None:
@@ -890,8 +914,12 @@ class Camera:
         (a camera that is stuck waits for ever inside FFmpeg), and a Snapshot
         the camera never answered."""
         with self.lock:
-            stuck = (self.source is not None and self.state == 'starting' and self.sending
-                     and time.time() - self.opened_at > OPEN_WAIT)
+            now = time.time()
+            if self.again_at and now >= self.again_at and self.source is None:
+                self.again_at, self.sending = 0.0, True
+                self.settle()                       # the note stays until it works
+            stuck = (self.source is not None and self.sending
+                     and now - max(self.opened_at, self.last_t) > OPEN_WAIT)
             src = self.source if stuck else None
         if stuck:
             src.stop()
@@ -930,6 +958,7 @@ class Camera:
             fr = [t for t in self.frames if t >= now - 5]
             fspan = (fr[-1] - fr[0]) if len(fr) > 1 else 0
             doc = {'settings': dict(self.settings), 'note': self.note,
+                   'again': bool(self.again_at),
                    'name': self.name, 'node': self.node,
                    'cameras': self.cameras, 'dropped': self.dropped,
                    'segments': self.segments, 'sound': self.sound_state(),

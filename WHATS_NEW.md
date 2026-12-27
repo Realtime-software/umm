@@ -153,6 +153,16 @@ UMM Manager Guide, section 1.4, has the details.
   to its tab. The Camera tab offers H.264 when a recorder is running.
 - The default microphone on Linux: where the system has none that works, as
   on a Raspberry Pi with a USB microphone, the first one found is used.
+- On a Mac, the Manager has an Agents menu: every open agent window, with
+  its machine, and the console's pages. Choose one to bring it forward.
+- runumm surveillance: one command starts UMM, the surveillance agents and
+  the cameras, then says whether each camera is watched and recorded, and if
+  not, why. It stays on, starting whenever UMM does, until runumm
+  surveillance stop. A machine that uses another's router has only its
+  camera, unless you name others. status, and status --json, only look.
+- A camera that stops by itself (unplugged, or sending nothing) is tried
+  again until it works or you press Stop, and one picture that cannot be
+  read no longer turns it off.
 
 
 ## 1.8.1 - 24 December 2026

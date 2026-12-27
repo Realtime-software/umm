@@ -73,7 +73,7 @@
       el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : 'Camera')}<br><code>mtype ${M}</code></p></div>`));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
-      let settings = {}, state = 'off', cameras = [], mics = [];
+      let settings = {}, state = 'off', again = false, cameras = [], mics = [];
       // Every camera on the router receives what is sent to a camera, and this
       // tab hears every camera's CameraState: so each message says whom it is
       // for, Char[to] "Camera@mac-mini", and only its own agent's are shown.
@@ -118,8 +118,8 @@
       // the button to press next is the solid one, and the other is greyed
       function buttons() {
         const start = run.querySelector('.go'), stop = run.querySelector('.stop'), off = state === 'off';
-        start.disabled = !off; stop.disabled = off;
-        start.textContent = off ? 'Start' : state === 'starting' ? 'Starting…' : 'Running';
+        start.disabled = !off; stop.disabled = off && !again;   // Stop ends the trying again
+        start.textContent = off ? (again ? 'Try now' : 'Start') : state === 'starting' ? 'Starting…' : 'Running';
         start.classList.toggle('p', off); stop.classList.toggle('on', !off);
       }
       run.querySelector('.go').onclick = () => go(`${M},102${to()}`);
@@ -246,6 +246,7 @@
           return cameraNames();
         }
         state = msg.get('Char', META.state) || 'off';
+        try { again = !!JSON.parse(msg.get('JSON') || '{}').again; } catch { again = false; }
         node = doc.node || ''; me = doc.name ? doc.name + (node ? '@' + node : '') : '';
         if (wanted && node && !same(node, wanted)) {
           const o = [...others].find(([, o]) => same(o.node, wanted) && o.name === agent.name);
@@ -258,7 +259,7 @@
         pill.className = 'pill st' + (state === 'on' ? ' on' : state === 'starting' ? ' warn' : '');
         buttons(); cameraNames();
         run.querySelector('.jpeg').hidden = settings.codec === 'h264' || !ctx.agents().some(a => a.mtype === 5514);
-        run.querySelector('.note').textContent = doc.note || '';
+        run.querySelector('.note').textContent = doc.note ? doc.note + (doc.again ? '. It is tried again by itself, until you press Stop.' : '') : '';
         run.querySelector('.stats').textContent = state === 'on'
           ? `Frame ${msg.get('Int', META.seq)} · ${doc.fps || '–'} fps · ${doc.kbps ? Math.round(doc.kbps / 8) + ' KB/s' : '–'}`
             + (settings.codec === 'h264' ? ` · H.264 (${doc.encoder || '?'}), ${doc.segments || 0} segments` : ' · JPEG')
