@@ -27,7 +27,8 @@ from media.radio.common import META_CAUSE, fields   # noqa: E402
 from router_procs import free_port, wait_until      # noqa: E402
 from test_ruby_agent import wait_listening          # noqa: E402
 from umm.agent import UMMAgent                      # noqa: E402
-from umm.core.meta import INT_META_INDEX, CHAR_META_FILENAME, CHAR_META_IDENTIFIER, CHAR_META_TEXT, INT_META_COUNT, UTIME_META_START  # noqa: E402
+from umm.core.meta import (CHAR_META_FILENAME, CHAR_META_IDENTIFIER, CHAR_META_SUBJECT,   # noqa: E402
+                           CHAR_META_TEXT, CHAR_META_TO, INT_META_COUNT, INT_META_INDEX, UTIME_META_START)
 from umm.modules import fsm                         # noqa: E402
 from umm.tools import send                          # noqa: E402
 
@@ -369,6 +370,50 @@ class AlarmTest(Machine, unittest.TestCase):
         for name in ('alarm.wav', 'chime.wav'):
             with wave.open(str(ROOT / 'sounds' / name)) as w:
                 self.assertLess(w.getnframes() / w.getframerate(), 3)
+
+
+class NotifyTest(Machine, unittest.TestCase):
+    """media/camera/camera_notify.fsm, with the test as observer and notify agent."""
+    FILE, ME, NAME = ROOT / 'media/camera/camera_notify.fsm', 5520, 'CameraNotify'
+
+    def ready(self):
+        def told(m):
+            f = fields(m)
+            self.got.append(tuple(f[('Char', k)] for k in (CHAR_META_TO, CHAR_META_SUBJECT, CHAR_META_TEXT)))
+        self.agent.register(mtype=22, subtype=101, callback=told)
+
+    WHEN = time.strftime('at %H:%M on %d %B', time.localtime(1798000000))      # the 23rd
+
+    def test_it_tells_them_and_then_waits(self):
+        self.started()                                    # off until it is chosen
+        self.assertEqual((self.state(), self.got), ('READY', []))
+        self.set('cause', 'both')
+        self.set('who', 'anna, phil')
+        self.set('again', '0.5')
+        self.started(area='front door')
+        self.assertEqual((self.state(), self.got), ('TOLD', [
+            ('anna, phil', 'Movement on camera 1', f'Movement on camera 1, front door, {self.WHEN}')]))
+        self.started(cause='sound', area='sound')
+        self.assertEqual(len(self.got), 1)
+        self.assertTrue(wait_until(lambda: self.state() == 'READY', 3))
+        self.started(cause='sound', area='sound')
+        self.assertEqual((self.state(), self.got[1:]), ('TOLD', [
+            ('anna, phil', 'Sound on camera 1', f'Sound on camera 1, {self.WHEN}')]))
+        self.assertTrue(wait_until(lambda: self.state() == 'READY', 3))
+        self.started()
+        self.state()
+        self.assertEqual(self.got[2][2], f'Movement on camera 1, {self.WHEN}')
+
+    def test_off(self):
+        self.set('cause', 'movement')
+        self.started(cause='sound', area='sound')
+        self.assertEqual(self.state(), 'READY')
+        self.started()
+        self.assertEqual(self.state(), 'TOLD')
+        self.set('cause', 'off')
+        self.assertEqual(self.state(), 'READY')
+        self.started()
+        self.assertEqual((self.state(), len(self.got)), ('READY', 1))
 
 
 if __name__ == '__main__':

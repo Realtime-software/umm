@@ -293,16 +293,29 @@ def _when(line: str, settings: Dict[str, str], allowed: Dict[str, List[str]]) ->
 
 def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
     """*tlvs* with each {Type[name]} in a text replaced by that field of the
-    message received, as the relay does.  A text it cannot fill stays as it is."""
+    message received, as the relay does; a time is written for a person to read,
+    '14:32 on 27 December'.  A text it cannot fill stays as it is."""
     if not any(t.type_id == TLV_STRING and _RECEIVED.search(t.value) for t in tlvs):
         return tlvs
     from dataclasses import replace
     from .relay import fill_text
     _names()                          # project.conf's field names
     got, out = decode_all(msg.tdata.value) if msg.tdata.value else [], []
+    utime = registry.get_by_name('UTime')
+
+    def clock(m) -> str:
+        try:
+            meta = _meta_word(utime.TYPE_ID, 'UTime', m.group(1))
+            value = next(t.value for t in got if (t.type_id, t.meta) == (utime.TYPE_ID, meta))
+            at = time.localtime(utime.unpack(value))
+        except (ValueError, StopIteration, OverflowError, OSError):
+            return m.group()                             # fill_text says why
+        return f"{time.strftime('%H:%M', at)} on {at.tm_mday} {time.strftime('%B', at)}"
+
     for t in tlvs:
         if t.type_id == TLV_STRING and _RECEIVED.search(t.value):
-            text, why = fill_text(t.value.rstrip(b'\0').decode('utf-8', 'replace'), got)
+            text = re.sub(r'\{UTime\[([^\]{}]+)\]\}', clock, t.value.rstrip(b'\0').decode('utf-8', 'replace'))
+            text, why = fill_text(text, got)
             if why:
                 logger.warning("FSM: %s", why)
             else:

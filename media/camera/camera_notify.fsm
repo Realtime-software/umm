@@ -1,0 +1,39 @@
+# camera_notify.fsm - tells someone when the observer reports something on a
+# camera: by email, phone notification, text or call.  It only decides when and
+# what; the notify agent sends it, to the people in notify.local.conf and in
+# the way that says.  One state machine for each camera, as for
+# camera_control.fsm.
+#
+# Change these on its tab, or by message:
+#   CameraNotify,Set Char[name] "who" Char[value] "me"
+# A [startup.camera-notify] in umm.local.conf keeps them.
+
+SET camera 1                      # Which camera
+SET cause off both movement sound     # Act on the Observer's reports of
+SET area ""                           # Only movement reported in this area (empty: anywhere)
+SET who "me"                      # Who to tell (a name in notify.local.conf)
+SET again 300                     # Seconds before it can tell them again
+
+# READY: nothing yet.  The first that fits is used: movement in the whole
+# picture (the observer calls it "picture"), movement in an area, a sound.
+STATE READY
+    NEXT_STATE TOLD
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] "movement" Char[area] $area Char[area] "picture"  WHEN $cause both movement
+        SND_MSG Notify,Notify Char[to] $who Char[subject] "Movement on camera $camera" Char[text] "Movement on camera $camera, at {UTime[start]}"
+        SND_MSG Timer,Request Char[name] "camera-$camera/notify" UTime $again Int 1 Msg{CameraNotify,TimeUp Int[index] $camera}
+    NEXT_STATE TOLD
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] "movement" Char[area] $area  WHEN $cause both movement
+        SND_MSG Notify,Notify Char[to] $who Char[subject] "Movement on camera $camera" Char[text] "Movement on camera $camera, {Char[area]}, at {UTime[start]}"
+        SND_MSG Timer,Request Char[name] "camera-$camera/notify" UTime $again Int 1 Msg{CameraNotify,TimeUp Int[index] $camera}
+    NEXT_STATE TOLD
+        RCV_MSG Observer,Started Int[index] $camera Char[cause] "sound"  WHEN $cause both sound
+        SND_MSG Notify,Notify Char[to] $who Char[subject] "Sound on camera $camera" Char[text] "Sound on camera $camera, at {UTime[start]}"
+        SND_MSG Timer,Request Char[name] "camera-$camera/notify" UTime $again Int 1 Msg{CameraNotify,TimeUp Int[index] $camera}
+
+# TOLD: it says nothing more for a while, so a busy scene does not send
+# message after message.  Turned off, it stops waiting and starts again.
+STATE TOLD
+    ON_STOP
+        SND_MSG Timer,Cancel Char[name] "camera-$camera/notify"
+    NEXT_STATE READY
+        RCV_MSG CameraNotify,TimeUp Int[index] $camera  WHEN $cause both movement sound

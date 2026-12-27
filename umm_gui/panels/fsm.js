@@ -2,7 +2,8 @@
    long for, and its settings, the SET lines of its file.  One with settings
    called camera, cause and area acts on what the cameras' observer reports
    (media/camera): its tab asks the observer how it is set, shows that, offers
-   its areas, and says when a choice can never come to anything. */
+   its areas, and says when a choice can never come to anything.  One with a
+   setting called who sends to the notify agent, and is offered its people. */
 (() => {
   UMM.panel({
     name: 'fsm', what: ['FSM'], handles: [103, 105],
@@ -40,7 +41,7 @@
         } else if (set.contains(document.activeElement) || busy) return;   // not under someone's hands
         for (const b of boxes()) {
           const v = doc.settings.find(s => s.name === b.dataset.set).value;
-          if (b.dataset.set === 'area') areas(v); else b.value = v;
+          if (b.dataset.set === 'area') areas(v); else if (b.dataset.set === 'who') people(v); else b.value = v;
         }
         observer();
       }
@@ -57,20 +58,39 @@
         return own.length ? own : all.filter(w => w.camera === null);
       }
       // the area: a list once the observer has said what it has, else a box to type in
-      function areas(value) {
-        const old = box('area');
-        if (!old || !watching()) { if (old) old.value = value; return; }
-        const names = reports('movement').map(w => w.area), made = JSON.stringify([!!seen, names, value]);
+      const areas = value => choices('area', value, watching() && !!seen, () => [['', 'Anywhere'],
+        ...reports('movement').map(w => [w.area, w.area])], "not one of the Observer's");
+      // a setting as a list of what there is, or while that is not known a box to type in
+      function choices(name, value, known, list, stranger) {
+        const old = box(name);
+        if (!old) return;
+        const all = known ? list() : [], made = JSON.stringify([known, all, value]);
         if (old.dataset.made === made) { old.value = value; return; }
-        const b = document.createElement(seen ? 'select' : 'input');
-        b.id = old.id; b.dataset.set = 'area'; b.dataset.made = made;
-        if (seen) {
-          const add = (v, text) => b.add(new Option(text, v));
-          add('', 'Anywhere');
-          for (const n of names) add(n, n);
-          if (value && !names.includes(value)) add(value, `${value} (not one of the Observer's)`);
+        const b = document.createElement(known ? 'select' : 'input');
+        b.id = old.id; b.dataset.set = name; b.dataset.made = made;
+        if (known) {
+          for (const [v, text] of all) b.add(new Option(text, v));
+          if (value && !all.some(a => a[0] === value)) b.add(new Option(`${value} (${stranger})`, value));
         } else b.className = 'mono';
         old.replaceWith(b); b.value = value;
+      }
+
+      // ── the notify agent, for a machine that tells someone ────────────────
+      const NOTIFY = 22;
+      let post = null;                                // its last answer
+      const people = value => choices('who', value, !!post && Object.keys(post.recipients).length > 0, () => {
+        const names = Object.keys(post.recipients);
+        return [...names, ...(names.length > 1 ? [names.join(', ')] : [])].map(n => [n, n]);
+      }, 'not in notify.local.conf');
+      function cannotTell() {
+        const who = box('who').value.split(',').map(n => n.trim().toLowerCase()).filter(Boolean);
+        if (!post) return ['The Notify agent has not answered, so nobody can be told. Start it.'];
+        if (!Object.keys(post.recipients).length)
+          return ['Nobody can be told yet: put them in notify.local.conf, on the Manager\'s Files page, and restart the Notify agent.'];
+        if (!who.length) return ['Choose who to tell.'];
+        const lost = who.filter(n => !post.recipients[n]), mute = who.filter(n => post.recipients[n] && !post.recipients[n].via.length);
+        return [lost.length && `${lost.join(', ')}: not in notify.local.conf.`,
+                mute.length && `${mute.join(', ')}: no way to reach them is set up in notify.local.conf.`].filter(Boolean);
       }
       function observer() {
         const says = set.querySelector('.obs'), warn = set.querySelector('.warn');
@@ -98,6 +118,7 @@
             if (both && !moves.length && !sounds.length) why.push(`The Observer is not watching camera ${n} for anything.`);
           }
         }
+        if (cause !== 'off' && !quiet && box('who')) why.push(...cannotTell());
         warn.hidden = !why.length; warn.textContent = why.join(' ');
       }
       set.addEventListener('input', e => {
@@ -108,8 +129,16 @@
       function askObserver() {
         if (!watching()) return;
         if (!asked) asked = Date.now();
-        if (listening) return void ctx.send(`${OBS},105`);
+        const alsoNotify = () => { if (box('who')) ctx.send(`${NOTIFY},103`); };
+        if (listening) { ctx.send(`${OBS},105`); alsoNotify(); return; }
         listening = true;
+        if (box('who')) ctx.subscribe(NOTIFY, 104, [], msg => {
+          let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
+          post = {recipients: d.recipients || {}, at: Date.now()};
+          const b = box('who');
+          if (b && b !== document.activeElement) people(b.value);
+          observer();
+        }).then(alsoNotify);
         ctx.subscribe(OBS, 106, [], msg => {
           let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
           seen = {watches: d.watches || [], cameras: d.cameras || [], on: msg.get('Char', 1112) !== 'off', at: Date.now()};
@@ -155,6 +184,7 @@
         if (document.hidden || busy) return;
         ctx.send(`${M},103`);
         if (seen && Date.now() - seen.at > 15000) seen = null;      // it no longer answers
+        if (post && Date.now() - post.at > 15000) post = null;
         if (++turns % 3 === 0) askObserver(); }, 2000);
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');

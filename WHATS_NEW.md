@@ -126,6 +126,10 @@ UMM Manager Guide, section 1.4, has the details.
   you choose what it acts on. The speech can say which camera and what set it
   off. Its tab shows how the observer is set and lists its areas. Two sounds
   come with UMM, alarm.wav and chime.wav.
+- A message when a camera sees or hears something (group camera-notify, and
+  part of surveillance; off until you choose what it acts on): by email, phone
+  notification, text or call, through the notify agent. Its tab lists the
+  people in notify.local.conf.
 - State machine files: a SND_MSG or RCV_MSG line can end with WHEN $name
   value, to count only for that setting, and a text can hold {Char[area]}, a
   field of the message received.

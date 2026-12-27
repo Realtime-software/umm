@@ -17,6 +17,7 @@ save them, look for movement, or send one on when something happens.
 | files.py | 5517 RecordingFiles | Keeps the recordings as MP4 files, and deletes the oldest (group recording) |
 | (umm/modules/database.py) | 5515 CameraDatabase | Keeps them in a database, instead or as well (group recording-database) |
 | camera_alarm.fsm (umm/modules/fsm.py) | 5519 CameraAlarm | Sounds an alarm or speaks, from what the observer says (groups camera-alarm and surveillance; off until you choose) |
+| camera_notify.fsm (umm/modules/fsm.py) | 5520 CameraNotify | Tells someone by email, phone notification, text or call (groups camera-notify and surveillance; off until you choose) |
 | camera_control.fsm (umm/modules/fsm.py) | 5516 CameraControl | Tells the recorder when, from what the observer says (group surveillance) |
 | viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page |
 | recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
@@ -355,6 +356,17 @@ off again.  By message:
 The triggers are the observer's: this and camera_control.fsm only choose which
 of its reports to act on.  Their tabs ask it how it is set (ObserverStatus,
 5513,105), list its areas, and say when a choice can never come to anything.
+
+## Telling someone
+
+The surveillance group can send you a message too, with the notify agent: an
+email, a phone notification, a text or a call.  Say who can be told, and how,
+in notify.local.conf (copy notify.conf.example), and restart notify.  Then on
+CameraNotify's tab choose who, and what it acts on: it is off until you do.
+It sends "Movement on camera 1, front door, at 14:32 on 27 December", and then
+nothing more for 5 minutes, which its tab can change.  Without the recording:
+
+    ./runumm start camera-notify
 
 ## Messages
 
