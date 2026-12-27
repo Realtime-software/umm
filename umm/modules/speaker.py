@@ -27,8 +27,8 @@ Sends:
 
 A relay rule makes any message speak, with no code:
 
-    Relay,RelayReplace Msg{2000,103 Int[1001] 0 Int[1002] 1}
-                       Msg{Speaker,Say Char[text] "Black check"}
+    Relay,RelayReplace Msg{Observer,Started Int[index] 1}
+                       Msg{Speaker,Say Char[text] "Something happened at camera 1"}
 
 What is said or played waits its turn: one at a time, at most 20 waiting
 (more are refused with Said false), so a Play then a Say sound one after

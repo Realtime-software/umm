@@ -737,23 +737,31 @@ foreground = true
             self.assertIn('RAN', out, (args, env))
             self.assertNotIn('OPEN<', out, (args, env))
         self.assertRegex(run(OPEN_FAILS='1'), r'RAN\s*$')
+        (f / 'UMM Surveillance for Mac.app').mkdir()
+        self.assertIn(f"OPEN<{f / 'UMM Surveillance for Mac.app'}>", run('--surveillance'))
+        self.assertRegex(run('--surveillance', OPEN_FAILS='1'), r'RAN --surveillance\s*$')
         (f / 'UMM Manager for Mac.app').rmdir()
         self.assertNotIn('OPEN<', run())
 
     def test_launchers_are_there(self):
-        app = ROOT / 'UMM Manager for Mac.app' / 'Contents'
-        exe = app / 'MacOS' / 'UMM Manager'
+        for name in ('Manager', 'Surveillance'):
+            with self.subTest(name):
+                self.launchers(name)
+
+    def launchers(self, name):
+        app = ROOT / f'UMM {name} for Mac.app' / 'Contents'
+        exe = app / 'MacOS' / f'UMM {name}'
         self.assertTrue(exe.exists())
         if sys.platform != 'win32':
             self.assertTrue(os.access(exe, os.X_OK))
             self.assertTrue(os.access(ROOT / 'umm_manager' / 'umm-manager', os.X_OK))
-            self.assertTrue(os.access(ROOT / 'UMM Manager for Linux and Pi', os.X_OK))
+            self.assertTrue(os.access(ROOT / f'UMM {name} for Linux and Pi', os.X_OK))
         import plistlib
         info = plistlib.loads((app / 'Info.plist').read_bytes())
-        self.assertEqual(info['CFBundleExecutable'], 'UMM Manager')
+        self.assertEqual(info['CFBundleExecutable'], f'UMM {name}')
         self.assertEqual(info['CFBundleIconFile'], 'AppIcon')
         self.assertEqual((app / 'Resources' / 'AppIcon.icns').read_bytes()[:4], b'icns')
-        self.assertEqual((ROOT / 'umm_manager' / 'icon.png').read_bytes()[1:4], b'PNG')
+        self.assertEqual((ROOT / 'umm_manager' / ('icon.png' if name == 'Manager' else 'surveillance.png')).read_bytes()[1:4], b'PNG')
         # a compiled program that runs the script, so that macOS asks to let
         # it use the folder (a script app is refused without asking)
         self.assertEqual(exe.read_bytes()[:4], bytes.fromhex('cafebabe'))   # universal
@@ -762,10 +770,55 @@ foreground = true
         for why in ('DocumentsFolder', 'Camera', 'Microphone', 'LocalNetwork'):
             self.assertIn(f'NS{why}UsageDescription', info)
         self.assertTrue((app / '_CodeSignature' / 'CodeResources').exists())
-        cmd = (ROOT / 'UMM Manager for Windows.cmd').read_bytes()
+        cmd = (ROOT / f'UMM {name} for Windows.cmd').read_bytes()
         self.assertIn(b'\r\n', cmd)
         self.assertNotIn(b'\n', cmd.replace(b'\r\n', b''))    # CRLF throughout
         self.assertIn(b'pythonw', cmd)
+        for text in ((app / 'Resources' / 'launch.sh').read_text(), cmd.decode(),
+                     (ROOT / f'UMM {name} for Linux and Pi').read_text()):
+            self.assertEqual('--surveillance' in text, name == 'Surveillance')
+
+    def test_surveillance_page(self):
+        c = http.client.HTTPConnection('127.0.0.1', self.port, timeout=5)
+        c.request('GET', '/surveillance')
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        self.assertIn(b'UMM Surveillance', r.read())
+        c.close()
+        self.assertEqual(self.req('GET', '/api/surveillance', token='no')[0], 403)
+        for body in ({'do': 'zap'}, {'do': 'choose'}, {'do': 'choose', 'agents': []},
+                     {'do': 'choose', 'agents': ['--json']}, {'do': 'choose', 'agents': ['a b']}):
+            self.assertEqual(self.req('POST', '/api/surveillance', body)[0], 400, body)
+        # with no window: the address of this Manager's own page, UMM running or not
+        code, r = self.req('POST', '/api/open-web', {'path': '/surveillance'})
+        self.assertEqual((code, r['window']), (200, False))
+        self.assertTrue(r['url'].startswith(f'http://127.0.0.1:{self.port}/surveillance#token='))
+        self.assertEqual(self.req('POST', '/api/front', {})[1], {'window': False})
+
+    def test_surveillance_and_the_manager_can_both_be_open(self):
+        f = self.d / 'both'
+        f.mkdir(exist_ok=True)
+        umm_manager.note_manager(f, self.port, self.token, 'surveillance')
+        self.assertIsNone(umm_manager.running_manager(f))
+        self.assertEqual(umm_manager.running_manager(f, 'surveillance'),
+                         f"http://127.0.0.1:{self.port}/surveillance#token={self.token}")
+
+    def test_surveillance_is_watched_only_while_someone_looks(self):
+        rn = umm_manager.Runumm(ROOT)
+        said = "import sys, time, json\nprint('starting')\nwhile 1:\n print(json.dumps({'on': True}), flush=True); time.sleep(.05)"
+        rn.command = lambda *a: [sys.executable, '-c', said]
+        until = time.time() + 10
+        while not rn.surveillance()['report'] and time.time() < until:
+            time.sleep(0.05)
+        self.assertEqual(rn.surveillance()['report'], {'on': True})
+        self.assertLess(rn.surveillance()['age'], 5)
+        proc, rn._watch_asked = rn._watch, 0.0
+        for _ in range(100):
+            if proc.stdin.closed:
+                break
+            time.sleep(0.05)
+        self.assertTrue(proc.stdin.closed)                # which is what ends the real one
+        proc.kill()
 
     # ── stage 4: settings, mode, password, copies ────────────────────────────
 

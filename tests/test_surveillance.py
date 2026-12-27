@@ -1,6 +1,8 @@
 """runumm surveillance: which agents, what turning it on changes, and what it
 says is wrong (umm_ctl, media/camera/surveillance.py)."""
+import contextlib
 import copy
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -11,7 +13,7 @@ from media.camera import surveillance as S
 
 ROOT = Path(__file__).resolve().parent.parent
 GROUP = {'camera', 'camera-viewer', 'observer', 'camera-recorder', 'recording-files',
-         'recording-viewer', 'camera-control', 'camera-alarm', 'camera-notify', 'speaker', 'notify'}
+         'recording-viewer', 'camera-control', 'camera-alarm', 'camera-notify', 'camera-down', 'speaker', 'notify'}
 
 
 class SettingsTest(unittest.TestCase):
@@ -55,6 +57,152 @@ class SettingsTest(unittest.TestCase):
                          {'camera', 'recording-files'})
         # a machine that uses another's router has only its camera
         self.assertEqual(self.ours(self.read('[settings]\nrouter = 192.0.2.7\n')), {'camera'})
+
+    CAMERA_2 = ('[agent.camera-2]\nmodule = media.camera.camera\ngroup = camera surveillance\n'
+                'after = manual\nname = Camera-2\ntype = 5510\nseveral = {}\n')
+
+    def test_two_cameras_here(self):
+        """They share an mtype, being made to: that is no conflict."""
+        on = '[surveillance]\non = yes\n'
+        errors = lambda text: [i for i in self.read(on + text).validate()           # noqa: E731
+                               if i.startswith('ERROR') and '5510' in i]
+        self.assertEqual(errors(self.CAMERA_2.format('yes')), [])
+        self.assertEqual(len(errors(self.CAMERA_2.format('no'))), 1)
+
+    def command(self, text, words, rep=None):
+        """Run a surveillance command on settings of its own, with nothing
+        started or stopped: umm.local.conf after it, and what it would start."""
+        with tempfile.TemporaryDirectory() as d:
+            local = Path(d) / 'umm.local.conf'
+            local.write_text(text)
+            with mock.patch.dict('os.environ', {'UMM_ROUTER': ''}), \
+                    mock.patch.object(umm_ctl, '_local_path', lambda cfg: local), \
+                    mock.patch.object(umm_ctl, '_reload_settings'), \
+                    mock.patch.object(umm_ctl, '_surveillance_stop') as stop, \
+                    mock.patch.object(umm_ctl.ProcessManager, 'check_router', lambda pm: True), \
+                    mock.patch.object(umm_ctl, '_surveillance_now', lambda *a: rep), \
+                    mock.patch.object(umm_ctl, 'cmd_start') as start, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                cfg = umm_ctl.parse_config(ROOT / 'umm.conf', local)
+                code = umm_ctl.cmd_surveillance(cfg, words)
+                after = umm_ctl.parse_config(ROOT / 'umm.conf', local)
+            return (code, local.read_text(), after, [a.name for a in stop.call_args[0][2]] if stop.called else [],
+                    start.call_args[1]['only'] if start.called else set())
+
+    def test_choose(self):
+        some = sorted(GROUP - {'camera-alarm', 'speaker'})
+        code, text, cfg, stopped, started = self.command('', ['choose', *some])
+        self.assertEqual((code, stopped, started), (0, [], set()))        # it is off: only said
+        self.assertRegex(text, r'without = (camera-alarm speaker|speaker camera-alarm)\n')
+        self.assertFalse(cfg.surveillance_on)
+        on = '[surveillance]\non = yes\nwithout = speaker\n'
+        code, text, cfg, stopped, started = self.command(on, ['choose', *some, 'speaker'])
+        self.assertEqual((code, stopped, started), (0, ['camera-alarm'], {'speaker'}))
+        # one more than a joined machine usually has
+        code, text, cfg, *_ = self.command('[settings]\nrouter = 192.0.2.7\n', ['choose', 'camera', 'speaker'])
+        self.assertIn('agents = camera speaker', text)
+        self.assertEqual(self.ours(cfg), {'camera', 'speaker'})
+        self.assertEqual(self.command('', ['choose'])[0], 2)
+        self.assertEqual(self.command('', ['choose', 'telescope'])[0], 2)
+
+    def test_a_control_for_each_camera(self):
+        on = '[surveillance]\non = yes\n'
+        rep = {'mtypes': [5526], 'cameras': [
+            {'camera': 1, 'no_control': True}, {'camera': 2, 'no_control': True},
+            {'camera': 3, 'no_control': False}, {'camera': 4, 'no_control': True}, {'camera': None, 'no_control': True}]}
+        code, text, cfg, _, started = self.command(on, ['controls'], rep)
+        self.assertEqual((code, started), (0, {'camera-control-2', 'camera-control-4'}))
+        self.assertEqual({n: a.name for n, a in umm_ctl._controls(cfg).items()},
+                         {1: 'camera-control', 2: 'camera-control-2', 4: 'camera-control-4'})
+        types = [a.agent_type for a in umm_ctl._controls(cfg).values()]
+        self.assertEqual(len(set(types)), 3)
+        self.assertNotIn(5526, types)                    # one running already has it
+        self.assertLessEqual({'camera-control-2'}, self.ours(cfg))
+        # nothing more the second time, nor when it is off, nor on a machine
+        # that is not the one that starts recordings
+        self.assertEqual(self.command(text, ['controls'], rep)[1], text)
+        for other in ('', on + 'without = camera-control\n', on + '[settings]\nrouter = 192.0.2.7\n'):
+            self.assertEqual(self.command(other, ['controls'], rep)[1], other)
+        # the agents are named one by one: it is named too
+        code, text, cfg, *_ = self.command(on + 'agents = camera camera-control\n', ['controls'], rep)
+        self.assertIn('camera-control-4', self.ours(cfg))
+
+    ON = '[surveillance]\non = yes\n'
+
+    @staticmethod
+    def cams(**modes):
+        """A report: c1='itself', c2=('with', 1), ..."""
+        out = []
+        for i, (k, v) in enumerate(modes.items()):
+            mode, with_ = v if isinstance(v, tuple) else (v, None)
+            cause = {'always': 'always', 'never': 'off'}.get(mode, 'movement')
+            n = int(k[1:])
+            out.append({'camera': n, 'state': 'on', 'mode': mode, 'with': with_, 'control': 5516 + 10 * (n - 1),
+                        'new': True, 'settings': {'camera': str(n), 'cause': cause, 'with': str(with_ or ''),
+                                                  'area': 'door', 'after': '30'}})
+        return {'cameras': out}
+
+    def record(self, text, rep, *words):
+        with mock.patch.object(umm_ctl, '_to_agents') as sent:
+            code, text, cfg, *_ = self.command(text, ['record', *map(str, words)], rep)
+        return code, text, cfg, (sent.call_args[0][1] if sent.called else [])
+
+    def test_when_a_camera_is_recorded(self):
+        three = {'mtypes': [], 'cameras': [{'camera': n, 'no_control': n > 1} for n in (1, 2, 3)]}
+        text = self.command(self.ON, ['controls'], three)[1]
+        rep = self.cams(c1='itself', c2='itself', c3='itself')
+        code, text, cfg, sent = self.record(text, rep, 1, 'itself', 'also', 2, 3)
+        self.assertEqual((code, cfg.cameras_unwatched), (0, [2, 3]))
+        self.assertEqual(sent, [
+            '5526,105 Char[name] "with" Char[value] "1" Char[name] "area" Char[value] ""',
+            '5536,105 Char[name] "with" Char[value] "1" Char[name] "area" Char[value] ""',
+            'Observer,Ignore Int[index] 2', 'Observer,Ignore Int[index] 3'])
+        lines = cfg.agents['camera-control-2'].startup_messages
+        self.assertEqual(len(lines), 5)                   # each setting once
+        self.assertIn('5526,105 Char[name] "cause" Char[value] "movement"', lines)
+        self.assertEqual({n: a.name for n, a in umm_ctl._controls(cfg).items()},
+                         {1: 'camera-control', 2: 'camera-control-2', 3: 'camera-control-3'})
+        self.assertIn('Observer,Ignore Int[index] 3', cfg.agents['observer'].startup_messages)
+        rep = self.cams(c1='itself', c2=('with', 1), c3=('with', 1))
+        # what cannot be
+        for words in ((1, 'with', 2), (2, 'with', 3), (2, 'itself', 'also', 1), (2, 'with', 2), (2, 'with', 9),
+                      (4, 'always'), (1, 'itself', 'also', 1)):
+            with self.subTest(words):
+                self.assertEqual(self.record(text, rep, *words)[:2], (1, text))
+        for words in ((2, 'sometimes'), (2, 'with'), ('two', 'always'), (2, 'always', 3), (2, 'always', 'also')):
+            with self.subTest(words):
+                self.assertEqual(self.record(text, rep, *words)[:2], (2, text))
+        # 3 on its own again; the ones not said stay as they are
+        code, text, cfg, sent = self.record(text, rep, 1, 'always', 'also', 2)
+        self.assertEqual(cfg.cameras_unwatched, [2])      # 1 starts 2: it has to be watched
+        self.assertEqual(sent, [
+            '5516,105 Char[name] "cause" Char[value] "always"',
+            '5536,105 Char[name] "with" Char[value] "" Char[name] "area" Char[value] ""',
+            'Observer,Ignore Int[index] 3 Bool[on] false'])
+        rep = self.cams(c1='always', c2=('with', 1), c3='itself')
+        code, text, cfg, sent = self.record(text, rep, 3, 'never')
+        self.assertEqual(cfg.cameras_unwatched, [2, 3])
+        code, text, cfg, sent = self.record(text, self.cams(c1='always', c2=('with', 1), c3='never'), 3, 'always', 'watched')
+        self.assertEqual((cfg.cameras_unwatched, sent[0]), ([2], '5536,105 Char[name] "cause" Char[value] "always"'))
+        code, text, cfg, sent = self.record(text, self.cams(c1='always', c2=('with', 1), c3='always'), 1, 'itself')
+        self.assertEqual(sent, ['5516,105 Char[name] "cause" Char[value] "both"'])
+        self.assertEqual(cfg.cameras_unwatched, [2])
+        # a machine that only has a camera is not where it is done
+        joined = self.ON + '[settings]\nrouter = 192.0.2.7\n'
+        self.assertEqual(self.record(joined, rep, 1, 'always')[:2], (1, joined))
+
+    def test_the_cameras_there_should_be(self):
+        rep = {'mtypes': [], 'cameras': [{'camera': 1, 'new': True}, {'camera': 7, 'new': False}, {'camera': 3, 'new': True}]}
+        with mock.patch.object(umm_ctl, '_to_agents') as sent:
+            _, text, cfg, *_ = self.command(self.ON, ['controls'], rep)
+            self.assertEqual(sent.call_args[0][1], ['Observer,Expect Int[index] 1', 'Observer,Expect Int[index] 3'])
+            self.assertEqual(cfg.cameras_expected, [1, 3])
+            self.assertIn('Observer,Expect Int[index] 3', cfg.agents['observer'].startup_messages)
+            self.assertIn('Observer,Listen Int[trigger] 60 Int[countdown] 2', cfg.agents['observer'].startup_messages)
+            _, text, cfg, *_ = self.command(text, ['forget', '3'])
+            self.assertEqual(sent.call_args[0][1], ['Observer,Expect Int[index] 3 Bool[on] false'])
+            self.assertEqual(cfg.cameras_expected, [1])
+        self.assertTrue(any('camera numbers' in i for i in self.read('[surveillance]\ncameras = one\n').validate()))
 
     def test_a_name_that_is_no_agent(self):
         cfg = self.read('[surveillance]\nagents = camera telescope\non = yes\n')
@@ -103,11 +251,86 @@ class ReportTest(unittest.TestCase):
                 (lambda g: g.update(files=[]), 'Nothing is keeping'),
                 (lambda g: g['controls'].clear(), 'CameraControl does not answer'),
                 (lambda g: control(g, 0).update(value='2'), 'No CameraControl is set to camera 1'),
-                (lambda g: control(g, 1).update(value='off'), 'CameraControl is off'),
                 (lambda g: g['observer'].update(watches=[]), 'cannot report')):
             ok, text = self.said(change)
             self.assertFalse(ok, words)
             self.assertIn(words, text)
+
+    def two(self, **first):
+        """Camera 2 is recorded with camera 1, and not watched."""
+        got = copy.deepcopy(GOOD)
+        got['cameras']['b'] = {**copy.deepcopy(got['cameras']['a']), 'number': 2}
+        for who in ('observer', 'recorder'):
+            got[who]['cameras'].append({**got[who]['cameras'][0], 'camera': 2})
+        got['observer']['ignored'] = [2]
+        got['controls']['5526'] = {'state': 'RUNNING', 'settings': [
+            {'name': n, 'value': v} for n, v in (('camera', '2'), ('cause', 'both'), ('with', '1'))]}
+        got['cameras']['a'].update(first)
+        return got
+
+    def test_recorded_with_another(self):
+        rep = S.report(self.two())
+        self.assertTrue(rep['ok'])
+        one, two = rep['cameras']
+        self.assertEqual((one['mode'], one['also'], one['watched']), ('itself', [2], True))
+        self.assertEqual((two['mode'], two['with'], two['also'], two['watched']), ('with', 1, [], False))
+        self.assertIn('happens on camera 1', S.lines(rep)[1][1])
+        two = S.report(self.two(state='off'))['cameras'][1]
+        self.assertIn('camera 1, which is not working', two['problems'][0])
+        got = self.two()
+        got['observer']['ignored'] = [1, 2]
+        self.assertIn('does not watch camera 1', S.report(got)['cameras'][1]['problems'][0])
+
+    def test_always_and_never(self):
+        for cause, mode, words in (('always', 'always', 'always recorded'), ('off', 'never', 'not recorded')):
+            got = copy.deepcopy(GOOD)
+            got['controls']['5516']['settings'][1]['value'] = cause
+            got['observer']['ignored'] = [1]
+            rep = S.report(got)
+            self.assertEqual((rep['ok'], rep['cameras'][0]['mode']), (True, mode))
+            self.assertIn(words, S.lines(rep)[0][1])
+
+    def test_one_that_should_be_there(self):
+        rep = S.report(copy.deepcopy(GOOD), expected=[1, 2])
+        self.assertEqual([(c['camera'], c['state'], len(c['problems'])) for c in rep['cameras']],
+                         [(1, 'on', 0), (2, 'missing', 1)])
+        self.assertFalse(rep['ok'])
+        self.assertTrue(S.report(copy.deepcopy(GOOD), on=False, expected=[1, 2])['ok'])
+
+    def test_watched_for_less_than_it_is_recorded_for(self):
+        got = copy.deepcopy(GOOD)
+        got['observer']['watches'][0]['camera'] = 4       # movement: another camera's only
+        rep = S.report(got)
+        self.assertTrue(rep['ok'])
+        self.assertIn('only for sound', rep['cameras'][0]['notes'][0])
+
+    def test_a_camera_without_a_control_is_marked(self):
+        got = copy.deepcopy(GOOD)
+        self.assertFalse(S.report(got)['cameras'][0]['no_control'])
+        got['controls']['5516']['settings'][0]['value'] = '2'
+        self.assertTrue(S.report(got)['cameras'][0]['no_control'])
+        got['controls'].clear()                        # none answers: not known
+        self.assertFalse(S.report(got)['cameras'][0]['no_control'])
+
+    def test_where_its_settings_are(self):
+        """The camera's own agent and its own CameraControl, for the tabs."""
+        got = copy.deepcopy(GOOD)
+        got['cameras']['a']['id'] = 12
+        got['controls']['5516']['mtype'] = 5516
+        got['controls']['5526'] = {'state': 'START', 'mtype': 5526, 'settings': [{'name': 'camera', 'value': '2'}]}
+        (cam,) = S.report(got)['cameras']
+        self.assertEqual((cam['id'], cam['control']), (12, 5516))
+        got['controls']['5516']['settings'][0]['value'] = '3'
+        self.assertIsNone(S.report(got)['cameras'][0]['control'])
+
+    def test_the_consoles_address(self):
+        cfg = mock.Mock(gui_host='all', gui_port=8765)
+        with mock.patch.object(umm_ctl, '_port_open', return_value=True):
+            self.assertEqual(umm_ctl._console_page(cfg), 'http://localhost:8765/')
+            cfg.gui_host = '192.0.2.4'
+            self.assertEqual(umm_ctl._console_page(cfg), 'http://192.0.2.4:8765/')
+        with mock.patch.object(umm_ctl, '_port_open', return_value=False):
+            self.assertIsNone(umm_ctl._console_page(cfg))
 
     def test_what_does_not(self):
         ok, text = self.said(lambda g: g['cameras']['a']['settings'].update(sound=False))

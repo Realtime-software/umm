@@ -110,6 +110,9 @@ AGAIN = 3.0            # seconds until a camera that failed is tried again, doub
 AGAIN_MOST = 60.0
 BAD_PACKETS = 90       # this many in a row that are no picture: reopen the camera
 CLOSE_WAIT = 5.0       # seconds a camera reopened waits for the last open to let go
+STUCK_WAIT = 2.0       # seconds a camera given up on has to let go, or it is stuck,
+STOP_WAIT = 10.0       # and one that was closed; then the agent starts itself afresh
+RESUME = 'UMM_CAMERA_RESUME'    # what to carry on with, over that
 # settings that need the camera opened again; the others only change the encoders
 REOPEN = ('device', 'fps', 'width')
 BACKLOG = 3            # frames waiting to go before new ones are dropped
@@ -618,6 +621,8 @@ class Camera:
         self.fails = 0                 # how many times running
         self.source, self.token = None, None
         self.last_source = None        # the camera closed last, maybe still letting go
+        self.leaving = []              # (camera closed, when it must have let go)
+        self.renew = None              # starts this agent afresh, with what resume() needs
         self.jpeg = None
         self.seq = 0
         self.next_due = 0.0
@@ -872,6 +877,7 @@ class Camera:
         if src is not None:
             src.stop()
             self.last_source = src
+            self.leaving.append((src, time.time() + STOP_WAIT))
         video, self.video = self.video, None
         if video is not None:
             video.close()                      # the last segment goes too
@@ -913,6 +919,8 @@ class Camera:
         """Once a second: give up a camera that opened but sends no pictures
         (a camera that is stuck waits for ever inside FFmpeg), and a Snapshot
         the camera never answered."""
+        if self.is_stuck() and self.renew is not None:
+            return self.renew(self.to_resume())
         with self.lock:
             now = time.time()
             if self.again_at and now >= self.again_at and self.source is None:
@@ -924,8 +932,9 @@ class Camera:
         if stuck:
             src.stop()
             self.ended(src, f'the camera sent no picture in {OPEN_WAIT:.0f} s. Unplug it and '
-                            'plug it in again, and check no other app is using it; if it '
-                            'still sticks, restart the camera agent')
+                            'plug it in again, and check no other app is using it')
+            with self.lock:
+                self.leaving.append((src, time.time() + STUCK_WAIT))
         with self.lock:
             idle, said = time.time() - self.mic_at, self.mic_note
             if self.mic is None and self.mic_note and idle > MIC_RETRY:
@@ -947,6 +956,29 @@ class Camera:
         if late:
             for ch in snaps:
                 self.send_state(ch)
+
+    def is_stuck(self) -> bool:
+        """Is a camera closed a while ago still waiting inside FFmpeg?  Nothing
+        can stop that thread.  It keeps hold of the camera, so that every later
+        try sticks too, and a processor busy: only a new process is free of it."""
+        with self.lock:
+            self.leaving = [(s, t) for s, t in self.leaving
+                            if getattr(s, 'thread', None) is not None and s.thread.is_alive()]
+            return any(time.time() > t for _, t in self.leaving)
+
+    def to_resume(self) -> dict:
+        with self.lock:
+            return {'settings': self.settings, 'sending': self.sending, 'note': self.note,
+                    'again_at': self.again_at, 'fails': self.fails, 'seq': self.seq}
+
+    def resume(self, was: dict) -> None:
+        """Carry on where the process before this one was."""
+        with self.lock:
+            self.settings.update(was['settings'])
+            self.note, self.fails, self.seq = was['note'], was['fails'], was['seq']
+            self.again_at, self.sending = was['again_at'], was['sending']
+            self.settle()
+        self.send_state()
 
     def send_state(self, channel: int = 1) -> None:
         with self.lock:
@@ -1091,6 +1123,20 @@ def main() -> None:
         finally:
             sys.exit(0)
 
+    renewing = threading.Event()
+
+    def renew(was: dict) -> None:
+        """This program again, in place of itself: the same process id, so the
+        supervisor sees nothing, and a Mac still lets it use the camera."""
+        renewing.set()
+        print('[CAMERA] the camera is stuck: starting afresh', flush=True)
+        agent.disconnect()
+        os.execve(sys.executable, [sys.executable] + sys.orig_argv[1:],
+                  {**os.environ, RESUME: json.dumps(was)})
+
+    was = os.environ.pop(RESUME, '')
+    if sys.platform != 'win32':            # there, it would be another process
+        cam.renew = renew
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
@@ -1106,10 +1152,14 @@ def main() -> None:
     threading.Thread(target=ticker, daemon=True).start()
     print(f"[CAMERA] {args.name} (mtype {args.type}): ready, camera closed; waiting for "
           f"Camera,Start", flush=True)
+    if was:
+        cam.resume(json.loads(was))
     try:
         agent.run()
     except KeyboardInterrupt:
         pass
+    if renewing.is_set():
+        time.sleep(30)                     # until renew() has replaced this
     cam.stop()
 
 

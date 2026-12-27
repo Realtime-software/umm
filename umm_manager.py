@@ -46,7 +46,11 @@ from urllib.parse import parse_qs, unquote, urlsplit
 
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
+SURVEILLANCE_PAGE = HERE / 'umm_manager' / 'surveillance.html'
 ACTIONS = ('start', 'stop', 'restart')
+AGENT_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,62}')
+WATCH_FOR = 30.0           # seconds surveillance is still watched after a page last asked
+RECENT = 50                # recordings in the Surveillance page's list
 NODES_EVERY = 10.0         # seconds between asking the router which nodes answer
 NODE_NAME = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$')
 # runumm setup, as the Setup page's buttons run it: no terminal to ask in, so
@@ -192,6 +196,7 @@ LIBRARY_SHOW_MAX = 256 << 10
 # --browser given: the user wants the browser, so the window is not offered
 BROWSER_CHOSEN = {'yes': False}
 LOG_LINES_MAX = 2000
+PAGES = {'/': PAGE, '/surveillance': SURVEILLANCE_PAGE}
 
 
 def console_python(exe: str = sys.executable) -> str:
@@ -238,6 +243,10 @@ class Runumm:
         self._nodes_at = 0.0
         self._nodes_busy = False
         self._nodes_error: Optional[str] = None
+        self._watch: Optional[subprocess.Popen] = None
+        self._watched: dict = {}                # what surveillance watch said last
+        self._watch_asked = 0.0
+        self.address = ''                       # this Manager's own, with its token
 
     def command(self, *args: str) -> List[str]:
         cmd = [self.python, str(self.folder / 'umm_ctl.py')]
@@ -704,12 +713,102 @@ class Runumm:
             else:
                 argv = self.command(action, *([target] if target else []))
                 title = f"{action} {target}" if target else action
-            job = {'id': self._job_counter, 'title': title, 'running': True,
-                   'code': None, 'lines': [], 'started': time.time(), 'node': node,
-                   'action': action, 'target': target, 'sudo': False}
-            self._job = job
+            job = self._new_job(title, action, target, node)
         threading.Thread(target=self._run_job, args=(job, argv), daemon=True).start()
         return self.job_view(job)
+
+    def _new_job(self, title: str, action: str, target=None, node=None) -> dict:
+        self._job = {'id': self._job_counter, 'title': title, 'running': True,
+                     'code': None, 'lines': [], 'started': time.time(), 'node': node,
+                     'action': action, 'target': target, 'sudo': False}
+        return self._job
+
+    # ── surveillance ─────────────────────────────────────────────────────────
+
+    def surveillance(self) -> dict:
+        """What the Surveillance page shows: runumm surveillance watch says it
+        every few seconds, for as long as a page asks."""
+        self._watch_asked = time.time()
+        with self._lock:
+            if self._watch is None or self._watch.poll() is not None:
+                self._watched = {}
+                self._watch = subprocess.Popen(
+                    self.command('surveillance', 'watch'), cwd=str(self.folder), env=self.env(),
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **NO_WINDOW)
+                threading.Thread(target=self._read_watch, args=(self._watch,), daemon=True).start()
+        w = self._watched
+        return {'report': w.get('report'), 'why': w.get('why'),
+                'age': round(time.time() - w['at'], 1) if w.get('at') else None, 'job': self.job()}
+
+    def _read_watch(self, proc: subprocess.Popen) -> None:
+        said = ''
+        for raw in proc.stdout:
+            line = raw.decode('utf-8', errors='replace').strip()
+            try:
+                doc = json.loads(line) if line.startswith('{') else None
+            except ValueError:
+                doc = None
+            if doc is None:
+                said = line or said                # why it ended, if it does
+            elif 'error' in doc:
+                self._watched = {**self._watched, 'why': doc['error']}
+            else:
+                self._watched = {'report': doc, 'at': time.time(), 'why': None}
+            if time.time() - self._watch_asked > WATCH_FOR:
+                proc.stdin.close()                 # nobody is looking: it ends
+                break
+        proc.stdout.close()
+        proc.wait()
+        if said and not self._watched.get('report'):
+            self._watched = {'why': said}
+
+    def surveillance_do(self, do: str, agents=None, more=None) -> dict:
+        """on, off, choose (agents), controls, record or forget (more: camera,
+        and for record how, with, watched and also), as a job."""
+        def number(v):
+            if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 1 << 31:
+                raise ValueError('a camera is a number')
+            return str(v)
+        more = more or {}
+        words = {'on': ['start'], 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
+                 'record': ['record'], 'forget': ['forget']}.get(do)
+        if words is None:
+            raise ValueError(f"unknown action '{do}'")
+        if do == 'choose':
+            if not isinstance(agents, list) or not agents \
+                    or not all(isinstance(a, str) and AGENT_NAME.fullmatch(a) for a in agents):
+                raise ValueError('choose at least one agent')
+            words = words + agents
+        if do in ('record', 'forget'):
+            words = words + [number(more.get('camera'))]
+        if do == 'record':
+            how, also = more.get('how'), more.get('also')
+            if how not in ('itself', 'with', 'always', 'never') or not isinstance(also, list):
+                raise ValueError('say when to record it')
+            words += [how] + ([number(more.get('with'))] if how == 'with' else []) \
+                + (['watched'] if more.get('watched') else []) + ['also'] + ([number(n) for n in also] or ['none'])
+        with self._lock:
+            if self._job and self._job['running']:
+                raise RuntimeError(f"busy: {self._job['title']} is still running")
+            self._job_counter += 1
+            job = self._new_job('surveillance ' + ' '.join(words), 'surveillance-' + do)
+        threading.Thread(target=self._run_job, args=(job, self.command('surveillance', *words)),
+                         daemon=True).start()
+        return self.job_view(job)
+
+    def recordings(self) -> list:
+        """The newest recordings, from the recording viewer on this machine."""
+        from urllib.request import urlopen
+        url = ((self._watched.get('report') or {}).get('replay')) or ''
+        if not re.fullmatch(r'http://localhost:\d+/', url):
+            raise ValueError('the recording viewer is not running on this computer')
+        try:
+            with urlopen(url + 'recordings.json', timeout=12) as r:
+                got = json.loads(r.read())
+                # a camera that is always recorded would fill the list by itself
+                return ([x for x in got if x.get('cause') != 'always'] or got)[:RECENT]
+        except (OSError, ValueError):
+            raise ValueError('nothing that keeps recordings is answering')
 
     def manager_script(self) -> Path:
         own = self.folder / 'umm_manager.py'
@@ -1094,7 +1193,7 @@ def agent_options(text: str, system: str = sys.platform) -> List[str]:
     return words
 
 
-WINDOW = {'open': False}       # set once the Manager is in its own window
+WINDOW = {'open': False, 'main': None}       # set once the Manager is in its own window
 # closing the window while UMM runs: the page asks first (Cancel, leave it
 # running, or stop it); closed again while it asks, the window closes
 CLOSE = {'ok': False, 'asked': 0.0, 'now': None}
@@ -1128,7 +1227,7 @@ def close_answer(action: str) -> dict:
     threading.Timer(0.3, CLOSE['now']).start()     # the page gets its answer first
     return {'closing': True}
 # the console's pages, each in a window of its own once the Manager has one
-WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents',
+WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents', '/surveillance': 'UMM Surveillance',
              # the demos' own pages (the Agents page links them for their groups)
              '/chess': 'UMM Chess', '/tank': 'UMM Tank', '/conveyor': 'UMM Conveyor', '/feed': 'UMM Feeds'}
 # one agent's panel (the Agents page's Own window): the console's Agents page
@@ -1210,6 +1309,8 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     if path not in WEB_PAGES and not panel:
         raise ValueError(f"{path!r}: not one of the console's pages")
     title = f"UMM - {unquote(panel.group(1))}" if panel else WEB_PAGES[path]
+    if path == '/surveillance':                 # the Manager's own, which needs no console
+        return open_page(path, title, runumm.address.replace('/#', path + '#'))
     cs = console_state(runumm)
     if not cs['up']:
         raise ValueError(cs['why'])
@@ -1221,6 +1322,10 @@ def open_web(runumm: 'Runumm', path: str) -> dict:
     if host in ('', 'all', '*', '0.0.0.0', '127.0.0.1', '::1'):
         host = 'localhost'
     url = f"http://{'[' + host + ']' if ':' in host else host}:{port}{path}"
+    return open_page(path, title, url, panel)
+
+
+def open_page(path: str, title: str, url: str, panel=None) -> dict:
     if not WINDOW['open']:
         return {'window': False, 'url': url}
     import webview
@@ -1398,9 +1503,24 @@ def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     return 0
 
 
-def desktop_entry_path() -> Path:
+def open_app(folder: Path, name: str = 'Manager') -> None:
+    """Open UMM Manager (or Surveillance) as double-clicking it would."""
+    env = Runumm.env()
+    if sys.platform == 'win32':
+        subprocess.Popen(['cmd', '/c', str(folder / f'UMM {name} for Windows.cmd')], env=env, **NO_WINDOW)
+        return
+    app = folder / f'UMM {name} for Mac.app'
+    if sys.platform == 'darwin' and app.is_dir():
+        subprocess.Popen(['open', str(app)], env=env)
+        return
+    more = ['--surveillance'] if name == 'Surveillance' else []
+    subprocess.Popen(['/bin/sh', str(manager_script(folder)), *more], env=env, start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def desktop_entry_path(name: str = 'manager') -> Path:
     data = os.environ.get('XDG_DATA_HOME') or str(Path.home() / '.local' / 'share')
-    return Path(data) / 'applications' / 'umm-manager.desktop'
+    return Path(data) / 'applications' / f'umm-{name}.desktop'
 
 
 def manager_script(folder: Path) -> Path:
@@ -1411,11 +1531,14 @@ def desktop_quote(p: Path) -> str:
     return '"' + str(p).replace('\\', '\\\\').replace('"', '\\"') + '"'
 
 
-def desktop_entry(folder: Path) -> str:
-    icon = folder / 'umm_manager' / 'icon.png'
+def desktop_entry(folder: Path, surveillance: bool = False) -> str:
+    icon = folder / 'umm_manager' / ('surveillance.png' if surveillance else 'icon.png')
+    name, does = (('UMM Surveillance', 'Watch the cameras, and what they recorded') if surveillance
+                  else ('UMM Manager', 'Start, stop and look after UMM'))
+    more = ' --surveillance' if surveillance else ''
     return "\n".join([
-        '[Desktop Entry]', 'Type=Application', 'Name=UMM Manager',
-        'Comment=Start, stop and look after UMM', f'Exec={desktop_quote(manager_script(folder))}', f'Path={folder}',
+        '[Desktop Entry]', 'Type=Application', f'Name={name}',
+        f'Comment={does}', f'Exec={desktop_quote(manager_script(folder))}{more}', f'Path={folder}',
         *( [f'Icon={icon}'] if icon.exists() else [] ),
         'Terminal=false', 'Categories=Utility;Network;', ''])
 
@@ -1434,6 +1557,18 @@ def refresh_desktop(folder: Path) -> bool:
         return False
 
 
+def surveillance_desktop(folder: Path) -> None:
+    """Linux: UMM Surveillance in the applications menu, once it has been opened."""
+    path = desktop_entry_path('surveillance')
+    try:
+        if not path.exists():
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(desktop_entry(folder, True), encoding='utf-8')
+            path.chmod(0o755)
+    except OSError:
+        pass
+
+
 def install_desktop(folder: Path) -> int:
     """Linux: UMM Manager in the applications menu, for this folder."""
     path = desktop_entry_path()
@@ -1444,7 +1579,7 @@ def install_desktop(folder: Path) -> int:
     return 0
 
 
-def mac_identity() -> None:
+def mac_identity(name: str = 'UMM Manager', icon: str = 'icon.png') -> None:
     """macOS: the Manager's own name in the menu bar and icon in the Dock.  The
     program macOS sees running is Python, with Python's name and icon.  Before
     the window library is started: it makes the menu from this name."""
@@ -1455,11 +1590,11 @@ def mac_identity() -> None:
         bundle = NSBundle.mainBundle()
         for info in (bundle.localizedInfoDictionary(), bundle.infoDictionary()):
             if info:
-                info['CFBundleName'] = info['CFBundleDisplayName'] = 'UMM Manager'
-        icon = NSImage.alloc().initWithContentsOfFile_(
-            str(Path(__file__).resolve().parent / 'umm_manager' / 'icon.png'))
-        if icon is not None:
-            NSApplication.sharedApplication().setApplicationIconImage_(icon)
+                info['CFBundleName'] = info['CFBundleDisplayName'] = name
+        image = NSImage.alloc().initWithContentsOfFile_(
+            str(Path(__file__).resolve().parent / 'umm_manager' / icon))
+        if image is not None:
+            NSApplication.sharedApplication().setApplicationIconImage_(image)
     except Exception:
         pass                                 # a name and an icon are not worth a failure
 
@@ -1517,10 +1652,11 @@ def mac_agents_menu() -> None:
         pass                                 # the menu says none are open; the rest works
 
 
-def open_window(url: str, runumm: 'Runumm') -> bool:
+def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
-    when the window is closed."""
+    when the window is closed.  SURVEILLANCE: that page instead, on its own;
+    closing it asks nothing, as the cameras go on being recorded."""
     if not has_display():
         return False
     if sys.platform.startswith('linux'):
@@ -1532,8 +1668,10 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
         import webview
     except Exception:
         return False
-    window = webview.create_window('UMM Manager', url, width=1180, height=800,
-                                   min_size=(760, 520), text_select=True)
+    window = webview.create_window('UMM Surveillance' if surveillance else 'UMM Manager', url,
+                                   width=1180, height=860 if surveillance else 800,
+                                   min_size=(520 if surveillance else 760, 520), text_select=True)
+    WINDOW['main'] = window
 
     def close_now():
         for w in list(WEB_WINDOWS.values()):     # the console's windows go too
@@ -1550,7 +1688,10 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
             pass
     CLOSE['now'] = close_now
     try:
-        window.events.closing += lambda: window_closing(runumm, ask)
+        if surveillance:
+            window.events.closing += lambda: True
+        else:
+            window.events.closing += lambda: window_closing(runumm, ask)
     except Exception:
         pass
 
@@ -1591,6 +1732,7 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
                          MenuSeparator(),
                          MenuAction('Add from library...', page('library')),
                          MenuSeparator(),
+                         MenuAction('Surveillance', page('web:/surveillance')),
                          MenuAction('Open the console', console())]),
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
@@ -1607,6 +1749,9 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
         ]
         if sys.platform == 'darwin':         # filled by mac_agents_menu
             menu.insert(2, Menu(AGENTS_MENU, [MenuAction('No agent windows open', lambda: None)]))
+        if surveillance:                     # the rest are the Manager's
+            menu = [Menu('UMM', [MenuAction('Open the UMM Manager', lambda: open_app(runumm.folder)),
+                                 MenuAction('Reload', in_front('location.reload()'))])]
     except Exception:
         menu = None
     WINDOW['open'] = True
@@ -1618,8 +1763,11 @@ def open_window(url: str, runumm: 'Runumm') -> bool:
         opts = {'private_mode': False, 'storage_path': str(store)}
     except OSError:
         opts = {}
-    mac_identity()
-    mac_agents_menu()
+    if surveillance:
+        mac_identity('UMM Surveillance', 'surveillance.png')
+    else:
+        mac_identity()
+        mac_agents_menu()
     try:
         webview.start(menu=menu, **opts) if menu else webview.start(**opts)
     except TypeError:                      # an older pywebview
@@ -1633,7 +1781,7 @@ def code_stamp() -> str:
     """This Manager's code: changed by an update, so an older Manager still
     running (a browser tab closed does not end it) is not the one shown."""
     parts = []
-    for path in (Path(__file__).resolve(), PAGE):
+    for path in (Path(__file__).resolve(), PAGE, SURVEILLANCE_PAGE):
         try:
             st = path.stat()
             parts.append(f"{st.st_size}:{int(st.st_mtime)}")
@@ -1642,35 +1790,58 @@ def code_stamp() -> str:
     return '/'.join(parts)
 
 
-def manager_note(folder: Path) -> Optional[dict]:
+def ask_manager(d: dict, path: str, post: bool = False):
+    """Ask a Manager, from its note, over HTTP: its answer, or None."""
+    import http.client
+    c = http.client.HTTPConnection('127.0.0.1', int(d['port']), timeout=3)
+    try:
+        c.request('POST' if post else 'GET', path, body='{}' if post else None,
+                  headers={'Host': f"127.0.0.1:{d['port']}", 'X-UMM-Token': d['token']})
+        r = c.getresponse()
+        return json.loads(r.read()) if r.status == 200 else None
+    except (OSError, ValueError, http.client.HTTPException):
+        return None
+    finally:
+        c.close()
+
+
+def come_forward() -> dict:
+    """The window, in front of the others; False with none (it is in a browser)."""
+    w = WINDOW['main']
+    if not WINDOW['open'] or w is None:
+        return {'window': False}
+    try:
+        w.restore()
+        w.show()
+    except Exception:
+        return {'window': False}
+    return {'window': True}
+
+
+# UMM Surveillance has a note of its own: it and the Manager can both be open
+def manager_note(folder: Path, name: str = 'manager') -> Optional[dict]:
     """The note of a Manager running for this folder that answers, if any."""
-    note = folder / '.pids' / 'manager.json'
+    note = folder / '.pids' / f'{name}.json'
     try:
         d = json.loads(note.read_text(encoding='utf-8'))
-        import http.client
-        c = http.client.HTTPConnection('127.0.0.1', int(d['port']), timeout=2)
-        try:
-            c.request('GET', '/api/job', headers={'Host': f"127.0.0.1:{d['port']}",
-                                                  'X-UMM-Token': d['token']})
-            if c.getresponse().status == 200:
-                return d
-        finally:
-            c.close()
+        if ask_manager(d, '/api/job') is not None:
+            return d
     except Exception:
         pass
     return None
 
 
-def running_manager(folder: Path) -> Optional[str]:
+def running_manager(folder: Path, name: str = 'manager') -> Optional[str]:
     """The address of a Manager already running for this folder, if any."""
-    d = manager_note(folder)
-    return f"http://127.0.0.1:{d['port']}/#token={d['token']}" if d else None
+    d = manager_note(folder, name)
+    page = 'surveillance' if name == 'surveillance' else ''
+    return f"http://127.0.0.1:{d['port']}/{page}#token={d['token']}" if d else None
 
 
-def end_older_manager(folder: Path, wait: float = 6.0) -> bool:
+def end_older_manager(folder: Path, wait: float = 6.0, name: str = 'manager') -> bool:
     """A Manager running for this folder with older code than this one is
     ended, so the new code is what opens.  True if one was ended."""
-    d = manager_note(folder)
+    d = manager_note(folder, name)
     if not d or d.get('code') == code_stamp() or not isinstance(d.get('pid'), int):
         return False
     if d['pid'] == os.getpid():
@@ -1681,15 +1852,15 @@ def end_older_manager(folder: Path, wait: float = 6.0) -> bool:
     except OSError:
         return False
     until = time.time() + wait
-    while time.time() < until and manager_note(folder):
+    while time.time() < until and manager_note(folder, name):
         time.sleep(0.2)
     return True
 
 
-def note_manager(folder: Path, port: int, token: str) -> Path:
+def note_manager(folder: Path, port: int, token: str, name: str = 'manager') -> Path:
     pids = folder / '.pids'
     pids.mkdir(exist_ok=True)
-    note = pids / 'manager.json'
+    note = pids / f'{name}.json'
     fd = os.open(str(note), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, 'w') as f:
         json.dump({'pid': os.getpid(), 'port': port, 'token': token, 'code': code_stamp()}, f)
@@ -1799,8 +1970,8 @@ class Handler(BaseHTTPRequestHandler):
         gio, which asks with HEAD first and opens nothing if that fails."""
         if not self._host_ok():
             self._json(403, {'error': 'wrong host'})
-        elif urlsplit(self.path).path == '/':
-            self._send(200, PAGE.read_bytes(), 'text/html; charset=utf-8')
+        elif urlsplit(self.path).path in PAGES:
+            self._send(200, PAGES[urlsplit(self.path).path].read_bytes(), 'text/html; charset=utf-8')
         else:
             self._json(404, {'error': 'not found'})
 
@@ -1810,8 +1981,12 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         q = parse_qs(url.query)
         try:
-            if url.path == '/':
-                self._send(200, PAGE.read_bytes(), 'text/html; charset=utf-8')
+            if url.path in PAGES:
+                self._send(200, PAGES[url.path].read_bytes(), 'text/html; charset=utf-8')
+            elif url.path == '/api/surveillance':
+                self._json(200, self.runumm.surveillance())
+            elif url.path == '/api/recordings':
+                self._json(200, {'recordings': self.runumm.recordings()})
             elif url.path == '/api/status':
                 self._json(200, self.runumm.status())
             elif url.path == '/api/console':
@@ -2047,6 +2222,9 @@ POST_NOW = {
     '/api/file': lambda rn, body: rn.save_file(str(body.get('name') or ''), body.get('text'),
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
+    '/api/surveillance': lambda rn, body: {'job': rn.surveillance_do(str(body.get('do')), body.get('agents'), body)},
+    '/api/open-manager': lambda rn, body: open_app(rn.folder) or {'opening': True},
+    '/api/front': lambda rn, body: come_forward(),
     '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),
     '/api/close-web': lambda rn, body: close_web(str(body.get('path') or '')),
     '/api/library-add': lambda rn, body: rn.library_add(str(body.get('upload') or ''),
@@ -2068,6 +2246,7 @@ def make_server(folder: Path, port: int = 0, python: Optional[str] = None,
     H.runumm = Runumm(folder, python, config)
     H.token = token
     H.port = srv.server_address[1]
+    H.runumm.address = f'http://127.0.0.1:{H.port}/#token={token}'
     srv.RequestHandlerClass = H
     return srv, token
 
@@ -2083,6 +2262,8 @@ def main() -> None:
                    help='Open in the browser even when the window (pywebview) is installed')
     p.add_argument('--terminal', action='store_true',
                    help='macOS: run in this terminal, not as UMM Manager for Mac.app')
+    p.add_argument('--surveillance', action='store_true',
+                   help='UMM Surveillance: the cameras, their recordings, on and off')
     p.add_argument('--install-window', action='store_true',
                    help="Install pywebview into the folder's .venv, for a window of its own")
     p.add_argument('--install-desktop', action='store_true',
@@ -2102,26 +2283,31 @@ def main() -> None:
         sys.exit(install_desktop(folder))
     if sys.platform.startswith('linux'):
         refresh_desktop(folder)
-    if end_older_manager(folder):
-        print("Closed the UMM Manager that was running here: it was an older version.",
+        if args.surveillance and has_display():
+            surveillance_desktop(folder)
+    name, title = (('surveillance', 'UMM Surveillance') if args.surveillance
+                   else ('manager', 'UMM Manager'))
+    if end_older_manager(folder, name=name):
+        print(f"Closed the {title} that was running here: it was an older version.",
               flush=True)
-    other = running_manager(folder)
+    other = running_manager(folder, name)
     if other:
-        print(f"UMM Manager is already open for {folder}:\n  {other}", flush=True)
-        if not args.no_browser:
+        print(f"{title} is already open for {folder}:\n  {other}", flush=True)
+        if not args.no_browser and not (ask_manager(manager_note(folder, name) or {'port': 0, 'token': ''},
+                                                    '/api/front', post=True) or {}).get('window'):
             open_in_browser(other)
         return
     srv, token = make_server(folder, args.port, config=args.config)
-    url = f"http://127.0.0.1:{srv.server_address[1]}/#token={token}"
-    note = note_manager(folder, srv.server_address[1], token)
-    print(f"UMM Manager for {folder}")
+    url = f"http://127.0.0.1:{srv.server_address[1]}/{'surveillance' if args.surveillance else ''}#token={token}"
+    note = note_manager(folder, srv.server_address[1], token, name)
+    print(f"{title} for {folder}")
     print(f"  {url}")
     print("  (only this machine can open it; closing it stops the Manager, not UMM)", flush=True)
     try:
         if not args.no_browser and not args.browser:
             threading.Thread(target=srv.serve_forever, daemon=True).start()
             try:
-                windowed = open_window(url, srv.RequestHandlerClass.runumm)
+                windowed = open_window(url, srv.RequestHandlerClass.runumm, args.surveillance)
             except Exception as exc:          # no GUI to be had: the browser it is
                 print(f"  (no window: {exc})", flush=True)
                 windowed = WINDOW['open'] = False
@@ -2133,7 +2319,7 @@ def main() -> None:
             threading.Timer(0.5, open_in_browser, args=(url,)).start()
         srv.serve_forever()
     except KeyboardInterrupt:
-        print("\nUMM Manager stopped (UMM itself is left as it was).")
+        print(f"\n{title} stopped (UMM itself is left as it was).")
     finally:
         srv.shutdown() if WINDOW['open'] else None
         try:

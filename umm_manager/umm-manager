@@ -50,8 +50,10 @@ fi
 # is left holding it.  Not over SSH, not with options, not without the app window, and
 # not if macOS would refuse the app because it is marked as downloaded.  The app
 # itself runs this script with no terminal, and goes straight on.
-APP="$DIR/UMM Manager for Mac.app"
-if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "$(uname -s)" = Darwin ] \
+NAME=Manager TYPED=manager
+if [ "$*" = --surveillance ]; then NAME=Surveillance TYPED="surveillance open"; fi
+APP="$DIR/UMM $NAME for Mac.app"
+if { [ $# -eq 0 ] || [ $NAME = Surveillance ]; } && [ -t 0 ] && [ -t 1 ] && [ "$(uname -s)" = Darwin ] \
         && [ -z "$SSH_CONNECTION" ] && [ -d "$APP" ] \
         && ! xattr -p com.apple.quarantine "$APP" >/dev/null 2>&1 \
         && "$PYTHON" -c 'import webview' >/dev/null 2>&1; then
@@ -61,10 +63,11 @@ if [ $# -eq 0 ] && [ -t 0 ] && [ -t 1 ] && [ "$(uname -s)" = Darwin ] \
         eval "set -- \"\$@\" --env \"$v=\$$v\""
     done
     if open "$@" "$APP" 2>/dev/null; then
-        echo "UMM Manager is open. (To run it in this terminal: ./runumm manager --terminal)"
+        echo "UMM $NAME is open. (To run it in this terminal: ./runumm $TYPED --terminal)"
         exit 0
     fi
     set --                                # it did not open: run it here
+    if [ $NAME = Surveillance ]; then set -- --surveillance; fi
 fi
 
 exec "$PYTHON" "$DIR/umm_manager.py" "$@"

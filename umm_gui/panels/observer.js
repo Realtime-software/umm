@@ -18,6 +18,7 @@
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : 'Observer')}<br><code>mtype ${M}</code></p></div>`));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
       let doc = {watches: [], cameras: []}, on = true, cur = null, view = null, draft = null;
+      let first = Number(new URLSearchParams(location.search).get('camera')) || null;
       const levels = new Map(), active = new Set();
       const q = v => '"' + String(v).replace(/"/g, '%22') + '"';
       const key = (cam, cause, area) => `${cam}|${cause}|${area}`;
@@ -48,6 +49,7 @@
 
       // a camera's own watches, or if it has none, everyone's
       function watches(cause) {
+        if ((doc.ignored || []).includes(cur)) return [];
         const all = doc.watches.filter(w => w.cause === cause), own = all.filter(w => w.camera === cur);
         return own.length ? own : all.filter(w => w.camera === null);
       }
@@ -245,7 +247,8 @@
         micText(); trouble();
         const c = doc.cameras.find(c => c.camera === cur);
         S('.about').textContent = c ? `${c.state === 'live' ? `${c.width}×${c.height}, ${c.codec === 'h264' ? 'H.264' : 'JPEG'}, ${c.sound ? 'with sound' : 'no sound'}`
-          : c.state === 'lost' ? 'Lost: nothing is coming from it' : 'Off'}` : '';
+          : c.state === 'lost' ? 'Lost: nothing is coming from it' : 'Off'}`
+          + ((doc.ignored || []).includes(cur) ? '. Left out: it is recorded some other way, so it is not watched for anything (UMM Surveillance, Settings, When to record)' : '') : '';
       }
       ctx.subscribe(M, 106, [], msg => {
         on = msg.get('Char', META.state) !== 'off';
@@ -254,6 +257,8 @@
         S('.go').disabled = on; S('.stop').disabled = !on;
         S('.go').textContent = on ? 'Running' : 'Start'; S('.go').classList.toggle('p', !on);
         S('.note').textContent = [doc.note, doc.dropped ? `${doc.dropped} skipped: this machine is not keeping up` : ''].filter(Boolean).join('. ');
+        // the camera the page was opened for (UMM Surveillance's Settings), once
+        if (first !== null && doc.cameras.some(c => c.camera === first)) { cur = first; first = null; }
         if (!doc.cameras.some(c => c.camera === cur)) cur = (doc.cameras.find(c => c.state === 'live') || doc.cameras[0] || {camera: null}).camera;
         S('#oc').innerHTML = doc.cameras.map(c => `<option value="${esc(c.camera)}"${c.camera === cur ? ' selected' : ''}>Camera ${esc(c.camera)}</option>`).join('')
           || '<option>none yet</option>';

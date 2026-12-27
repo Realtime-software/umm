@@ -12,11 +12,14 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(ROOT / 'tests'))
 
 import umm_ctl  # noqa: E402
+from umm.core.tlv import TLV, TLV_STRING  # noqa: E402
 from umm.core.meta import INT_META_INDEX  # noqa: E402
 from media.camera import common as C  # noqa: E402
 from media.camera.common import fields, INT, CHAR  # noqa: E402
@@ -254,6 +257,78 @@ class CameraTest(unittest.TestCase):
         self.assertEqual(K.qscale(100), 2)
         self.assertEqual(K.qscale(1), 31)
         self.assertTrue(2 < K.qscale(75) < 31)
+
+
+class StuckTest(unittest.TestCase):
+    """A camera stuck inside FFmpeg holds on for ever: the agent starts afresh,
+    as the same process, and carries on."""
+
+    def test_only_one_that_never_lets_go(self):
+        cam = K.Camera(FakeAgent(), C.MT_CAMERA, quiet=True, make_source=FakeSource, make_encoder=FakeJpeg)
+        renewed = []
+        cam.renew = renewed.append
+        cam.start({'device': 'test', 'fps': 7})
+        src = FakeSource.made[-1]
+        src.thread = SimpleNamespace(is_alive=lambda: True)
+        cam.opened_at -= K.OPEN_WAIT + 1
+        cam.tick()
+        self.assertEqual(renewed, [])                   # it has a moment to let go
+        cam.leaving = [(s, t - K.STUCK_WAIT - 1) for s, t in cam.leaving]
+        cam.tick()
+        self.assertEqual(renewed[0]['settings']['fps'], 7)
+        self.assertGreater(renewed[0]['again_at'], 0)   # it is to be tried again
+        self.assertIn('no picture', renewed[0]['note'])
+        src.thread = SimpleNamespace(is_alive=lambda: False)
+        cam.tick()
+        self.assertEqual((len(renewed), cam.leaving), (1, []))
+
+    @unittest.skipIf(sys.platform == 'win32', 'there it would be another process')
+    def test_the_real_agent_carries_on(self):
+        import subprocess
+        import tempfile
+        from router_procs import free_port, wait_until
+        from test_ruby_agent import wait_listening
+        from umm.agent import UMMAgent
+        port = free_port()
+        with tempfile.TemporaryDirectory() as d:
+            prog, tries, log = Path(d) / 'cam.py', Path(d) / 'tries', Path(d) / 'log'
+            prog.write_text(f"""
+import os, sys, time
+sys.path.insert(0, {str(ROOT)!r})
+from media.camera import camera as K
+K.OPEN_WAIT, K.STUCK_WAIT, K.AGAIN = 2.0, 0.5, 1.0
+real = K.Source.open
+def stuck(self, av):
+    first = not os.path.exists({str(tries)!r})
+    open({str(tries)!r}, 'a').write('%d ' % os.getpid())
+    while first:
+        time.sleep(0.05)
+    return real(self, av)
+K.Source.open = stuck
+K.main()
+""")
+            router = subprocess.Popen([sys.executable, '-m', 'umm.router', '--port', str(port)],
+                                      cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: (router.kill(), router.wait()))
+            self.assertTrue(wait_listening(port))
+            with open(log, 'wb') as out:
+                cam = subprocess.Popen([sys.executable, str(prog), '--router', '127.0.0.1', '--port',
+                                        str(port), '--name', 'Camera'], cwd=ROOT, stdout=out,
+                                       stderr=subprocess.STDOUT)
+            self.addCleanup(lambda: (cam.kill(), cam.wait()))
+            self.assertTrue(wait_until(lambda: 'ready' in log.read_text(), 20))
+            agent, widths = UMMAgent(host='127.0.0.1', port=port, process_name='Test'), []
+            self.assertTrue(agent.connect())
+            self.addCleanup(agent.disconnect)
+            agent.register(mtype=C.MT_CAMERA, subtype=C.FRAME,
+                           callback=lambda m: widths.append(fields(m)[('Int', C.META_WIDTH)]))
+            agent.send(C.MT_CAMERA, C.START, [TLV(type_id=TLV_STRING, meta=C.META_DEVICE,
+                                                  value=b'test')])
+            self.assertTrue(wait_until(lambda: len(widths) > 3, 25), log.read_text())
+            self.assertIn('starting afresh', log.read_text())
+            self.assertEqual(tries.read_text().split(), [str(cam.pid)] * 2)     # the same process
+            cam.terminate()                                 # and it still ends when told
+            self.assertEqual(cam.wait(10), 0)
 
 
 class SeveralCamerasTest(unittest.TestCase):
@@ -629,6 +704,26 @@ class ViewerTest(unittest.TestCase):
         self.assertEqual((c['codec'], c['mime'], c['seq'], c['picture']),
                          ('h264', 'avc1.64001F', 3, False))
 
+    def test_asking_for_what_is_new(self):
+        """For several cameras on one page: nothing is kept open."""
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        seg = lambda n, init: v.on_segment(msg(C.segment_tlvs(              # noqa: E731
+            1, n, 1.0 * n, 1000, 640, 360, 'avc1.64001F', init, b'V%d' % n)))
+        seg(1, b'I1')
+        feed = v.feeds[1]
+        first, upto = v.newer(feed, 0)
+        self.assertEqual(first, b'I1V1')
+        self.assertEqual(v.newer(feed, upto), (b'', upto))
+        seg(2, b'I1')
+        seg(3, b'I1')
+        self.assertEqual(v.newer(feed, upto), (b'V2V3', upto + 2))
+        seg(4, b'I2')                                  # another size: start again
+        self.assertIsNone(v.newer(feed, upto + 2))
+        self.assertEqual(v.newer(feed, 0), (b'I2V4', upto + 3))
+        self.assertEqual(v.newer(feed, upto + 3), (b'', upto + 3))
+        self.assertIsNone(v.newer(feed, upto + 99))    # from before this viewer started
+        self.assertIsNone(v.newer(feed, 5))
+
     def test_slow_browser_gets_the_newest(self):
         import queue
         v = V.Viewer(SimpleNamespace(only=None, quiet=True))
@@ -638,6 +733,30 @@ class ViewerTest(unittest.TestCase):
         for i in range(2, 6):
             v.on_frame(msg(C.frame_tlvs(1, i, float(i), 640, 360, 'jpeg', bytes([i]))))
         self.assertEqual([q.get_nowait(), q.get_nowait()], [b'\x04', b'\x05'])
+
+    def test_only_this_computers_pages_may_read_it(self):
+        """Not whatever other site is open in the browser."""
+        import urllib.request
+        made = []
+        real = V.ThreadingHTTPServer
+
+        def server(address, handler):
+            made.append(real(('127.0.0.1', 0), handler))
+            return made[0]
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True, http=1, http_host='127.0.0.1'))
+        with mock.patch.object(V, 'ThreadingHTTPServer', server):
+            v.serve()
+        self.addCleanup(made[0].server_close)
+        self.addCleanup(made[0].shutdown)
+        url = f'http://127.0.0.1:{made[0].server_address[1]}/status'
+
+        def allowed(origin):
+            with urllib.request.urlopen(urllib.request.Request(url, headers={'Origin': origin}), timeout=5) as r:
+                return r.headers.get('Access-Control-Allow-Origin')
+        for good in ('http://localhost:8765', 'http://127.0.0.1:52817'):
+            self.assertEqual(allowed(good), good)
+        for bad in ('https://example.com', 'http://localhost.example.com', 'null'):
+            self.assertIsNone(allowed(bad))
 
 
 class CameraConfigTest(unittest.TestCase):

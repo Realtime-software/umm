@@ -68,9 +68,10 @@ extern "C" {
 
 /* Largest TData value accepted on the wire — must match MAX_MSG_SIZE in
  * umm/core/messages.py.  A peer that declares more is disconnected: the
- * length cannot be trusted, so the stream cannot be resynchronised.  A
- * message larger than the receiver's buffer (UMM_MAX_BUFF_SIZE) but within
- * this limit is read and discarded whole, and the connection stays up. */
+ * length cannot be trusted, so the stream cannot be resynchronised.  The
+ * router carries anything up to this limit.  An agent has a smaller buffer
+ * (UMM_MAX_BUFF_SIZE, small enough for a microcontroller): it reads and
+ * discards a message larger than that whole, and stays connected. */
 #define UMM_MAX_MSG_SIZE      (1024 * 1024)
 #define UMM_MAX_NAME_LEN        64
 #define UMM_DEFAULT_PORT      5300

@@ -214,7 +214,8 @@ let configured = [];             // the agents in the confs (the server reads th
 const QUERY = new URLSearchParams(location.search);
 const EMBED = QUERY.get('embed') === '1';
 let want = QUERY.get('agent') ? {name: QUERY.get('agent'), mtype: Number(QUERY.get('mtype')) || null,
-                                        node: QUERY.get('node') || ''} : null;
+                                        node: QUERY.get('node') || '',
+                                        id: Number(QUERY.get('id')) || null} : null;   // id: that one of several (cameras)
 let shownStopped = null;         // the stopped agent whose page is shown
 let parentOrigin = null;         // the UMM Manager's, when it shows this page
 if (EMBED) {
@@ -363,7 +364,7 @@ function runningAs(c) {
 function pickWanted() {
   const c = confOf(want.name) || {name: want.name, display_name: want.name, mtype: want.mtype};
   if (want.mtype) c.mtype = want.mtype;
-  const a = runningAs(c);
+  const a = (want.id && agents.find(x => x.attach_id === want.id && (!want.mtype || x.mtype === want.mtype))) || runningAs(c);
   if (a) {
     // its mtype, for when it has stopped (the confs may leave it to its module)
     try { if (a.mtype > 0) localStorage.setItem('ummMtype:' + c.name, String(a.mtype)); } catch (e) {}
@@ -539,7 +540,12 @@ function subtypeName(mt, st) {
 }
 // "Radio,AudioChunk,7" for 5500,101 on channel 7; numbers where there is no name
 function typeText(mt, st, ch) {
-  const m = mtypeName(mt), s = st === null || st === undefined || Number(st) === 0 ? null : subtypeName(mt, st);
+  let m = mtypeName(mt);
+  // what an agent calls itself may be the name of another type: every state
+  // machine is an FSM, and FSM is UMM's own service 5
+  if (m && mtypeNumber(m) !== Number(mt)) m = null;
+  const s = st === null || st === undefined || Number(st) === 0 ? null
+    : m ? subtypeName(mt, st) : typeNames.subtypes[`${mt},${st}`];      // "5526,Set" is read by nobody
   const sub = st === null || st === undefined ? '' : `,${s || st}`;
   return `${m || mt}${sub}` + (ch !== undefined && ch !== null && Number(ch) !== 1 ? `,${ch}` : '');
 }

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleDisplayName</key>
+	<string>UMM Surveillance</string>
+	<key>CFBundleExecutable</key>
+	<string>UMM Surveillance</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>CFBundleIdentifier</key>
+	<string>net.braham.umm.surveillance</string>
+	<key>CFBundleName</key>
+	<string>UMM Surveillance</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.13</string>
+	<key>NSCameraUsageDescription</key>
+	<string>UMM's camera agent sends what the camera sees as messages, when surveillance is on.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>UMM Surveillance runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>UMM Surveillance runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>UMM Surveillance runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>UMM's agents exchange messages with UMM on your other computers.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>UMM's microphone agent listens or records, and a camera's sound is recorded, when you turn that on.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>UMM Surveillance runs UMM from the folder it is in, and keeps its log there.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>UMM Surveillance runs UMM from the folder it is in, and keeps its log there.</string>
+</dict>
+</plist>

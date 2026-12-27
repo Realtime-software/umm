@@ -50,7 +50,7 @@
  <div id="stage" tabindex="0" role="group" aria-label="Recordings: up and down arrows go earlier and later, Enter plays"><div id="empty">Looking for recordings&hellip;</div></div>
  <div id="side"><button id="up" title="Earlier (up arrow)">&#9650; Earlier</button><div id="line"></div>
   <button id="down" title="Later (down arrow)">&#9660; Later</button>
-  <div class="key"><div class="movement"><i></i>Movement</div><div class="sound"><i></i>Sound</div><div class="hand"><i></i>By hand</div></div></div>
+  <div class="key"><div class="movement"><i></i>Movement</div><div class="sound"><i></i>Sound</div><div class="hand"><i></i>Other</div></div></div>
 </div>
 <div class="bar" id="foot"><span id="cap" aria-live="polite"></span><button id="play">Play</button><a id="save" href="#" download>Save</a></div>
 <table id="table" hidden><thead><tr><th>Time</th><th>Camera</th><th>Recorded for</th><th class="n">Length</th><th class="n">Size</th><th></th></tr></thead><tbody id="list"></tbody></table>
@@ -58,14 +58,16 @@
 const $=id=>document.getElementById(id), stage=$('stage'), MS=window.ManagedMediaSource||window.MediaSource, DEEP=6;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // all: every recording, newest first; seen: those of the camera chosen; cur: the key of the one in front
-let all=[], seen=[], cur=null, playing=null, gen=0, loaded=false;
+// ?key=K: that one in front; and &play plays it
+const asked=new URLSearchParams(location.search);
+let all=[], seen=[], cur=asked.get('key'), playing=null, gen=0, loaded=false, first=asked.has('play');
 const cards=new Map();
 async function get(url){const r=await fetch(url); if(r.ok)return r;
  let why='It could not be read.'; try{why=(await r.json()).error||why;}catch(e){} throw new Error(why);}
 const say=(t,bad)=>{$('note').textContent=t; $('note').className=bad?'bad':'';};
 const len=ms=>{const s=Math.round(ms/1000); return Math.floor(s/60)+':'+String(s%60).padStart(2,'0');};
 const kind=x=>['movement','sound'].includes(x.cause)?x.cause:'hand';
-const why=x=>x.cause==='movement'?'Movement'+(x.area&&x.area!=='picture'?' in '+x.area:''):x.cause==='sound'?'Sound':x.cause==='hand'?'By hand':x.cause||'Recorded';
+const why=x=>x.cause==='movement'?'Movement'+(x.area&&x.area!=='picture'?' in '+x.area:''):x.cause==='sound'?'Sound':x.cause==='hand'?'By hand':x.cause==='always'?'Always recorded':String(x.cause||'').startsWith('with camera ')?'With'+x.cause.slice(4):x.cause||'Recorded';
 const END={lost:'camera lost',off:'camera turned off',long:'goes on in the next',changed:'camera changed'};
 const dayOf=x=>{const d=new Date(x.start*1000); return new Date(d.getFullYear(),d.getMonth(),d.getDate()).getTime();};
 const time=x=>new Date(x.start*1000).toLocaleTimeString();
@@ -138,7 +140,8 @@ async function load(quiet){if(!quiet)say('Looking\u2026');
  all=got; if(newest)cur=null;
  const c=$('cam').value, cams=[...new Set(all.map(x=>x.camera))].sort((a,b)=>a-b);
  $('cam').innerHTML='<option value="">every camera</option>'+cams.map(n=>'<option'+(String(n)===c?' selected':'')+'>'+n+'</option>').join('');
- choose();}
+ choose();
+ if(first){first=false; if(cur===asked.get('key'))play();}}
 
 function show(list){$('table').hidden=!list; $('travel').hidden=$('foot').hidden=list; $('asList').setAttribute('aria-pressed',list); $('asTravel').setAttribute('aria-pressed',!list); if(list)stop();}
 $('asList').onclick=()=>show(true); $('asTravel').onclick=()=>show(false);
@@ -198,7 +201,7 @@ async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.
     if($('note').className)say('');
    }catch(e){if(g===gen)say(e.message||'It could not be read.',true); await new Promise(ok=>setTimeout(ok,2000));}
    busy=false;},200);
-  v.play().catch(()=>{});
+  v.play().catch(e=>{if(e.name==='NotAllowedError'){v.muted=true; v.play().catch(()=>{});}});   // not clicked yet: silently
  },{once:true});}
 new ResizeObserver(()=>{const i=at(); for(const [k,el] of cards)place(el,seen.findIndex(x=>x.key===k)-i);}).observe(stage);
 draw(); load(); setInterval(()=>{if(!playing&&!document.hidden)load(true);},20000);

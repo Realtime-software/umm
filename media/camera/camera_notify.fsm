@@ -1,14 +1,14 @@
 # camera_notify.fsm - tells someone when the observer reports something on a
 # camera: by email, phone notification, text or call.  It only decides when and
 # what; the notify agent sends it, to the people in notify.local.conf and in
-# the way that says.  One state machine for each camera, as for
-# camera_control.fsm.
+# the way that says.  It is for every camera, or for one.
 #
 # Change these on its tab, or by message:
 #   CameraNotify,Set Char[name] "who" Char[value] "me"
 # A [startup.camera-notify] in umm.local.conf keeps them.
 
-SET camera 1                      # Which camera
+SET camera ""                     # Which camera
+EACH camera Int[index]            # empty: every one, each with a state of its own
 SET cause off both movement sound     # Act on the Observer's reports of
 SET area ""                           # Only movement reported in this area (empty: anywhere)
 SET who "me"                      # Who to tell (a name in notify.local.conf)
@@ -31,7 +31,7 @@ STATE READY
         SND_MSG Timer,Request Char[name] "camera-$camera/notify" UTime $again Int 1 Msg{CameraNotify,TimeUp Int[index] $camera}
 
 # TOLD: it says nothing more for a while, so a busy scene does not send
-# message after message.  Turned off, it stops waiting and starts again.
+# message after message; another camera still can.  Turned off, it stops waiting and starts again.
 STATE TOLD
     ON_STOP
         SND_MSG Timer,Cancel Char[name] "camera-$camera/notify"

@@ -18,6 +18,7 @@ save them, look for movement, or send one on when something happens.
 | (umm/modules/database.py) | 5515 CameraDatabase | Keeps them in a database, instead or as well (group recording-database) |
 | camera_alarm.fsm (umm/modules/fsm.py) | 5519 CameraAlarm | Sounds an alarm or speaks, from what the observer says (groups camera-alarm and surveillance; off until you choose) |
 | camera_notify.fsm (umm/modules/fsm.py) | 5520 CameraNotify | Tells someone by email, phone notification, text or call (groups camera-notify and surveillance; off until you choose) |
+| camera_down.fsm (umm/modules/fsm.py) | 5521 CameraDown | Tells someone, or sounds an alarm, when a camera stops working (group surveillance; off until you choose) |
 | camera_control.fsm (umm/modules/fsm.py) | 5516 CameraControl | Tells the recorder when, from what the observer says (group surveillance) |
 | viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page |
 | recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
@@ -103,9 +104,10 @@ A tab's buttons are for its own camera only, and the tab lists the others.  An
 agent's startup lines are for that agent only: `several = yes` in its section
 has the supervisor add the Char[to].
 
-One observer, recorder and viewer serve them all.  CameraControl, CameraAlarm
-and CameraNotify each follow one camera: umm.conf says how to add another of
-each.
+One observer, recorder and viewer serve them all, and so do CameraAlarm,
+CameraNotify and CameraDown, which can also be set to one camera only.  CameraControl follows
+one camera: runumm surveillance adds one for each, and umm.conf says how to do
+it by hand.
 
 
 ## JPEG or H.264
@@ -146,8 +148,10 @@ seconds, then 6, up to once a minute, until it works or you press Stop.
 
 If a camera sends no picture within 20 seconds of Start (it is stuck, or
 another app has it), the camera agent gives up, says so in CameraState's
-note, and goes back to off.  Unplug the camera and plug it in again; if it
-still sticks, restart the camera agent.
+note, and goes back to off.  A stuck camera can't be let go from inside a
+program, so on a Mac or Linux the agent then starts itself afresh, with its
+settings, and tries again.  If it goes on, unplug the camera and plug it in
+again, and check that no other app has it; on Windows, restart the agent.
 
 On a Mac, macOS lets the camera agent use the camera only if the app that
 started UMM may (System Settings, Privacy & Security, Camera): start the
@@ -191,6 +195,11 @@ their consent, even where filming them is not: check before leaving it on.
     http://localhost:8910/                 every camera; choose one on the page
     http://localhost:8910/?camera=2        camera 2
     http://localhost:8910/?camera=v1       video 1 (media/video)
+    http://localhost:8910/?embed&mute&share&camera=2
+                                           one of several on a page of yours:
+                                           only the picture, silent until its
+                                           button is pressed, and holding no
+                                           connection open (a browser allows six)
     http://localhost:8910/frame.jpg        the latest JPEG picture
     http://localhost:8910/status           what it has, as JSON
 
@@ -224,6 +233,11 @@ and the sound of every camera; the tab writes the lines to keep yours.
 | 113 Ended | It has stayed below the trigger for Int[countdown] seconds: also the highest Int[level], Int[duration-ms] and Char[why] |
 | 111 Level | The highest level of each second (Int[every] ms in Settings; 0 for none) |
 | 114 Lost, 115 Back | A camera failed, or nothing came from it for 10 seconds; and it is sending again.  A camera told to stop is not lost |
+
+116 Ignore, with Int[index], leaves a camera out whatever is watched, so it
+costs next to nothing; it is still said when that one is lost.  117 Expect
+says there should be a camera of that number: Lost is sent for one that is not
+heard at all.  Bool[on] false takes back either.  UMM Surveillance sends both.
 
 Int[active] counts what is still going on that camera, so an Ended with
 Int[active] 0 means all is quiet.  That is what recording by itself waits for:
@@ -296,10 +310,13 @@ files.py keeps each as an MP4 file that any player opens:
     umm/Recordings/2026-12-27/camera-1 10-14-06 movement in door.mp4
 
 in your home folder, and deletes the oldest beyond 7 days or 10 GB, whichever
-comes first: about 14 hours of recording at the usual 200 KB a second.  Change
-that on its tab, or by message:
+comes first: about 14 hours of recording at the usual 200 KB a second.
+Cameras that are always recorded have a limit of their own, 20 GB, so they
+never push out the others.  Change these on its tab, or by message:
 
-    ./runumm start send -- 'RecordingFiles,Settings Int[days] 30 Int[gb] 100'
+    ./runumm start send -- 'RecordingFiles,Settings Int[days] 30 Int[gb] 100 Int[always-gb] 200'
+
+A database has only the one limit, for all of them.
 
 On a Raspberry Pi use a USB drive, not the SD card: Char[folder] is where.
 
@@ -340,7 +357,9 @@ and answer 5515's Query for the tables recordings, finished and segments.
 
 starts everything, UMM and the camera included, and says whether it is all
 working; it stays on, starting whenever UMM does, until
-./runumm surveillance stop.  Or, one step at a time:
+./runumm surveillance stop.  UMM Surveillance (double-click it in the UMM
+folder, or ./runumm surveillance open) does the same with a switch, and shows
+the cameras and a list of the recordings.  Or, one step at a time:
 
     ./runumm start surveillance
 
@@ -354,6 +373,7 @@ start the camera, on its tab or with Camera,Start.
     FINISHING   all is quiet again: a timer is running.  Something else goes
                 back to RECORDING and cancels the timer; when the time is up,
                 Stop, and RUNNING
+    ALWAYS      it is set to be recorded always, and the camera is on
 
 Its tab shows which, and has the settings; or by message:
 
@@ -363,8 +383,16 @@ Its tab shows which, and has the settings; or by message:
 |---|---|
 | camera | Which camera: 1 |
 | after | Seconds to go on once it is quiet: 30 |
-| cause | Which of the observer's reports to act on: both (either starts it), movement, sound or off |
+| cause | Which of the observer's reports to act on: both (either starts it), movement, sound or off; or always, to record all the time |
+| with | The camera those reports are about, if not this one: it is recorded when something happens there |
 | area | Only movement reported in this area of the observer's; empty for anywhere |
+
+Several cameras can be set at once, with the observer told which it need not
+look at (UMM Surveillance has the same under Settings, When to record):
+
+    ./runumm surveillance record 1 itself also 2 3 4
+    ./runumm surveillance record 5 always
+    ./runumm surveillance record 6 never
 
 How sensitive it is belongs to the observer, and how long before the movement
 a recording starts to the recorder (Int[pre]).
@@ -374,8 +402,10 @@ a recording starts to the recorder (Int[pre]).
 - Stopping it while it records stops the recording.  If the observer stops
   working while it records, it takes that as quiet after a minute (from the
   observer's Level messages, so not with Int[every] 0).
-- One state machine looks after one camera.  For a second, copy
-  [agent.camera-control] in umm.conf as the comment there says.
+- One state machine looks after one camera.  UMM Surveillance adds one for
+  each; by hand, copy [agent.camera-control] in umm.conf as the comment says.
+- A camera recorded with another cannot start a third: only one that is
+  watched itself can.
 - To do something else, change media/camera/camera_control.fsm.  Restart
   (102) reads it again.
 
@@ -392,7 +422,8 @@ mtype 5519), which sends Speaker,Play and Speaker,Say.  It needs the observer
 but not the recorder.  Its tab sets what it does (sound, speech or both), the
 sound and how many times, what the speech says ("Movement on camera 1, front
 door", or only "Camera 1"), what sets it off, and how long before it can go
-off again.  By message:
+off again.  It acts on every camera, each with a wait of its own, or on the
+one you choose.  By message:
 
     ./runumm start send -- 'CameraAlarm,Set Char[name] "alarm" Char[value] "both"'
 
@@ -407,9 +438,24 @@ email, a phone notification, a text or a call.  Say who can be told, and how,
 in notify.local.conf (copy notify.conf.example), and restart notify.  Then on
 CameraNotify's tab choose who, and what it acts on: it is off until you do.
 It sends "Movement on camera 1, front door, at 14:32 on 27 December", and then
-nothing more for 5 minutes, which its tab can change.  Without the recording:
+nothing more about that camera for 5 minutes, which its tab can change.  It
+too acts on every camera, or on the one you choose.  Without the recording:
 
     ./runumm start camera-notify
+
+## If a camera stops working
+
+CameraDown (camera_down.fsm, mtype 5521) hears the observer's Lost and Back.
+Its tab chooses a message, an alarm or both; it is off until you do.  It waits
+30 seconds, so a camera that is soon back says nothing, then "Camera 3 has not
+been working since 02:14 on 27 December", with the reason if it is known, and
+"Camera 3 is working again".  A camera you stop is not reported.  It has
+nothing to do with the alarm above, so its waits cannot hold this up.
+
+    ./runumm start send -- 'CameraDown,Set Char[name] "tell" Char[value] "both"'
+
+A message needs the internet and the alarm does not, so both is safest.  If
+the computer with the router goes down, nothing here can say so.
 
 ## Messages
 
@@ -429,6 +475,7 @@ nothing more for 5 minutes, which its tab can change.  Without the recording:
     5513 Observer 101 Watch  102 Listen  103 Forget  104 Settings  105 ObserverStatus
                   106 ObserverState  107 View  108 Picture  109 Start  110 Stop
                   111 Level  112 Started  113 Ended  114 Lost  115 Back
+                  116 Ignore  117 Expect
                   (their fields are at the top of observer.py)
 
     5514 CameraRecorder
@@ -443,7 +490,7 @@ nothing more for 5 minutes, which its tab can change.  Without the recording:
                   104 Query, 105 QueryDone, 106 Row ... as the database agent's
 
     5517 RecordingFiles
-                  101 Settings  Char[folder] Int[days] Int[gb]
+                  101 Settings  Char[folder] Int[days] Int[gb] Int[always-gb]
                   102 FilesStatus  103 FilesState
 
     5518 RecordingViewer  has no messages of its own: it asks 5515

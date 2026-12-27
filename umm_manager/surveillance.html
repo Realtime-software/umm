@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>UMM Surveillance</title>
+<style>
+:root{
+  --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;--border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.25);
+  --text:#2c2c2a;--text2:#5f5e5a;--accent:#157a5a;--accent-bg:#e1f5ee;--danger:#b93231;--danger-bg:#fcebeb;
+  --warn:#8a5510;--warn-bg:#fbf1e1;--grey:#77766f;
+  --sans:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Ubuntu,sans-serif;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#1b1c1e;--surface:#232427;--surface2:#2b2c30;--border:rgba(255,255,255,0.10);--border2:rgba(255,255,255,0.25);
+  --text:#e4e3de;--text2:#b5b4ae;--accent:#3cbf93;--accent-bg:#1d3a30;--danger:#ff8c8a;--danger-bg:#3a2222;
+  --warn:#e0a24a;--warn-bg:#3a2f1e;--grey:#9a9993;
+}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font:15px/1.45 var(--sans);background:var(--bg);color:var(--text)}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:16px;padding:14px 22px;background:var(--surface);border-bottom:1px solid var(--border)}
+h1{font-size:18px;margin:0}h2{font-size:15px;margin:0}
+#say{flex:1;min-width:0}#say b{display:block;font-size:16px}#say span{color:var(--text2);font-size:13px}
+.lamp{width:14px;height:14px;border-radius:50%;background:var(--grey);flex:none}
+.lamp.ok{background:#1d9e75}.lamp.bad{background:#e24b4a}.lamp.wait{background:#d99228}
+#power{position:relative;width:74px;height:38px;border-radius:19px;border:1px solid var(--border2);background:var(--surface2);cursor:pointer;flex:none;padding:0}
+#power i{position:absolute;top:3px;left:3px;width:30px;height:30px;border-radius:50%;background:#fff;box-shadow:0 1px 3px #0006;transition:left .15s}
+#power[aria-checked=true]{background:#1d9e75;border-color:#1d9e75}#power[aria-checked=true] i{left:39px}
+#power:disabled{opacity:.5;cursor:default}
+main{max-width:1800px;margin:0 auto;padding:18px 22px 40px}
+section{margin-bottom:26px}
+.head{display:flex;align-items:center;gap:12px;margin-bottom:10px}.head h2{flex:1}
+.btn{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:5px 13px;cursor:pointer}
+.btn.p{background:var(--accent);border-color:var(--accent);color:#fff}.btn:disabled{opacity:.5;cursor:default}
+@media (prefers-color-scheme: dark){.btn.p{color:#10231c}}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.note{border-radius:9px;padding:11px 15px;margin-bottom:16px;background:var(--danger-bg);color:var(--danger)}
+.note.ask{background:var(--warn-bg);color:var(--text)}.note p{margin:0 0 4px}.note .row{display:flex;gap:8px;margin-top:8px;flex-wrap:wrap}
+#cams{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,var(--tile,360px)),1fr));gap:16px}
+.cam{background:var(--surface);border:1px solid var(--border);border-radius:11px;overflow:hidden}
+.cam.big{grid-column:1/-1}.cam.only{max-width:860px}
+#cams.one{grid-template-columns:minmax(0,860px)}#cams.one.big{grid-template-columns:minmax(0,1fr)}
+.pic{position:relative;aspect-ratio:16/9;background:#0b0e13;color:#c3c8d2;display:flex;align-items:center;justify-content:center;text-align:center;padding:0}
+.pic iframe{position:absolute;inset:0;width:100%;height:100%;border:0}.pic p{padding:0 22px;margin:0}
+.rec{position:absolute;left:10px;top:10px;background:#c22f2e;color:#fff;border-radius:5px;font-size:12px;font-weight:600;padding:2px 9px;pointer-events:none}
+.what{display:flex;flex-wrap:wrap;gap:8px 10px;padding:11px 14px;align-items:flex-start}.what .lamp{margin-top:4px}.what div{flex:1 1 150px;min-width:0}
+.what b{display:block}.what small{display:block;color:var(--text2);font-size:13px}.what small.bad{color:var(--danger)}
+#rsec{display:flex;flex-wrap:wrap;gap:10px 12px;align-items:center}#rsec p{flex:1}
+#recs{font:inherit;font-size:14px;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:5px 8px;flex:1 1 260px;min-width:0;max-width:560px}
+.empty{color:var(--text2);margin:0}
+details{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 16px}
+summary{cursor:pointer;font-weight:600}
+.agent{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--border);align-items:center}.agent label{display:flex;gap:10px;align-items:flex-start;flex:1;min-width:0}.agent:first-of-type{margin-top:10px}
+.agent input{margin-top:4px;width:16px;height:16px;accent-color:var(--accent)}.agent small{display:block;color:var(--text2);font-size:13px}
+.agent em{font-style:normal;font-size:13px;color:var(--text2);white-space:nowrap}
+pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 'SF Mono',Consolas,monospace;margin:8px 0 0;max-height:220px;overflow:auto;color:var(--text)}
+dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:var(--surface);color:var(--text)}
+.tabs{display:flex;flex-wrap:wrap;gap:8px;padding:0 14px 10px}.tabs .btn[aria-pressed=true]{background:var(--accent-bg);border-color:var(--accent);font-weight:600}
+#sbody p{padding:4px 16px 20px;margin:0}
+#sbody form{padding:4px 18px 20px;min-height:min(60vh,420px)}#sbody form p{padding:0 0 8px;color:var(--text2);font-size:13px;margin:0}
+#sbody fieldset{border:0;padding:0;margin:0 0 18px}#sbody legend{font-weight:600;padding:0;margin-bottom:6px}
+#sbody form label{display:flex;gap:10px;align-items:flex-start;padding:5px 0}#sbody form label small{display:block;color:var(--text2);font-size:13px}
+#sbody form input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent);flex:none}
+#sbody form select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:2px 7px}
+#sbody .ticks{display:flex;flex-wrap:wrap;gap:2px 22px}
+.btns{display:flex;gap:8px;margin-left:auto;flex:none}
+#cams.many .btn{font-size:13px;padding:3px 9px}#cams.many .what{padding:9px 11px}
+dialog::backdrop{background:#000a}dialog .head{padding:10px 14px;margin:0}dialog iframe{display:block;width:100%;height:min(80vh,820px);border:0}
+footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}footer span{flex:1;min-width:240px}
+@media (max-width:560px){header{flex-wrap:wrap;gap:10px;padding:12px 14px}h1{display:none}main{padding:14px}}
+@media (prefers-reduced-motion:reduce){#power i{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>UMM Surveillance</h1><i class="lamp" id="lamp"></i>
+  <div id="say" role="status"><b id="s1">Looking&hellip;</b><span id="s2"></span></div>
+  <button id="power" role="switch" aria-checked="false" aria-label="Surveillance on or off" disabled><i></i></button>
+</header>
+<main>
+  <div class="note ask" id="sure" hidden><p><b>Turn surveillance off on this computer?</b></p>
+    <p>Its cameras stop, and nothing is recorded until you turn it on again.</p>
+    <div class="row"><button class="btn p" id="yesOff">Turn it off</button><button class="btn" id="noOff">Leave it on</button></div></div>
+  <div class="note" id="trouble" hidden></div>
+  <section id="rsec"><h2><label for="recs">Recordings</label></h2><select id="recs" hidden></select><button class="btn" id="playRec" hidden>Play</button>
+    <p class="empty" id="norecs">Looking&hellip;</p><button class="btn" id="allRecs" hidden>All recordings</button></section>
+  <section><div class="head"><h2>Cameras</h2></div><div id="cams"></div><p class="empty" id="nocams" hidden></p></section>
+  <section><details id="which"><summary>What runs on this computer</summary>
+    <p class="empty" style="margin-top:8px" id="whichSay"></p><div id="agents"></div>
+    <div class="head" style="margin:12px 0 0"><button class="btn p" id="saveAgents" disabled>Save</button><span class="empty" id="savedSay" role="status"></span></div></details></section>
+  <footer><span id="closeSay">Closing this window doesn&rsquo;t stop surveillance.</span><button class="btn" id="manager">Open the UMM Manager</button></footer>
+</main>
+<dialog id="setup" aria-label="Settings"><div class="head"><h2 id="stitle">Settings</h2><button class="btn" id="sclose">Close</button></div>
+  <div class="tabs" id="stabs"></div><div id="sbody"></div></dialog>
+<dialog id="player" aria-label="Recordings"><div class="head"><h2 id="ptitle">Recordings</h2><button class="btn" id="pclose">Close</button></div><div id="pbody"></div></dialog>
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// the token came in the address: kept for this window only, and out of sight
+let token = new URLSearchParams(location.hash.slice(1)).get('token');
+try { if (token) sessionStorage.setItem('ummToken', token); else token = sessionStorage.getItem('ummToken'); } catch {}
+if (location.hash) history.replaceState(null, '', location.pathname);
+async function api(path, body) {
+  const r = await fetch(path, {method: body ? 'POST' : 'GET', headers: {'X-UMM-Token': token || '', 'Content-Type': 'application/json'},
+    body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(d.error || `it answered ${r.status}`);
+  return d;
+}
+const list = (a, and = 'and') => a.length < 2 ? a.join('') : `${a.slice(0, -1).join(', ')} ${and} ${a[a.length - 1]}`;
+const cameras_ = a => `camera${a.length > 1 ? 's' : ''} ${list(a)}`, are = a => a.length > 1 ? 'are' : 'is';
+const base = r => r && /^http:\/\/localhost:\d+\/$/.test(r) ? r : null;
+
+let rep = null, old = false, why0 = '', job = null, failed = null, shownJob = 0, asked = new Set(), big = null, recsAt = 0, wasRecording = '';
+const busy = () => !!(job && job.running);
+
+// ── on and off ──────────────────────────────────────────────────────────────
+async function act(d) {
+  failed = null; $('sure').hidden = true;
+  try { job = (await api('/api/surveillance', d)).job; shownJob = job.id; } catch (e) { failed = {why: e.message, lines: []}; }
+  draw();
+}
+$('power').onclick = () => { if (rep && rep.on) { $('sure').hidden = false; $('noOff').focus(); } else act({do: 'on'}); };
+$('yesOff').onclick = () => act({do: 'off'});
+$('noOff').onclick = () => { $('sure').hidden = true; $('power').focus(); };
+$('manager').onclick = async () => { try { await api('/api/open-manager', {}); } catch (e) { failed = {why: e.message, lines: []}; draw(); } };
+
+// ── the line at the top ─────────────────────────────────────────────────────
+function headline() {
+  let lamp = '', a = 'Looking…', b = '';
+  const cams = rep ? rep.cameras : [], doing = busy() ? job.action : '';
+  if (doing === 'surveillance-on') { lamp = 'wait'; a = 'Turning on…'; b = 'This can take half a minute.'; }
+  else if (doing === 'surveillance-off') { lamp = 'wait'; a = 'Turning off…'; b = 'A recording that is going on is finished first.'; }
+  else if (doing === 'surveillance-record' || doing === 'surveillance-forget') { lamp = 'wait'; a = 'Changing the cameras…'; }
+  else if (doing === 'surveillance-controls') { lamp = 'wait'; a = 'Setting up another camera…'; }
+  else if (doing) { lamp = 'wait'; a = 'Changing what runs here…'; }
+  else if (rep && old) { lamp = 'bad'; a = 'Not up to date'; b = `Nothing new has been heard for a while${why0 ? ` (${why0})` : ''}: what is shown may no longer be so.`; }
+  else if (rep) {
+    const wrong = cams.filter(c => c.problems.length).length + rep.problems.length, now = cams.filter(c => c.recording && c.mode !== 'always'), always = cams.some(c => c.mode === 'always'),
+      event = cams.some(c => c.mode === 'itself' || c.mode === 'with');
+    if (!rep.on && !cams.some(c => c.state === 'on')) { a = 'Off'; b = 'Nothing is being watched or recorded. Turn it on with the switch.'; }
+    else if (!rep.on) { lamp = wrong ? 'bad' : 'ok'; a = 'Off on this computer'; b = 'These cameras are run some other way, or on another computer.'; }
+    else if (wrong) { lamp = 'bad'; a = 'Something needs putting right'; b = 'See below.'; }
+    else { lamp = 'ok'; a = now.length ? `Recording camera ${list(now.map(c => c.camera))}` : event || !always ? 'Watching' : 'Recording all the time';
+      b = 'Everything is working.' + (event ? ' It records when something happens' + (always ? ', and some cameras all the time.' : '.') : ''); }
+  }
+  $('lamp').className = 'lamp ' + lamp; $('s1').textContent = a; if ($('s2').textContent !== b) $('s2').textContent = b;
+  const p = $('power'), on = doing === 'surveillance-on' || (doing !== 'surveillance-off' && !!(rep && rep.on));
+  p.setAttribute('aria-checked', on); p.disabled = !rep || busy();
+}
+
+// ── what is wrong that is no one camera's ───────────────────────────────────
+function trouble() {
+  const out = [];
+  if (failed) out.push(`<p><b>${esc(failed.why)}</b></p>` + (failed.lines.length ? `<details><summary>What it said</summary><pre>${esc(failed.lines.join('\n'))}</pre></details>` : ''));
+  if (rep && !busy()) out.push(...rep.problems.map(p => `<p>${esc(p)}</p>`));
+  const html = out.join('');
+  if ($('trouble').dataset.html !== html) { $('trouble').dataset.html = html; $('trouble').innerHTML = html; }
+  $('trouble').hidden = !html;
+}
+
+// ── the cameras: a tile each, kept as it is while it goes on ────────────────
+const tiles = new Map();
+const doingWhat = c => (c.mode === 'always' ? 'Always recorded' : c.mode === 'never' ? 'Not recorded' : c.recording ? 'Recording now'
+  : c.mode === 'with' ? `Recorded with camera ${c.with}` : 'Watching') + ((c.also || []).length ? `; ${cameras_(c.also)} recorded with it` : '');
+function cameras() {
+  const cams = rep ? rep.cameras : [], keep = new Set(), live = base(rep && rep.live), box = $('cams');
+  cams.forEach((c, i) => {
+    const key = `${c.camera}|${c.name}|${c.node}`; keep.add(key);
+    let t = tiles.get(key);
+    if (!t) {
+      t = document.createElement('article'); t.className = 'cam';
+      t.innerHTML = `<div class="pic"><p></p><span class="rec" hidden>Recording</span></div><div class="what"><i class="lamp"></i><div><b></b><span class="lines"></span></div>
+        <span class="btns"><button class="btn forget" hidden>Forget it</button><button class="btn set">Settings</button><button class="btn larger">Larger</button></span></div>`;
+      t.querySelector('.larger').onclick = () => { big = big === key ? null : key; cameras(); };
+      t.querySelector('.set').onclick = () => setup(t.camera);
+      t.querySelector('.forget').onclick = () => act({do: 'forget', camera: t.camera.camera});
+      tiles.set(key, t); box.append(t);
+    }
+    t.camera = c;
+    const pic = t.querySelector('.pic'), p = pic.querySelector('p'), has = pic.querySelector('iframe');
+    const src = live && c.state === 'on' ? `${live}?embed&mute&share&camera=${encodeURIComponent(c.camera)}` : null;
+    if (src && !has) { const f = document.createElement('iframe'); f.title = `Camera ${c.camera}, live`; f.allow = 'autoplay'; f.src = src; pic.prepend(f); }
+    if (!src && has) has.remove();
+    p.hidden = !!src;
+    const gone = c.state === 'missing';
+    t.querySelector('.forget').hidden = !gone; t.querySelector('.forget').disabled = busy(); t.querySelector('.set').hidden = gone;
+    p.textContent = gone ? 'This camera is missing. If you have taken it away for good, press Forget it.' : c.state === 'starting' ? 'The camera is starting…' : c.state !== 'on' ? 'The camera is off.'
+      : 'The live picture is shown on the computer the camera viewer runs on.';
+    pic.querySelector('.rec').hidden = !c.recording;
+    const bad = c.problems.length > 0, soon = bad && busy() && job.action !== 'surveillance-off';     // give it time
+    t.querySelector('.what .lamp').className = 'lamp ' + (old ? '' : c.state === 'starting' || soon ? 'wait' : bad ? 'bad' : 'ok');
+    t.querySelector('.what b').textContent = `Camera ${c.camera}${c.node ? ' on ' + c.node : ''}`;
+    const lines = (soon ? '<small>Starting…</small>' : bad ? c.problems.map(x => `<small class="bad">${esc(x)}</small>`).join('')
+      : `<small>${doingWhat(c)}${c.sound ? ', with sound' : ''}</small>`) + c.notes.map(x => `<small>Note: ${esc(x)}.</small>`).join('');
+    const l = t.querySelector('.lines'); if (l.dataset.html !== lines) { l.dataset.html = lines; l.innerHTML = lines; }
+    t.classList.toggle('big', big === key);
+    const b = t.querySelector('.larger'); b.textContent = big === key ? 'Smaller' : 'Larger'; b.hidden = !src;
+  });
+  for (const [k, t] of tiles) if (!keep.has(k)) { t.remove(); tiles.delete(k); if (big === k) big = null; }
+  // the more there are, the smaller: all of them in sight, if they can be
+  const n = cams.length;
+  box.style.setProperty('--tile', n > 6 ? '215px' : n > 4 ? '250px' : n > 2 ? '300px' : '360px');
+  box.className = (n === 1 ? 'one' : n > 4 ? 'many' : '') + (big ? ' big' : '');
+  $('nocams').hidden = cams.length > 0 || !rep;
+  $('nocams').textContent = busy() ? 'The cameras appear here once they have started.' : rep && rep.on ? 'No camera is answering.' : 'The cameras appear here when surveillance is on.';
+}
+
+// ── the latest recordings ───────────────────────────────────────────────────
+const len = ms => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+const why = x => x.cause === 'movement' ? 'Movement' + (x.area && x.area !== 'picture' ? ` in ${x.area}` : '') : x.cause === 'sound' ? 'Sound' : x.cause === 'hand' ? 'By hand' : x.cause === 'always' ? 'Always recorded' : String(x.cause || '').startsWith('with camera ') ? 'With' + x.cause.slice(4) : x.cause || 'Recorded';
+const clock = t => new Date(t * 1000).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'});
+function dayName(t) {
+  const d = new Date(t * 1000), n = new Date(), day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), ago = Math.round((day(n) - day(d)) / 864e5);
+  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, {weekday: 'long', day: 'numeric', month: 'long'});
+}
+let recs = [], picking = 0;      // picking: when the list was last used, so that it is not changed under someone's hands
+function noRecs(text) {
+  $('norecs').hidden = !text; $('norecs').textContent = text; $('recs').hidden = $('playRec').hidden = !!text;
+}
+async function recordings() {
+  const url = base(rep && rep.replay);
+  $('allRecs').hidden = !url;
+  if (!url) { recs = []; $('recs').dataset.of = '';
+    return noRecs(!rep ? 'Looking…' : rep.on && !rep.router_here ? 'They are shown on the computer the recording viewer runs on.' : 'They are shown while the recording viewer runs: turn surveillance on.'); }
+  recsAt = Date.now();
+  let got; try { got = (await api('/api/recordings')).recordings; } catch (e) { if (!recs.length) noRecs(`None to show: ${e.message}.`); return; }
+  if (Date.now() - picking < 15000) return;
+  if (!got.length) { recs = []; $('recs').dataset.of = ''; return noRecs('None yet.'); }
+  noRecs('');
+  const of = JSON.stringify(got.map(x => [x.key, x.ms, dayName(x.start)])); if ($('recs').dataset.of === of) return;
+  // the newest is shown, unless another was chosen
+  const box = $('recs'), was = recs.length && box.value !== recs[0].key ? box.value : null, days = new Map();
+  recs = got; box.dataset.of = of;
+  for (const x of got) {
+    const d = dayName(x.start);
+    if (!days.has(d)) { const g = document.createElement('optgroup'); g.label = d; days.set(d, g); }
+    days.get(d).append(new Option(`${clock(x.start)} · Camera ${x.camera} · ${why(x)} · ${x.ms === null ? 'recording now' : len(x.ms)}`, x.key));
+  }
+  box.replaceChildren(...days.values());
+  box.value = was && got.some(x => x.key === was) ? was : got[0].key;
+}
+for (const e of ['pointerdown', 'keydown', 'change']) $('recs').addEventListener(e, () => { picking = Date.now(); });
+$('playRec').onclick = () => {
+  const x = recs.find(y => y.key === $('recs').value);
+  if (x) play(`?embed&play&key=${encodeURIComponent(x.key)}`, `Camera ${x.camera}: ${dayName(x.start)}, ${clock(x.start)}`);
+};
+function play(q, title) {
+  const url = base(rep && rep.replay); if (!url) return;
+  $('ptitle').textContent = title; $('pbody').innerHTML = `<iframe title="Recordings" allow="autoplay; fullscreen" src="${esc(url + q)}"></iframe>`; $('player').showModal();
+}
+// ── a camera's settings: the agents' own tabs, from the web console ─────────
+const local = r => r && /^http:\/\/[\w.:[\]-]+\/$/.test(r) ? r : null;
+function setup(c) {
+  const on = new Set((rep && rep.mtypes) || []), url = local(rep && rep.console), one = `&camera=${encodeURIComponent(c.camera)}`;
+  const tabs = [
+    ['When to record', '', 0, '', !!c.mode && rep.sets_recording],
+    ['What sets it off', 'observer', 5513, one, on.has(5513)],
+    ['Camera', c.name, 5510, c.id ? `&id=${encodeURIComponent(c.id)}` : '', true],
+    ['Recording details', c.control_name || 'camera-control', c.control, '', !!c.control],
+    ['If it goes down', 'camera-down', 5521, '', on.has(5521)],
+    ['Alarm', 'camera-alarm', 5519, '', on.has(5519)],
+    ['Messages', 'camera-notify', 5520, '', on.has(5520)]].filter(t => t[4]);
+  $('stitle').textContent = `Settings for camera ${c.camera}`;
+  $('stabs').replaceChildren(...tabs.filter(t => url || !t[1]).map(([label, name, mtype, more]) => {
+    const b = document.createElement('button'); b.className = 'btn'; b.textContent = label;
+    b.onclick = () => {
+      for (const o of $('stabs').children) o.setAttribute('aria-pressed', o === b);
+      if (!name) return whenToRecord(c.camera);
+      showTab(url, name, mtype, more, `${label}, camera ${c.camera}`);
+    };
+    return b;
+  }));
+  if ($('stabs').firstChild) $('stabs').firstChild.click();
+  else noTabs();
+  $('setup').showModal();
+}
+// when a camera is recorded, and which others are with it
+function whenToRecord(n) {
+  const c = rep.cameras.find(x => x.camera === n), others = rep.cameras.filter(x => x.camera !== n && x.mode);
+  // one that starts others has to be watched itself, so it cannot follow one
+  const leads = others.filter(x => x.mode !== 'with' && x.state !== 'missing'), can = !c.also.length && leads.length > 0;
+  const f = document.createElement('form');
+  const way = (v, text, small = '', off = false) => `<label><input type="radio" name="how" value="${v}"${c.mode === v ? ' checked' : ''}${off ? ' disabled' : ''}><span>${text}${small ? `<small>${small}</small>` : ''}</span></label>`;
+  f.innerHTML = `<fieldset><legend>Record camera ${esc(n)}</legend>
+    ${way('itself', 'When something happens on it', 'What counts is on the next tab, What sets it off.')}
+    ${way('with', `When something happens on camera <select aria-label="Which camera"${can ? '' : ' disabled'}>${leads.map(x => `<option${x.camera === c.with ? ' selected' : ''}>${esc(x.camera)}</option>`).join('')}</select>`,
+      c.also.length ? `Not while ${esc(cameras_(c.also))} ${are(c.also)} recorded with this one.` : leads.length ? 'The Observer need not look at this camera, which saves work.' : 'There is no other camera to choose.', !can && c.mode !== 'with')}
+    ${way('always', 'Always', 'About 17 GB a day at the usual settings. The Recording Files agent has a limit of its own for this.')}
+    ${way('never', 'Never')}</fieldset>
+    <fieldset class="look"><label><input type="checkbox" name="watched"${c.watched && c.mode !== 'itself' ? ' checked' : ''}><span>Have the Observer watch it all the same<small>So that movement or sound on it can set off the alarm or a message.</small></span></label></fieldset>
+    ${others.length ? `<fieldset class="more"><legend>When something happens on camera ${esc(n)}, also record</legend><div class="ticks">${others.map(x => {
+      const no = x.also.length > 0;
+      return `<label><input type="checkbox" name="also" value="${esc(x.camera)}"${x.with === n ? ' checked' : ''}${no ? ' disabled' : ''}><span>Camera ${esc(x.camera)}${no ? '<small>Others are recorded with it.</small>' : x.mode === 'with' && x.with !== n ? `<small>Now with camera ${esc(x.with)}.</small>` : x.mode === 'always' ? '<small>Now always recorded.</small>' : ''}</span></label>`; }).join('')}</div></fieldset>` : ''}
+    <button class="btn p">Save</button> <span class="empty" id="recSay" role="status"></span>`;
+  const how = () => f.querySelector('[name=how]:checked').value, also = () => [...f.querySelectorAll('[name=also]:checked')].map(i => Number(i.value));
+  const fit = () => {
+    const h = how();
+    f.querySelector('.look').hidden = h === 'itself' || also().length > 0;
+    const more = f.querySelector('.more'); if (more) more.hidden = h === 'with';
+  };
+  f.onchange = e => { if (e.target.tagName === 'SELECT') f.querySelector('[value=with]').checked = true; $('recSay').textContent = ''; fit(); };
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const h = how(), say = $('recSay'); say.textContent = 'Saving…'; f.querySelector('.p').disabled = true;
+    await act({do: 'record', camera: n, how: h, with: h === 'with' ? Number(f.querySelector('select').value) : undefined,
+      watched: h !== 'itself' && f.querySelector('[name=watched]').checked, also: h === 'with' ? [] : also()});
+    if (failed) { say.textContent = `Not saved: ${failed.why}.`; f.querySelector('.p').disabled = false; }
+  };
+  $('sbody').replaceChildren(f); fit();
+}
+function showTab(url, name, mtype, more, title) {
+  const f = document.createElement('iframe'); f.title = title;
+  f.src = `${url}agents?embed=1&agent=${encodeURIComponent(name)}${mtype ? `&mtype=${mtype}` : ''}${more}`;
+  $('sbody').replaceChildren(f);
+}
+function noTabs() {
+  $('sbody').innerHTML = `<p>${rep && rep.router_here ? 'The settings are part of the web console, which is not answering. The UMM Manager says why, under Console.'
+    : 'Settings are changed on your main computer: open UMM Surveillance there.'}</p>`;
+}
+// one agent of this computer (another may run one of the same name)
+function openAgent(a) {
+  const url = local(rep && rep.console);
+  $('stitle').textContent = a.display_name; $('stabs').replaceChildren();
+  if (url) showTab(url, a.name, a.mtype, rep.node ? `&node=${encodeURIComponent(rep.node)}` : '', a.display_name);
+  else noTabs();
+  $('setup').showModal();
+}
+$('sclose').onclick = () => $('setup').close();
+$('setup').addEventListener('close', () => { if (!$('setup').open) $('sbody').innerHTML = ''; });
+$('allRecs').onclick = () => play('?embed', 'All recordings');
+$('pclose').onclick = () => $('player').close();
+$('player').addEventListener('close', () => { if (!$('player').open) $('pbody').innerHTML = ''; });
+
+// ── what runs on this computer ──────────────────────────────────────────────
+let edited = false;
+const picked = () => [...document.querySelectorAll('#agents input:checked')].map(i => i.value);
+function agents() {
+  if (!rep) return;
+  $('whichSay').textContent = (rep.router_here ? 'This is your main computer, so all of these normally run here. Any other computer with a camera needs only the Camera agent.'
+    : 'This computer is connected to your main one, so normally only the Camera agent runs here.');
+  const of = JSON.stringify(rep.agents.map(a => [a.name, a.chosen]));
+  if ($('agents').dataset.of !== of && !edited) {
+    $('agents').dataset.of = of;
+    $('agents').innerHTML = rep.agents.map(a => `<div class="agent"><label><input type="checkbox" value="${esc(a.name)}"${a.chosen ? ' checked' : ''}><span><b>${esc(a.display_name)}</b><small>${esc(a.description)}</small></span></label><em data-of="${esc(a.name)}"></em><button class="btn" value="${esc(a.name)}" aria-label="Open ${esc(a.display_name)}">Open</button></div>`).join('');
+  }
+  const st = new Map(rep.agents.map(a => [a.name, a.state]));
+  document.querySelectorAll('#agents em').forEach(e => { const s = st.get(e.dataset.of); e.textContent = s === 'running' ? 'Running' : s === 'failed' ? 'Failed' : s === 'restarting' ? 'Restarting' : 'Not running'; });
+  $('saveAgents').disabled = !edited || busy() || !picked().length;
+}
+$('agents').onclick = e => { const b = e.target.closest('button'), a = b && rep.agents.find(x => x.name === b.value); if (a) openAgent(a); };
+$('agents').onchange = () => { edited = true; $('savedSay').textContent = picked().length ? '' : 'Choose at least one.'; agents(); };
+$('saveAgents').onclick = async () => { const a = picked(); $('savedSay').textContent = 'Saving…'; await act({do: 'choose', agents: a}); edited = false; };
+
+function draw() { headline(); trouble(); cameras(); agents(); }
+
+async function tick() {
+  try {
+    const d = await api('/api/surveillance'), was = busy();
+    job = d.job && String(d.job.action).startsWith('surveillance') ? d.job : null;
+    if (d.report) rep = d.report;
+    old = d.age !== null && d.age > 20; why0 = d.why || '';     // it has stopped saying: what is shown is not now
+    if (d.why && !d.report) failed = {why: d.why, lines: []};
+    if (was && job && !job.running && job.id === shownJob) {
+      // not all well is said below; a run that got nowhere is said here
+      if (job.action === 'surveillance-choose') $('savedSay').textContent = job.code ? 'Not saved.' : 'Saved.';
+      if (job.action === 'surveillance-record' && $('recSay')) {
+        const why = job.lines.find(l => /\[ERR|\[ERROR/.test(l));
+        $('recSay').textContent = job.code ? `Not saved: ${(why || 'it did not work').replace(/^\s*\[\w+\]\s*/, '')}` : 'Saved, and in use now.';
+        $('sbody').querySelector('form .p').disabled = false;
+      }
+      const bad = job.lines.filter(l => /\[ERR|\[ERROR|Not saved|Missing|cannot/i.test(l));
+      if (job.code && (bad.length || job.action !== 'surveillance-on')) failed = {why: (bad[0] || 'It did not work').replace(/^\s*\[\w+\]\s*/, ''), lines: job.lines};
+    }
+    // a camera with nothing to record it gets a CameraControl, once
+    const need = rep && rep.on && !busy() ? rep.cameras.filter(c => (c.no_control || c.new) && !asked.has(c.camera)) : [];
+    if (need.length && rep.sets_recording) { need.forEach(c => asked.add(c.camera)); await act({do: 'controls'}); }
+    draw();
+    const now = rep ? rep.cameras.filter(c => c.recording).map(c => c.camera).join() : '';
+    if (now !== wasRecording || Date.now() - recsAt > 15000 || !recsAt) { wasRecording = now; if (!$('player').open) recordings(); }
+  } catch (e) {
+    $('lamp').className = 'lamp bad'; $('s1').textContent = 'This page has lost UMM Surveillance'; $('s2').textContent = 'Close it and open UMM Surveillance again. The cameras are not affected.'; $('power').disabled = true;
+  }
+  setTimeout(tick, document.hidden ? 8000 : 2000);
+}
+tick();
+</script>
+</body>
+</html>

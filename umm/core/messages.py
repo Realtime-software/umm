@@ -84,14 +84,14 @@ UMM_VERSION_STR = (f"UMM {UMM_RELEASE}  "
 
 MAX_ATTACHES      = 1024
 MAX_REGISTRATIONS =   64
-MAX_BUFF_SIZE     = 32 * 1024   # C library buffer size (UMM_MAX_BUFF_SIZE)
+MAX_BUFF_SIZE     = 32 * 1024   # C agents' buffer size (UMM_MAX_BUFF_SIZE)
 
 # Largest TData value (the bytes after the message's TData TLV header) that
 # UMM accepts on the wire.  A peer that declares more is treated as broken or
 # hostile and disconnected — the declared length cannot be trusted, so the
 # stream cannot be resynchronised by skipping it.  The C library uses the same
-# figure (UMM_MAX_MSG_SIZE); C programs whose buffers are smaller
-# (MAX_BUFF_SIZE) skip messages between the two sizes rather than disconnect.
+# figure (UMM_MAX_MSG_SIZE), and both routers carry anything up to it; C
+# agents, whose buffers are smaller (MAX_BUFF_SIZE), skip messages between the two sizes rather than disconnect.
 MAX_MSG_SIZE      = 1024 * 1024
 
 _FALLBACK_PORT = 5300   # used only if no config and no env var found

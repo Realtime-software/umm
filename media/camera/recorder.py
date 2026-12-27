@@ -17,7 +17,9 @@ Receives:
                     [Int[pre] seconds before to include] [UTime[start] when it
                     happened: default now] [Char[cause]] [Char[area]] what for:
                     kept with the recording.  To record a camera that is being
-                    recorded changes nothing, but takes back a Stop
+                    recorded changes nothing, but takes back a Stop.  Char[cause]
+                    "always" is for one that is always recorded, in recordings
+                    of their own, which Recording Files keeps apart
     102  Stop       [Int[index] camera: default every camera]
     103  Settings   [Int[pre] 5: the seconds of each camera it holds, 0 to 60]
                     [Int[minutes] 10: a longer recording goes on as another]
@@ -202,11 +204,21 @@ class Recorder:
                 c for c in self.cameras.values() if c.live]
             if not cams:
                 self.note = 'No camera is sending: start one, or say which with Int[index]'
+            cause = f.get(('Char', META_CAUSE), 'hand')
+            if cause == 'always' and cams and all(c.want and c.want['cause'] == 'always'
+                                                  and not c.stopping for c in cams):
+                return                         # it is, already: said again in case it was not
             for cam in cams:
-                cam.stopping = 0.0
+                ending, cam.stopping = cam.stopping, 0.0
                 if cam.want:
-                    continue
-                cam.want = {'cause': f.get(('Char', META_CAUSE), 'hand'),
+                    # recording always is not the same as for a while: they are
+                    # kept apart, so one ends where the other begins
+                    was, now = cam.want['cause'] == 'always', cause == 'always'
+                    if was == now or not (now or ending):
+                        continue
+                    if cam.rec:
+                        self.finish(cam, 'stopped')
+                cam.want = {'cause': cause,
                             'area': f.get(('Char', META_AREA), ''), 'pre': max(0, pre),
                             'since': f.get(('UTime', UTIME_META_START))}
                 if cam.live:

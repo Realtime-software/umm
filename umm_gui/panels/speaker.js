@@ -10,9 +10,8 @@ UMM.panel({
     const N = agent.mtype;
     el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
       <p class="sub">Says text aloud, and plays sound files, on the speaker of the machine it runs on, one at a time.
-      Anything can make it speak with a relay rule, such as
-      <code>Relay,RelayRequest Msg{2000,105} Msg{${N},101 Char[text] "New game"}</code>
-      (or a program in U: <code>runumm u chess_speech</code> says check in the chess demo).<br><code>mtype ${N}</code>
+      Other agents can make it speak too: a timer, a relay rule, the camera alarm or a program in U. This, sent to the timer, speaks every morning:
+      <code>Timer,Request UTime[start] 07:00 Int[days] 1 Msg{${N},101 Char[text] "Good morning"}</code><br><code>mtype ${N}</code>
       <span class="hint eng"></span></p></div>`));
     const cards = h('<div class="cards"></div>'); el.appendChild(cards);
     const q = v => '"' + String(v).replace(/"/g, "'") + '"';
@@ -20,7 +19,7 @@ UMM.panel({
 
     const voiceSel = (id, first) => `<select id="${id}"><option value="">${first}</option></select>`;
     const say = h(`<div class="card wide"><h3>Say</h3>
-      <div class="field"><label for="sx">Text</label><textarea id="sx" rows="2">White check</textarea></div>
+      <div class="field"><label for="sx">Text</label><textarea id="sx" rows="2">Hello from UMM</textarea></div>
       <div class="fr">
         <div class="field"><label for="sr">Pace (words a minute)</label><input id="sr" type="number" placeholder="the default" min="80" max="450" step="10"></div>
         <div class="field"><label for="sv">Voice</label>${voiceSel('sv', 'the default')}</div>

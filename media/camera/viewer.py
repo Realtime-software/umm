@@ -35,6 +35,7 @@ silent until it is clicked, so there is a button for the sound.
 
 from __future__ import annotations
 
+import collections
 import json
 import queue
 import signal
@@ -84,13 +85,17 @@ const sel=document.getElementById('cam'), view=document.getElementById('view');
 let camera=new URLSearchParams(location.search).get('camera'), showing=null, kind=null, gen=0;
 const MS=window.ManagedMediaSource||window.MediaSource;
 let hold=false, quiet=false;                      // paused at the other end; sound turned off here
-try{quiet=localStorage.getItem('ummQuiet')==='1';}catch(e){}
+const mute=new URLSearchParams(location.search).has('mute');   // one of several: silent until asked
+try{quiet=mute||localStorage.getItem('ummQuiet')==='1';}catch(e){quiet=mute;}
+// one of several on a page: a browser opens six connections to one address and
+// no more, so ask again and again for what is new instead of keeping one
+const share=new URLSearchParams(location.search).has('share'), rest=ms=>new Promise(ok=>setTimeout(ok,ms));
 const isVideo=()=>/^v/.test(camera||'');
 function soundButton(v,has){let b=document.getElementById('snd');
  if(!has){if(b)b.remove(); return;}
  if(!b){b=document.createElement('button'); b.id='snd'; view.appendChild(b);
   b.onclick=()=>{quiet=!v.muted; v.muted=quiet; if(!hold)v.play().catch(()=>{});
-   try{localStorage.setItem('ummQuiet',quiet?'1':'0');}catch(e){} soundButton(v,true);};}
+   if(!mute)try{localStorage.setItem('ummQuiet',quiet?'1':'0');}catch(e){} soundButton(v,true);};}
  b.textContent=v.muted?'Turn the sound on':'Sound on'; b.className=v.muted?'':'on';
  b.title=v.muted?'':'Click to turn it off';}
 async function start(v,has){if(hold)return;
@@ -100,7 +105,9 @@ async function start(v,has){if(hold)return;
  soundButton(v,has);}
 function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; const g=++gen;
  const q='camera='+encodeURIComponent(camera)+'&t='+Date.now();
- if(codec!=='h264'){view.innerHTML='<img alt="Camera '+camera+'" src="/stream?'+q+'">';}
+ if(codec!=='h264'){view.innerHTML='<img alt="Camera '+camera+'" src="'+(share?'/frame.jpg?':'/stream?')+q+'">';
+  if(share){const i=view.querySelector('img'), next=ms=>setTimeout(()=>{if(g===gen)i.src='/frame.jpg?camera='+encodeURIComponent(camera)+'&t='+Date.now();},ms);
+   i.onload=()=>next(150); i.onerror=()=>next(1500);}}
  else if(!MS||!MS.isTypeSupported('video/mp4; codecs="'+mime+'"')){
   view.innerHTML='<span>This browser cannot play the H.264 video from this camera ('+mime+').</span>';}
  else{let v=view.querySelector('video');           // the same one again keeps its sound
@@ -127,12 +134,16 @@ function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; c
      if(end-v.currentTime>(video?8:has?4:2.5))v.currentTime=Math.max(end-(video?3:has?1.5:0.5),from);   // keep to the live end
      if(v.paused&&!hold)start(v,has);
      if(!sb.updating&&end>60&&v.buffered.start(0)<end-30){try{sb.remove(0,end-30);}catch(e){}}}});
-   try{const r=await fetch('/video?'+q); const rd=r.body.getReader();
-    for(;;){const {value,done}=await rd.read(); if(done||g!==gen)break; queue.push(value); pump();}
+   try{for(let after=0;share&&g===gen;){
+     const r=await fetch('/new?'+q+'&after='+after); if(!r.ok||r.headers.get('X-Again'))break;
+     const b=await r.arrayBuffer(); after=r.headers.get('X-Upto'); if(b.byteLength){queue.push(b); pump();}
+     await rest(250);}
+    if(!share){const r=await fetch('/video?'+q); const rd=r.body.getReader();
+    for(;;){const {value,done}=await rd.read(); if(done||g!==gen)break; queue.push(value); pump();}}
    }catch(e){}
    if(g===gen)setTimeout(()=>{if(g===gen)show(camera,'h264',mime)},video?100:1000);   // the stream ended: again
   },{once:true});}
- history.replaceState(null,'','?camera='+encodeURIComponent(camera)+(document.body.className?'&embed':''));}
+ history.replaceState(null,'','?camera='+encodeURIComponent(camera)+(document.body.className?'&embed':'')+(mute?'&mute':'')+(share?'&share':''));}
 sel.onchange=()=>{const c=last.find(x=>String(x.key)===sel.value); if(c)show(c.key,c.codec,c.mime);};
 let last=[];
 async function poll(){try{
@@ -193,6 +204,10 @@ class Feed:
         self.video = isinstance(key, str)
         self.name = f'Video {key[1:]}' if self.video else f'Camera {key}'
         self.recent = []               # its last few segments, for a browser that joins
+        # the same for a page that asks for what is new: numbered from the time
+        # it started, so that a page from before a restart is told to start again
+        self.count = self.start = int(time.time())
+        self.kept = collections.deque(maxlen=6)        # (its number, the segment)
         self.state = self.file = ''    # what the video agent says it is doing
 
 
@@ -250,13 +265,26 @@ class Viewer:
             if feed.segment is not None and (feed.segment['init'] != f['init']
                                              or f['seq'] <= feed.segment['seq']):
                 feed.recent = []
+                feed.start = feed.count                # the numbers after this belong together
                 for q in list(feed.watchers):      # a new size or encoder, or its times
                     put_newest(q, None)            # start from 0 again: start again
             feed.recent = feed.recent[-(JOIN - 1):] + [f['video']] if video else [f['video']]
+            feed.count += 1
+            feed.kept.append((feed.count, f['video']))
             feed.segment, feed.codec, feed.received = f, 'h264', feed.received + 1
             self.arrived(feed, now, len(f['video']))
             for q in list(feed.watchers):
                 put_newest(q, f['video'])
+
+    def newer(self, feed: Feed, after: int):
+        """(What has come since segment AFTER, the last one's number); the
+        start-up part and the latest for 0; None to start again."""
+        with self.lock:
+            if not after:
+                return feed.segment['init'] + b''.join(feed.recent), feed.count
+            if not feed.start < after <= feed.count:
+                return None
+            return b''.join(v for n, v in feed.kept if n > after), feed.count
 
     def on_video(self, msg) -> None:
         self.on_segment(msg, video=True)
@@ -310,15 +338,27 @@ class Viewer:
             def log_message(self, *a):
                 pass
 
-            def reply(self, body: bytes, kind: str, anyone: bool = False) -> None:
+            def reply(self, body: bytes, kind: str, anyone: bool = False, extra=None) -> None:
                 self.send_response(200)
                 self.send_header('Content-Type', kind)
                 if anyone:     # the console's agents page (another port) reads these
-                    self.send_header('Access-Control-Allow-Origin', '*')
+                    self.allow()
                 self.send_header('Cache-Control', 'no-store')
                 self.send_header('Content-Length', str(len(body)))
+                for name, value in (extra or {}).items():
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(body)
+
+            def allow(self) -> None:
+                """Let UMM's own pages, on another port of the same machine, read
+                this: not whatever other site is open in the browser."""
+                origin = self.headers.get('Origin') or ''
+                host = urlparse(origin).hostname
+                if host and host in ('localhost', '127.0.0.1', '::1',
+                                     urlparse('//' + (self.headers.get('Host') or '')).hostname):
+                    self.send_header('Access-Control-Allow-Origin', origin)
+                    self.send_header('Vary', 'Origin')
 
             def do_GET(self):
                 url = urlparse(self.path)
@@ -334,6 +374,15 @@ class Viewer:
                         self.send_error(404, 'no video from that camera yet')
                     else:
                         self.video(feed)
+                elif url.path == '/new':
+                    feed = viewer.find(camera)
+                    after = (parse_qs(url.query).get('after') or ['0'])[0]
+                    if feed is None or feed.segment is None or not after.isdigit():
+                        self.send_error(404, 'no video from that camera yet')
+                    else:
+                        got = viewer.newer(feed, int(after))
+                        self.reply(got[0] if got else b'', 'video/mp4', extra={
+                            'X-Upto': str(got[1])} if got else {'X-Again': '1'})
                 elif url.path in ('/frame.jpg', '/stream'):
                     feed = viewer.find(camera)
                     if feed is None or feed.latest is None:
@@ -353,7 +402,7 @@ class Viewer:
                 self.send_response(200)
                 self.send_header('Content-Type', 'video/mp4')
                 self.send_header('Cache-Control', 'no-store')
-                self.send_header('Access-Control-Allow-Origin', '*')
+                self.allow()
                 self.end_headers()
                 try:
                     self.wfile.write(init)               # the start-up part, then from the
@@ -383,7 +432,7 @@ class Viewer:
                 self.send_header('Content-Type',
                                  f'multipart/x-mixed-replace; boundary={BOUNDARY}')
                 self.send_header('Cache-Control', 'no-store')
-                self.send_header('Access-Control-Allow-Origin', '*')
+                self.allow()
                 self.end_headers()
                 try:
                     while True:

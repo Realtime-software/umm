@@ -20,13 +20,16 @@ Receives:
                         camera, Int[number], Int[position-ms]
     101  Settings   [Char[folder] "~/umm/Recordings"] [Int[days] 7]
                     [Int[gb] 10]: the oldest are deleted, for good, beyond
-                    either; 0 is no limit.  Nothing is deleted until it has
+                    either; 0 is no limit.  [Int[always-gb] 20] is for cameras that
+                    are always recorded (Char[cause] "always"), in place of
+                    Int[gb], so they never push out the others.  Nothing is deleted until it has
                     been given Settings, so a missing one costs no recordings
     102  FilesStatus          the answer is FilesState
 Sends:
     5515,106 Row and 5515,105 QueryDone, 5515,100 Failed: the answers
     5515,102 RecordError      a recording could not be written: why
-    103  FilesState  JSON: settings, recordings, bytes, oldest, note
+    103  FilesState  JSON: settings, recordings, bytes, oldest, always (bytes,
+                    recordings, and hours: how long they are kept, about), note
 
 A file holds everything there is to know about its recording, so there is no
 index to lose: files can be copied, renamed, moved to another computer and put
@@ -67,13 +70,13 @@ from umm.modules import database as db
 from umm.types.builtin import BoolType, JsonType
 from media.camera.common import (
     fields, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_FILES, RECORDING, RECORDED,
-    REC_SEGMENT, FILES_SETTINGS, FILES_STATUS, FILES_STATE, META_GB, META_DURATION, META_WIDTH,
+    REC_SEGMENT, FILES_SETTINGS, FILES_STATUS, FILES_STATE, META_GB, META_ALWAYS_GB, META_DURATION, META_WIDTH,
     META_HEIGHT, META_MIME, META_INIT, META_VIDEO, META_AREA, META_POSITION, META_KB,
     mp4_scales, mp4_times)
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER, META_FOLDER, META_DAYS
 
 BOOL, JSON = BoolType(), JsonType()
-DEFAULTS = {'folder': '~/umm/Recordings', 'days': 7, 'gb': 10}
+DEFAULTS = {'folder': '~/umm/Recordings', 'days': 7, 'gb': 10, 'always_gb': 20}
 QUIET = 15.0            # a recording with nothing new for this long is not going on
 LOOK_EVERY = 10.0       # seconds between looks for files that came or went, and old ones
 MARK, HEAD, PIECE, TAIL = b'UMM1', b'H', b'P', b'E'
@@ -354,26 +357,48 @@ class Files:
         """Delete the oldest beyond the settings, but never one being recorded."""
         if not self.told:
             return 0
-        files, days, gone = self.in_order(), self.settings['days'], 0
-        used, most = sum(f.size for f in files), self.settings['gb'] * 1e9
-        for f in files:
-            if not (days and f.head['start'] < time.time() - days * 86400 or most and used > most):
-                break
-            if f.end is None and f is files[-1]:
-                break
-            if f.end is None and time.time() - f.path.stat().st_mtime < 60:
-                continue
-            f.path.unlink()
-            del self.files[f.key]
-            used, gone = used - f.size, gone + 1
-            try:
-                f.path.parent.rmdir()               # the day's, if that was its last
-            except OSError:
-                pass
+        days, gone = self.settings['days'], 0
+        for always, limit in ((False, 'gb'), (True, 'always_gb')):
+            files = [f for f in self.in_order() if self.is_always(f) == always]
+            used, most = sum(f.size for f in files), self.settings[limit] * 1e9
+            for f in files:
+                if not (days and f.head['start'] < time.time() - days * 86400 or most and used > most):
+                    break
+                if f.end is None and f is files[-1]:
+                    break
+                if f.end is None and time.time() - f.path.stat().st_mtime < 60:
+                    continue
+                f.path.unlink()
+                del self.files[f.key]
+                used, gone = used - f.size, gone + 1
+                try:
+                    f.path.parent.rmdir()           # the day's, if that was its last
+                except OSError:
+                    pass
         if gone:
             self.say(f"{gone} old recording{'s' if gone > 1 else ''} deleted")
             self.send_state()
         return gone
+
+    @staticmethod
+    def is_always(file: File) -> bool:
+        return file.head.get('cause') == 'always'
+
+    def always(self, files: list) -> dict:
+        """What there is of cameras that are always recorded, and for how many
+        hours it is kept, going by what they have sent in the last day."""
+        mine = [f for f in files if self.is_always(f)]
+        rate, last = 0.0, {}
+        for f in reversed(mine):                    # each camera's last few
+            if len(last.setdefault(f.key[0], [])) < 3 and f.head['start'] > time.time() - 86400:
+                last[f.key[0]].append(f)
+        for some in last.values():
+            ms = sum(f.end['duration'] if f.end else f.length() for f in some)
+            rate += sum(f.size for f in some) / (ms / 1000) if ms > 5000 else 0
+        most = [self.settings['always_gb'] * 1e9 / rate / 3600] if rate and self.settings['always_gb'] else []
+        most += [self.settings['days'] * 24] if self.settings['days'] else []
+        return {'recordings': len(mine), 'bytes': sum(f.size for f in mine),
+                'hours': round(min(most), 1) if rate and most else None}
 
     # ── saving ────────────────────────────────────────────────────────────────
 
@@ -521,11 +546,12 @@ class Files:
         f = fields(msg)
         new = {'folder': f.get(('Char', META_FOLDER), self.settings['folder']).strip(),
                'days': f.get(('Int', META_DAYS), self.settings['days']),
-               'gb': f.get(('Int', META_GB), self.settings['gb'])}
+               'gb': f.get(('Int', META_GB), self.settings['gb']),
+               'always_gb': f.get(('Int', META_ALWAYS_GB), self.settings['always_gb'])}
         if not Path(new['folder']).expanduser().is_absolute():
             self.note = 'Char[folder] must be a whole path, or start with ~/'
-        elif new['days'] < 0 or new['gb'] < 0:
-            self.note = 'Int[days] and Int[gb] must be 0 (no limit) or more'
+        elif min(new['days'], new['gb'], new['always_gb']) < 0:
+            self.note = 'Int[days], Int[gb] and Int[always-gb] must be 0 (no limit) or more'
         else:
             moved, self.settings, self.note, self.told = new['folder'] != self.settings['folder'], new, '', True
             if moved:
@@ -553,7 +579,7 @@ class Files:
         now = [f for f in files if self.going_on(f)]
         last = next((f for f in reversed(files) if f not in now and f.path.exists()), None)
         doc = {'settings': self.settings, 'recordings': len(files), 'bytes': sum(f.size for f in files),
-               'oldest': files[0].head['start'] if files else None, 'deletes': self.told, 'note': self.note,
+               'oldest': files[0].head['start'] if files else None, 'deletes': self.told, 'always': self.always(files), 'note': self.note,
                'now': [self.summary(f) for f in now], 'latest': self.summary(last) if last else None}
         self.agent.send(self.mtype, FILES_STATE, [JSON.make_tlv(json.dumps(doc))], channel=channel)
 
@@ -576,7 +602,9 @@ def capability(mtype: int, name: str):
                             T(2, 'Int', 'Days to keep them (0: no limit).', required=False, meta=META_DAYS,
                               default='7', minimum=0),
                             T(2, 'Int', 'And at most this much (0: no limit).', required=False, unit='GB',
-                              meta=META_GB, default='10', minimum=0)]),
+                              meta=META_GB, default='10', minimum=0),
+                            T(2, 'Int', 'The same for cameras that are always recorded.', required=False,
+                              unit='GB', meta=META_ALWAYS_GB, default='20', minimum=0)]),
             SubtypeSpec(FILES_STATUS, 'FilesStatus', 'Ask what it has.', 'in', response_subtype=FILES_STATE),
             SubtypeSpec(FILES_STATE, 'FilesState', 'What it has.', 'out',
                         output_tlvs=[T(18, 'JSON', 'settings, recordings, bytes, oldest, note; now: '

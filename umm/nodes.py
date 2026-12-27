@@ -272,7 +272,7 @@ class NodeService:
                 'supervisor', 'router', 'state', 'pid', 'since', 'exit')
         elsewhere = not ctl.router_here(cfg)
         # Only the descriptions this machine alone has: the reader has the
-        # supplied ones, and the report must fit the C router's 32 KB message.
+        # supplied ones, and the report must fit a C router's 32 KB message (1.8.1 and before).
         own = ctl.own_descriptions(cfg)
         agents = []
         for a in data.get('agents', []):

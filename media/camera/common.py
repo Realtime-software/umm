@@ -73,6 +73,8 @@ STARTED       = 112
 ENDED         = 113
 LOST          = 114
 BACK          = 115
+IGNORE        = 116
+EXPECT        = 117
 
 # CameraRecorder (5514)
 RECORD        = 101
@@ -121,6 +123,7 @@ META_ACTIVE    = 1218   # Int: how many triggers are going on the camera
 META_POSITION  = 1209   # Int: how far into the recording
 META_KB        = 1219   # Int: its size, in thousands of bytes
 META_GB        = 1220   # Int: how much to keep, in thousands of millions of bytes
+META_ALWAYS_GB = 1221   # Int: the same, for cameras that are always recorded
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,

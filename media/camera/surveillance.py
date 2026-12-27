@@ -45,10 +45,12 @@ def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5) -> dict:
 
     def camera(msg, f, doc):
         got['cameras'][str(msg.origin)] = {
+            'id': getattr(msg.origin, 'id', None),
             'number': f.get(('Int', INT_META_INDEX)), 'state': f.get(('Char', META_STATE)), **doc}
 
     def control(msg, f, doc):
         doc['state'] = next((v for (kind, _), v in f.items() if kind == 'Char'), '')
+        doc['mtype'] = msg.mtype
         got['controls'][msg.mtype] = doc
     subs = [(MT_CAMERA, CAMERA_STATUS, CAMERA_STATE, camera),
             (MT_OBSERVER, OBS_STATUS, OBS_STATE, lambda m, f, d: got.update(
@@ -95,10 +97,11 @@ def running(agent, wait: float = 2.0) -> list:
     return list(found)
 
 
-def report(got: dict, on: bool = True, database: bool = False) -> dict:
+def report(got: dict, on: bool = True, database: bool = False, expected=()) -> dict:
     """What works and what does not: {'ok', 'cameras': [... each with its
     'problems'], 'problems': [...], 'recordings'}.  DATABASE: a database
-    that keeps recordings is running."""
+    that keeps recordings is running.  EXPECTED: the numbers of the cameras
+    there should be; one that does not answer is among 'cameras', missing."""
     obs, rec = got.get('observer'), got.get('recorder')
     problems: List[str] = []
     if obs is None:
@@ -123,6 +126,17 @@ def report(got: dict, on: bool = True, database: bool = False) -> dict:
                 one['problems'].insert(0, f'{len(same)} cameras have the number {number}: give one '
                                           'another Camera number on its tab.')
             cams.append(one)
+    for n in sorted(set(expected) - set(numbers)) if on else ():
+        cams.append({**_camera(n, {}, None, None, controls), 'state': 'missing', 'no_control': False,
+                     'recording': False, 'notes': [],
+                     'problems': ['Nothing is heard from it: is its computer on, and UMM running there?']})
+    cams.sort(key=lambda c: c['camera'] or 0)
+    working = {c['camera'] for c in cams if c['state'] == 'on'}
+    for c in cams:
+        c['also'] = [x['camera'] for x in cams if x['mode'] == 'with' and x['with'] == c['camera']]
+        if c['mode'] == 'with' and c['with'] not in working and c['state'] == 'on':
+            c['problems'].append(f"It is recorded when something happens on camera {c['with']}, "
+                                 'which is not working.')
     if not cams:
         problems.append('No camera answers: start one.')
     return {'ok': not problems and all(not c['problems'] for c in cams), 'on': on,
@@ -149,29 +163,43 @@ def _camera(number, c: dict, obs: Optional[dict], rec: Optional[dict], controls:
         if rec is not None and not _in(rec, number, None):
             why.append('The CameraRecorder is not receiving its pictures.')
     mine = [k for k in controls if _setting(k, 'camera') == str(number)]
+    # how it is recorded: itself, with (another camera), always or never
+    cause = _setting(mine[0], 'cause') if mine else ''
+    other = _setting(mine[0], 'with') if mine else ''
+    other = int(other) if other.isdigit() and other != str(number) else None
+    mode = None if not mine else {'always': 'always', 'off': 'never'}.get(cause, 'with' if other else 'itself')
+    source = other if mode == 'with' else number
     watched = set()
-    if obs is not None:
-        own = [w for w in obs.get('watches', []) if w.get('camera') == number]
+    if obs is not None and source not in obs.get('ignored', []):
+        own = [w for w in obs.get('watches', []) if w.get('camera') == source]
         for w in obs.get('watches', []):
-            if w.get('camera') == number or (w.get('camera') is None
+            if w.get('camera') == source or (w.get('camera') is None
                                              and not any(o['cause'] == w['cause'] for o in own)):
                 watched.add(w['cause'])
     if controls and not mine:
         why.append(f'No CameraControl is set to camera {number}, so it is not recorded by itself.')
     elif mine:
-        causes = {x for k in mine for x in CAUSES.get(_setting(k, 'cause'), ())}
-        can = causes & watched - (set() if sound else {'sound'})
+        causes = set(CAUSES.get(cause, ()))
+        can = causes & watched - (set() if sound or mode == 'with' else {'sound'})
         if not causes:
-            why.append('CameraControl is off for it, so it is not recorded by itself.')
+            pass                             # always, or never, as was chosen
         elif obs is not None and not can:
             why.append(f'It is to be recorded for {" or ".join(sorted(causes))}, which the Observer '
-                       'cannot report for it.')
-        elif 'sound' in causes and not sound:
+                       + ('cannot report for it.' if mode == 'itself' else f'does not watch camera {other} for.'))
+        elif mode == 'itself' and 'sound' in causes and not sound:
             notes.append('no sound, so only movement starts a recording')
-    recording = any(k.get('state') in ('RECORDING', 'FINISHING') for k in mine) or \
+        elif mode == 'itself' and obs is not None and causes - watched:
+            notes.append(f"the Observer watches it only for {' and '.join(sorted(watched))}, so "
+                         f"{' or '.join(sorted(causes - watched))} does not start a recording")
+    recording = any(k.get('state') in ('RECORDING', 'FINISHING', 'ALWAYS') for k in mine) or \
         bool(rec) and any(x.get('camera') == number and x.get('state') == 'recording'
                           for x in rec.get('cameras', []))
     return {'camera': number, 'name': c.get('name') or 'Camera', 'node': c.get('node') or '',
+            'id': c.get('id'), 'control': next((k.get('mtype') for k in mine), None),
+            'settings': {s['name']: str(s.get('value')) for s in mine[0].get('settings', [])} if mine else {},
+            'mode': mode, 'with': other if mode == 'with' else None,
+            'watched': obs is not None and number not in obs.get('ignored', []),
+            'no_control': bool(controls) and not mine and h264,
             'state': state, 'codec': s.get('codec'), 'sound': sound, 'width': s.get('width'),
             'fps': c.get('fps'), 'recording': recording, 'problems': why, 'notes': notes}
 
@@ -193,7 +221,10 @@ def lines(rep: dict) -> List[tuple]:
         if c['problems']:
             out += [('bad', f'{what}: {p}') for p in c['problems']]
         else:
-            out.append(('ok', f"{what}: on, watched, and recorded when something happens"
+            out.append(('ok', f"{what}: " + {
+                'always': 'on, and always recorded', 'never': 'on, and not recorded, as it is set',
+                'with': f"on, and recorded when something happens on camera {c['with']}"}.get(
+                    c['mode'], 'on, watched, and recorded when something happens')
                         + (', with sound' if c['sound'] else '')
                         + (' (recording now)' if c['recording'] else '')))
         out += [('info', f'{what}: {n}') for n in c['notes']]

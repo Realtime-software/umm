@@ -78,7 +78,7 @@ if sys.platform == 'win32':
 
 
 from ..agent import UMMAgent, UMMConnectionError
-from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_SEALED, MWORD_IGNORE_MATCH, MWORD_COPY, USER_TYPE_MIN, opaque_label, grouped_hex, printable_text
+from ..core.tlv import TLV, TLVBuffer, decode_all, TLV_TERM, TLV_INT, TLV_STRING, TLV_MSG, TLV_SUBSPEC, TLV_JSON, TLV_RAW, TLV_SEALED, MWORD_IGNORE_MATCH, MWORD_COPY, USER_TYPE_MIN, opaque_label, grouped_hex, printable_text
 from ..core.meta import meta_registry
 from ..core.messages import MType, SType, UMMMsg, UMMSubType, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
@@ -231,6 +231,9 @@ def load_parser_config(path, rules: Optional[dict] = None):
 # Channel names, as the console's log shows them ("8 Service")
 CHANNEL_NAMES = {1: 'App', 2: 'Confirm', 3: 'Debug', 4: 'Meta', 5: 'Heartbeat',
                  6: 'Supervisor', 7: 'Bridge', 8: 'Service', 128: 'Sim'}
+
+RAW_SHOWN = 64            # bytes of a Raw field written out; more, and only its size
+
 
 class MessageFormatter:
     """
@@ -563,6 +566,10 @@ class MessageFormatter:
                     return f'SubSpec{{{s_name}}}'
             except Exception:
                 pass
+
+        # Pictures, sound and video: how big it is, not all of it
+        if tlv.type_id == TLV_RAW and len(tlv.value) > RAW_SHOWN and not show_hex:
+            return f'{type_name}{meta_str}{mword_str} {len(tlv.value)} bytes'
 
         if handler:
             try:
@@ -1410,7 +1417,8 @@ def _main() -> None:
                         'is not a terminal (a pipe, or the log runumm writes) — '
                         'otherwise they stay sealed there')
     p.add_argument('--hex',      action='store_true', dest='show_hex',
-                   help='Show unknown TLV values as hex')
+                   help='Show unknown TLV values as hex, and the whole of a long '
+                        'Raw field, such as video, rather than its size')
     p.add_argument('--flags',    action='store_true', dest='show_flags',
                    help='Show message flags (RTR/RCV/APP confirm) when non-zero')
     p.add_argument('--raw',      action='store_true', dest='raw_mode',

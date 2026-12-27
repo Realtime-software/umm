@@ -39,7 +39,7 @@ $(LIB): $(OBJS)
 
 $(OBJS_DIR)/%.o: $(SRC_DIR)/%.c $(INC_DIR)/umm_types.h $(INC_DIR)/umm_tlv.h \
                                   $(INC_DIR)/umm_agent.h $(INC_DIR)/umm_router.h \
-                                  $(INC_DIR)/umm_ed25519.h $(INC_DIR)/umm_seal.h
+                                  $(INC_DIR)/umm_ed25519.h $(INC_DIR)/umm_seal.h | $(OBJS_DIR)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # ── router binary ─────────────────────────────────────────────────────────────

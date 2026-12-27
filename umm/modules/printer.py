@@ -76,7 +76,7 @@ ST_PRINTERS, ST_PRINTER_LIST = 101, 102
 ST_PRINT, ST_NEED, ST_PIECE = 103, 104, 105
 ST_JOB_STATE, ST_CANCEL = 106, 107
 
-PIECE = 24_000          # bytes in a Piece: within the C router's 32 KB message
+PIECE = 24_000          # bytes in a Piece: within an older C router's 32 KB message
 WINDOW = 16             # pieces asked for at a time
 ASK_AGAIN = 5.0         # seconds with no piece before it asks again
 GIVE_UP = 60.0          # seconds with no piece before the job fails

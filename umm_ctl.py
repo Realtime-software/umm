@@ -79,6 +79,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -653,6 +654,8 @@ class Config:
     # [surveillance], written by runumm surveillance
     surveillance_on:   bool      = False      # its agents start with UMM, its cameras turned on
     surveillance_issues: List[str] = field(default_factory=list)
+    cameras_expected:  List[int] = field(default_factory=list)   # there should be these
+    cameras_unwatched: List[int] = field(default_factory=list)   # the Observer leaves these out
     agents:        Dict[str, AgentDef] = field(default_factory=dict)
     groups:        Dict[str, GroupDef] = field(default_factory=dict)
     pid_dir:       Path          = Path('.pids')
@@ -988,7 +991,8 @@ class Config:
 
         # Check mtype conflicts. A manual agent sharing an mtype is a drop-in
         # alternative (pump-ruby for the Python pump), started by hand instead
-        # of the other, so only agents that start automatically can clash.
+        # of the other, so only agents that start automatically can clash;
+        # and not those that are made to share it (several = yes: cameras).
         mtype_owners: Dict[int, str] = {}
         for agent in self.agents.values():
             if agent.agent_type is not None:
@@ -1001,6 +1005,8 @@ class Config:
                 if agent.is_manual:
                     continue
                 if mt in mtype_owners:
+                    if agent.several and self.agents[mtype_owners[mt]].several:
+                        continue
                     issues.append(
                         f"ERROR  [{agent.name}] type={mt} conflicts with "
                         f"[{mtype_owners[mt]}] — both claim mtype {mt}")
@@ -1482,6 +1488,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
 
 
 CAMERA_MODULE = 'media.camera.camera'
+OBSERVER_MODULE = 'media.camera.observer'
 SURVEILLANCE = 'surveillance'               # the group, the section and the command
 
 
@@ -1504,13 +1511,20 @@ def _surveillance_agents(cfg: Config, only: List[str], without: List[str]) -> tu
 
 
 def _apply_surveillance(cfg: Config, s) -> None:
-    """The [surveillance] section: agents, without, on.  When it is on, its
-    agents start with UMM (so after a power failure too), and its cameras are
-    turned on each time they attach, sending H.264 unless set otherwise."""
+    """The [surveillance] section: agents, without, on, cameras, unwatched.
+    When it is on, its agents start with UMM (so after a power failure too),
+    and its cameras are turned on each time they attach, sending H.264 unless
+    set otherwise.  The Observer is told which cameras there should be, and
+    which to leave out."""
     def names(key):
         return (s.get(key, '') or '').replace(',', ' ').split()
     chosen, unknown = _surveillance_agents(cfg, names('agents'), names('without'))
     cfg.surveillance_on = (s.get('on', '') or '').strip().lower() in ('yes', 'true', 'on', '1')
+    for key, into in (('cameras', cfg.cameras_expected), ('unwatched', cfg.cameras_unwatched)):
+        wrong = [w for w in names(key) if not w.isdigit()]
+        into += sorted({int(w) for w in names(key) if w.isdigit()})
+        if wrong:
+            cfg.surveillance_issues.append(f"ERROR  [surveillance] {key}: camera numbers, not {' '.join(wrong)}")
     if unknown:
         cfg.surveillance_issues.append(f"ERROR  [surveillance]: no agent is called {', '.join(unknown)}")
     for a in chosen:
@@ -1519,6 +1533,9 @@ def _apply_surveillance(cfg: Config, s) -> None:
             continue
         if a.is_manual:
             a.after = 'supervisor' if 'supervisor' in cfg.agents else 'router'
+        if a.module == OBSERVER_MODULE:
+            a.startup_messages += [f'Observer,Expect Int[index] {n}' for n in cfg.cameras_expected] \
+                + [f'Observer,Ignore Int[index] {n}' for n in cfg.cameras_unwatched]
         if a.module == CAMERA_MODULE:
             said = ' '.join(a.startup_messages)
             if 'Char[codec]' not in said:
@@ -3709,40 +3726,58 @@ def _project_venv_python(root: Path) -> str:
 
 def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
                      debug: bool = False) -> int:
-    """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status].
+    """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status
+    | choose AGENT ... | record CAMERA HOW | forget CAMERA | controls | watch].
     start: UMM if it is not running, this machine's surveillance agents, the
     cameras turned on; then whether it is all working.  It stays on: UMM
-    starts it again with everything else, until surveillance stop."""
+    starts it again with everything else, until surveillance stop.
+    choose: which agents this machine has, on or off.
+    record: when a camera is recorded: itself (when something happens on it),
+    with CAMERA (when something happens on that one), always or never; then
+    watched, to have the Observer watch it all the same, and also CAMERA ...
+    (or none), those recorded with it.
+    forget: a camera that is no longer there.  controls: a CameraControl for
+    each camera that has none, and those there are are remembered.  watch: for the UMM
+    Surveillance page, the report as a line of JSON again and again."""
     what = (words[0] if words else 'start').lower()
     rest = [w for w in words[1:] for w in w.replace(',', ' ').split()]
-    if what not in ('start', 'stop', 'status') or (rest and what != 'start'):
-        err("runumm surveillance start [AGENT ...] [without AGENT ...], stop or status")
+    if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget') \
+            or (rest and what not in ('start', 'choose', 'record', 'forget')) \
+            or (what in ('choose', 'record', 'forget') and not rest):
+        err("runumm surveillance start [AGENT ...] [without AGENT ...], choose AGENT ..., "
+            "record CAMERA HOW, forget CAMERA, stop, status or open")
         return 2
     if cfg.mode_error:
         err(cfg.mode_error)
         return 1
     if what == 'status':
         return _surveillance_report(cfg, as_json)
+    if what == 'watch':
+        return _surveillance_watch(cfg)
 
-    def again() -> Config:
-        new = parse_config(cfg.config_files[0], _local_path(cfg))
-        export_mode(new)                          # the mode, this machine's name
-        return new
+    if what == 'record':
+        return _surveillance_record(cfg, rest)
+    if what == 'forget':
+        if not all(w.isdigit() for w in rest):
+            err("runumm surveillance forget CAMERA: its number")
+            return 2
+        return _know_cameras(cfg, sorted(set(cfg.cameras_expected) - {int(w) for w in rest}))
+    if what == 'controls':
+        rep = _surveillance_now(cfg)
+        if _remember_cameras(cfg, rep):
+            cfg = _read_again(cfg)
+        if not _add_controls(cfg, rep, debug):
+            ok("Every camera that can be recorded has a CameraControl")
+        return 0
     if what == 'stop':
         if cfg.surveillance_on:
             _set_local_setting(cfg, 'on', 'no', SURVEILLANCE)
-            cfg = again()
+            cfg = _read_again(cfg)
         pm = ProcessManager(cfg, debug=debug)
         _reload_settings(cfg)                     # its cameras are not turned on again
         head("Stopping surveillance")
         print()
-        ours = [a for a in cfg.agents.values() if a.surveillance]
-        # the cameras last: those that record finish what they are recording
-        for a in sorted(cfg._order(ours), key=lambda a: (a.module == CAMERA_MODULE,
-                                                         a.name == 'recording-files')):
-            if a.status() == 'running' or a.launcher_pid():
-                pm.stop(a)
-            a.forget_exit()
+        _surveillance_stop(pm, cfg, [a for a in cfg.agents.values() if a.surveillance])
         print()
         ok("Surveillance is off on this machine. UMM is still running; "
            "'runumm surveillance' starts it again.")
@@ -3761,12 +3796,32 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
             err(f"No agent is called {', '.join(unknown)}" if unknown else "That leaves no agents")
             info(f"Surveillance's: {', '.join(a.name for a in cfg.get_group(SURVEILLANCE))}")
             return 2
+        if what == 'choose':
+            # said as what is left out where it can be, so that an agent a
+            # later UMM adds is not
+            usual, wanted = _surveillance_agents(cfg, [], [])[0], {a.name for a in chosen}
+            if wanted <= {a.name for a in usual}:
+                only, without = [], [a.name for a in usual if a.name not in wanted]
         text = _with_setting(text, 'agents', ' '.join(only) or None, SURVEILLANCE)
         text = _with_setting(text, 'without', ' '.join(without) or None, SURVEILLANCE)
+    if what == 'choose':
+        before = {a.name for a in cfg.agents.values() if a.surveillance}
+        if text != local_text and _write_local_checked(cfg, text, "The agents surveillance has here"):
+            return 1
+        cfg = _read_again(cfg)
+        now = {a.name for a in cfg.agents.values() if a.surveillance}
+        if not cfg.surveillance_on:
+            return 0
+        pm = ProcessManager(cfg, debug=debug)
+        _reload_settings(cfg)
+        _surveillance_stop(pm, cfg, [cfg.agents[n] for n in before - now])
+        if pm.check_router() and now - before:
+            cmd_start(cfg, None, pm, missing=True, only=now - before)
+        return 0
     text = _with_setting(text, 'on', 'yes', SURVEILLANCE)
     if text != local_text and _write_local_checked(cfg, text, "Surveillance is on"):
         return 1
-    cfg = again()
+    cfg = _read_again(cfg)
     pm = ProcessManager(cfg, debug=debug)
     ours = [a for a in cfg.agents.values() if a.surveillance]
     sup = cfg.agents.get('supervisor')
@@ -3778,48 +3833,389 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     if not pm.check_router():
         err(f"No router answers at {cfg.router}:{cfg.port}, so surveillance has not started")
         return 1
-    return _surveillance_report(cfg, as_json, wait=40)
+    return _surveillance_report(cfg, as_json, wait=40, controls=True)
 
 
-def _surveillance_report(cfg: Config, as_json: bool = False, wait: float = 0) -> int:
-    """Print whether the cameras are watched and recorded; asked again for up
-    to WAIT seconds while something is not right yet, or until nothing has
-    changed for a while.  0 if all is well."""
+def _read_again(cfg: Config) -> Config:
+    """The settings as they are now, umm.local.conf having changed."""
+    new = parse_config(cfg.config_files[0], _local_path(cfg))
+    export_mode(new)                              # the mode, this machine's name
+    return new
+
+
+def _surveillance_stop(pm: ProcessManager, cfg: Config, agents: list) -> None:
+    # the cameras last: those that record finish what they are recording
+    for a in sorted(cfg._order(agents), key=lambda a: (a.module == CAMERA_MODULE,
+                                                       a.name == 'recording-files')):
+        if a.status() == 'running' or a.launcher_pid():
+            pm.stop(a)
+        a.forget_exit()
+
+
+CONTROL_FSM = 'camera_control.fsm'
+_CONTROLS_CAMERA = re.compile(r'Char\[name\]\s*"camera"\s+Char\[value\]\s*"?(\d+)')
+
+
+def _controls(cfg: Config) -> dict:
+    """The CameraControls in the settings: camera number -> agent."""
+    out = {}
+    for a in cfg.agents.values():
+        if any(CONTROL_FSM in o for o in a.options):
+            said = _CONTROLS_CAMERA.findall(' '.join(a.startup_messages))
+            out.setdefault(int(said[-1]) if said else 1, a)
+    return out
+
+
+def _add_controls(cfg: Config, rep: dict, debug: bool = False) -> List[int]:
+    """A CameraControl of its own, in umm.local.conf and started, for each
+    camera in the report REP that has none.  Only where surveillance is on
+    with a CameraControl among its agents (the machine with the router), so
+    two machines do not both add one.  The cameras' numbers."""
+    if not cfg.surveillance_on or not any(a.surveillance for a in _controls(cfg).values()):
+        return []
+    have = _controls(cfg)
+    need = sorted({c['camera'] for c in rep.get('cameras', []) if c.get('no_control')
+                   and isinstance(c['camera'], int) and c['camera'] not in have})
+    if not need:
+        return []
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    used = {a.agent_type for a in cfg.agents.values()} | set(rep.get('mtypes') or [])
+    names = []
+    for n in need:
+        name, k = f'camera-control-{n}', 2
+        while name in cfg.agents:
+            name, k = f'camera-control-{n}-{k}', k + 1
+        mt = next(m for m in range(5516 + 10 * (n - 1) if 1 < n < 100 else 5526, 65535, 10) if m not in used)
+        used.add(mt)
+        names.append(name)
+        text = text.rstrip() + f"""
+
+# Records camera {n}: made by runumm surveillance.  Its tab changes how long
+# it goes on and what starts it.
+[agent.{name}]
+description = Records camera {n} when the observer reports something
+module    = umm.modules.fsm
+group     = surveillance
+after     = manual
+name      = CameraControl-{name[len('camera-control-'):]}
+type      = {mt}
+options   = --config media/camera/{CONTROL_FSM}
+restart   = always
+restart_delay = 3
+
+[startup.{name}]
+{mt},105 Char[name] "camera" Char[value] "{n}"
+"""
+    chosen = re.search(r'(?ims)^\[surveillance\][^\[]*?^agents\s*[=:]\s*(.*?)$', text)
+    if chosen and chosen.group(1).strip():
+        text = _with_setting(text, 'agents', ' '.join([chosen.group(1).strip(), *names]), SURVEILLANCE)
+    if _write_local_checked(cfg, text, f"A CameraControl for camera {' and '.join(map(str, need))}"):
+        return []
+    cfg = _read_again(cfg)
+    _reload_settings(cfg)
+    cmd_start(cfg, None, ProcessManager(cfg, debug=debug), missing=True, only=set(names))
+    return need
+
+
+def _to_agents(cfg: Config, messages: List[str]) -> bool:
+    """Send MESSAGES, typed as in umm.conf, to whoever takes them."""
+    from umm.agent import UMMAgent
+    from umm.tools.send import parse_message
+    import contextlib, io
+    if not messages or not _port_open(cfg.router, cfg.port):
+        return False
+    agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+    if not agent.connect():
+        return False
+    try:
+        for m in messages:
+            with contextlib.redirect_stdout(io.StringIO()):
+                mtype, subtype, tlvs = parse_message(m)
+            agent.send(mtype, subtype, tlvs)
+        time.sleep(0.3)
+    finally:
+        agent.disconnect()
+    return True
+
+
+def _starts_recordings(cfg: Config) -> bool:
+    """Whether this is the machine that starts the recordings, and has the
+    Observer: the one where the cameras are set up and remembered."""
+    return any(a.surveillance for a in _controls(cfg).values()) \
+        and any(a.surveillance and a.module == OBSERVER_MODULE for a in cfg.agents.values())
+
+
+def _know_cameras(cfg: Config, numbers: List[int]) -> int:
+    """Remember that there should be these cameras, and tell the Observer,
+    which says when one is not there."""
+    local, before = _local_path(cfg), set(cfg.cameras_expected)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    text = _with_setting(text, 'cameras', ' '.join(map(str, numbers)) or None, SURVEILLANCE)
+    if _write_local_checked(cfg, text, f"The cameras there should be: {', '.join(map(str, numbers)) or 'none'}"):
+        return 1
+    _reload_settings(cfg)
+    _to_agents(cfg, [f'Observer,Expect Int[index] {n}' + ('' if n in numbers else ' Bool[on] false')
+                     for n in sorted(before ^ set(numbers))])
+    return 0
+
+
+def _remember_cameras(cfg: Config, rep: dict) -> bool:
+    """The cameras that are on in the report REP are ones there should be."""
+    new = {c['camera'] for c in rep.get('cameras', []) if c.get('new')}
+    return bool(new) and _know_cameras(cfg, sorted(new | set(cfg.cameras_expected))) == 0
+
+
+def _surveillance_record(cfg: Config, words: List[str]) -> int:
+    """runumm surveillance record CAMERA itself | with CAMERA | always | never
+    [watched] [also CAMERA ... | also none]."""
+    low = [w.lower() for w in words]
+    also = None
+    if 'also' in low:
+        i = low.index('also')
+        also, low = low[i + 1:], low[:i]
+        also = [] if also == ['none'] else also or ['?']
+    watch = low[-1:] == ['watched']
+    low = low[:-1] if watch else low
+    number, how = low[:1], low[1:2]
+    with_ = low[2:]
+    if not (number and number[0].isdigit() and how and how[0] in ('itself', 'with', 'always', 'never')
+            and (len(with_) == 1 and with_[0].isdigit() if how == ['with'] else not with_)
+            and (also is None or all(w.isdigit() for w in also))):
+        err("runumm surveillance record CAMERA itself, with CAMERA, always or never "
+            "[watched] [also CAMERA ... or none]")
+        return 2
+    n, how = int(number[0]), how[0]
+    source = int(with_[0]) if with_ else None
+    also = None if also is None else {int(w) for w in also}
+    if not _starts_recordings(cfg):
+        err("This computer does not start the recordings: do it on the main one, "
+            "which has CameraControl and the Observer")
+        return 1
+    rep = _surveillance_now(cfg)
+    cams = {c['camera']: c for c in rep['cameras']}
+    by_type = {a.agent_type: a for a in cfg.agents.values() if a.agent_type}
+
+    follows = {x: c['with'] for x, c in cams.items() if c['mode'] == 'with'}
+    was = {x for x, y in follows.items() if y == n}
+    followers = was if also is None else also
+    changes = {n: (how, source)}
+    changes.update({x: ('with', n) for x in followers - was})
+    changes.update({x: ('itself', None) for x in was - followers})
+    # what cannot be: only a camera that is itself watched can start others
+    wrong = None
+    lost = sorted(x for x in changes if x not in cams or not cams[x].get('control'))
+    if lost:
+        wrong = f"No CameraControl answers for camera {' or '.join(map(str, lost))}"
+    elif source == n or n in followers:
+        wrong = f"Camera {n} cannot be recorded with itself: say itself"
+    elif source is not None and source not in cams:
+        wrong = f"There is no camera {source}"
+    elif source is not None and (source in follows or source in followers):
+        wrong = f"Camera {source} is itself recorded with another: choose the one that is watched"
+    elif source is not None and followers:
+        many = len(followers) > 1
+        wrong = (f"Camera{'s' * many} {' and '.join(map(str, sorted(followers)))} {'are' if many else 'is'} recorded with camera {n}, "
+                 "so that one has to be watched itself")
+    elif [x for x in followers if x in follows.values()]:
+        x = next(x for x in followers if x in follows.values())
+        wrong = f"Others are recorded with camera {x}, so it has to be watched itself"
+    if wrong:
+        err(wrong)
+        return 1
+
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    messages, quoted = [], lambda k, v: f'Char[name] "{k}" Char[value] "{v}"'
+    for x, (mode, src) in sorted(changes.items()):
+        c = cams[x]
+        a = by_type.get(c['control'])
+        if a is None:
+            err(f"Camera {x}'s CameraControl is not one of this computer's")
+            return 1
+        now = dict(c.get('settings') or {})
+        new = {**now, 'with': str(src or '')}
+        if mode in ('always', 'never'):
+            new['cause'] = {'always': 'always', 'never': 'off'}[mode]
+        elif now.get('cause') in ('always', 'off'):
+            new['cause'] = 'both'
+        if new['with'] != now.get('with'):
+            new['area'] = ''                      # that was another camera's
+        if new != now:
+            messages.append(f"{a.agent_type},105 " + ' '.join(quoted(k, new[k]) for k in new if new[k] != now.get(k)))
+        drop, others = set(), []
+        for _, line in cfg.message_sections.get(('startup', a.name.lower()), ('', []))[1]:
+            (drop.add if re.match(rf'\s*(?:{a.agent_type}|{re.escape(a.display_name)}),(?:105|Set)\b', line)
+             else others.append)(line)
+        text = _with_startup_lines(text, a.name, drop,
+                                   [f'{a.agent_type},105 {quoted(k, v)}' for k, v in new.items()], others)
+    # the Observer need not look at one that is not to be watched
+    out = set(cfg.cameras_unwatched)
+    for x, (mode, _) in changes.items():
+        starts_others = bool(followers) if x == n else False
+        if mode == 'itself' or starts_others or (x == n and watch):
+            out.discard(x)
+        else:
+            out.add(x)
+    text = _with_setting(text, 'unwatched', ' '.join(map(str, sorted(out))) or None, SURVEILLANCE)
+    said = {'itself': 'when something happens on it', 'with': f'when something happens on camera {source}',
+            'always': 'always', 'never': 'never'}[how]
+    if _write_local_checked(cfg, text, f"Camera {n} is recorded {said}"
+                            + (f"; camera{'s' * (len(followers) > 1)} {' and '.join(map(str, sorted(followers)))} with it" if followers else '')):
+        return 1
+    _reload_settings(cfg)
+    messages += [f'Observer,Ignore Int[index] {x}' + ('' if x in out else ' Bool[on] false')
+                 for x in sorted(set(cfg.cameras_unwatched) ^ out)]
+    if messages and not _to_agents(cfg, messages):
+        warn("UMM is not running: it is for its next start")
+    return 0
+
+
+def _web_page(cfg: Config, module: str, port: int) -> Optional[str]:
+    """The address on this machine of the web page of a viewer that runs here."""
+    for a in cfg.agents.values():
+        if a.module == module and a.status() == 'running':
+            o = list(a.options)
+            for i, w in enumerate(o):
+                if w == '--http' and i + 1 < len(o):
+                    port = int(o[i + 1])
+                elif w.startswith('--http='):
+                    port = int(w[7:])
+            return f'http://localhost:{port}/'
+    return None
+
+
+def _console_page(cfg: Config) -> Optional[str]:
+    """The web console's address on this machine, if one answers here."""
+    host = (cfg.gui_host or '').strip()
+    if host in ('', 'all', '*', '0.0.0.0', '127.0.0.1', '::1', '::'):
+        host = 'localhost'
+    if not cfg.gui_port or not _port_open(host, cfg.gui_port):
+        return None
+    return f"http://{f'[{host}]' if ':' in host else host}:{cfg.gui_port}/"
+
+
+def _surveillance_now(cfg: Config, agent=None) -> dict:
+    """The report, asked once.  AGENT: one already connected."""
     from media.camera import surveillance as S
     from umm.agent import UMMAgent
-    here = [{'name': a.name, 'display_name': a.display_name, 'state': a.state()['state']}
-            for a in cfg.agents.values() if a.surveillance]
+    ours = [a for a in cfg.agents.values() if a.surveillance]
+    group = {a.name for a in cfg.get_group(SURVEILLANCE)}
+    every = [{'name': a.name, 'display_name': a.display_name, 'state': a.state()['state'],
+              'mtype': a.agent_type,
+              'description': a.description or '', 'chosen': a.surveillance}
+             for a in cfg.agents.values() if a.surveillance or a.name in group]
+    here = [{k: a[k] for k in ('name', 'display_name', 'state')} for a in every if a['chosen']]
     rep = {'ok': False, 'on': cfg.surveillance_on, 'cameras': [], 'recordings': None,
+           'router': False,
            'problems': [f"UMM is not running: no router answers at {cfg.router}:{cfg.port}."]}
-    if _port_open(cfg.router, cfg.port):
-        agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
-        if agent.connect():
-            controls = {a.agent_type for a in cfg.agents.values()
-                        if a.agent_type and any('camera_control.fsm' in o for o in a.options)}
-            if wait and not as_json:
-                info("Checking that it is all working (this can take half a minute)...")
-            until, faults, since = time.monotonic() + wait, None, 0.0
-            try:
-                while True:
-                    names = S.running(agent)
-                    controls |= {mt for n, mt in names if n.startswith('CameraControl') and mt}
-                    rep = S.report(S.ask(agent, controls or (S.MT_CONTROL,)), cfg.surveillance_on,
-                                   any(n.startswith('CameraDatabase') for n, _ in names))
-                    now, was = time.monotonic(), faults
-                    faults = [rep['problems'], [c['problems'] for c in rep['cameras']]]
-                    since = now if faults != was else since
-                    if rep['ok'] or now >= until or now - since > 12:
-                        break
-                    time.sleep(1.5)
-            finally:
-                agent.disconnect()
+    own = None
+    if agent is None and _port_open(cfg.router, cfg.port):
+        own = agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+        if not own.connect():
+            agent = None
+    if agent is not None:
+        try:
+            names = S.running(agent)
+            controls = {a.agent_type for a in _controls(cfg).values() if a.agent_type}
+            controls |= {mt for n, mt in names if n.startswith('CameraControl') and mt}
+            rep = S.report(S.ask(agent, controls or (S.MT_CONTROL,)), cfg.surveillance_on,
+                           any(n.startswith('CameraDatabase') for n, _ in names), cfg.cameras_expected)
+            sets = cfg.surveillance_on and _starts_recordings(cfg)
+            for c in rep['cameras']:                  # for its tab: several are the same program
+                c['control_name'] = next((n for n, mt in names if mt and mt == c['control']), None)
+                c['new'] = sets and c['state'] == 'on' and isinstance(c['camera'], int) \
+                    and c['camera'] not in cfg.cameras_expected
+            rep['router'] = bool(names)
+            rep['mtypes'] = sorted({mt for _, mt in names if mt})
+        finally:
+            if own is not None:
+                own.disconnect()
     down = [a['name'] for a in here if a['state'] != 'running']
-    rep['here'] = here
-    if not cfg.surveillance_on and len(down) == len(here) and not rep['cameras']:
+    rep.update(here=here, agents=every, node=node_name(cfg), router_here=router_here(cfg),
+               sets_recording=_starts_recordings(cfg), console=_console_page(cfg),
+               live=_web_page(cfg, 'media.camera.viewer', 8910),
+               replay=_web_page(cfg, 'media.camera.recording_viewer', 8911))
+    if not cfg.surveillance_on and len(down) == len(ours) and not rep['cameras']:
         rep['problems'] = []                      # off, which is no fault
     if cfg.surveillance_on and down:
         rep['ok'] = False
         rep['problems'].append(f"Not running on this machine: {', '.join(down)}.")
+    return rep
+
+
+def _surveillance_watch(cfg: Config, every: float = 2.0) -> int:
+    """The report as a line of JSON, again and again on one connection, until
+    whoever started this goes (its end of standard input closes)."""
+    from umm.agent import UMMAgent
+
+    def gone():
+        try:
+            while sys.stdin.buffer.read(1):
+                pass
+        finally:
+            os._exit(0)
+    threading.Thread(target=gone, daemon=True).start()
+    stamp = lambda: [p.stat().st_mtime_ns if p.exists() else 0             # noqa: E731
+                     for p in (cfg.config_files[0], _local_path(cfg))]
+    read, agent, failed = stamp(), None, 0
+    while True:
+        try:
+            if stamp() != read:
+                read = stamp()
+                cfg = _read_again(cfg)
+            if agent is None and _port_open(cfg.router, cfg.port):
+                agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+                if not agent.connect():
+                    agent = None
+            rep = _surveillance_now(cfg, agent)
+            if agent is not None and not rep['router']:
+                agent.disconnect()                # it went: a new connection next time
+                agent = None
+            failed = 0
+        except Exception as exc:                  # the router went, or umm.local.conf is half written
+            if agent is not None:
+                try:
+                    agent.disconnect()
+                except Exception:
+                    pass
+                agent = None
+            failed += 1
+            if failed == 1:
+                continue                          # at once, with a new connection
+            rep = {'error': f'{type(exc).__name__}: {exc}'}
+        try:
+            print(json.dumps(rep), flush=True)
+        except OSError:
+            return 0
+        time.sleep(every)
+
+
+def _surveillance_report(cfg: Config, as_json: bool = False, wait: float = 0,
+                         controls: bool = False) -> int:
+    """Print whether the cameras are watched and recorded; asked again for up
+    to WAIT seconds while something is not right yet, or until nothing has
+    changed for a while.  CONTROLS: a camera without a CameraControl gets
+    one.  0 if all is well."""
+    from media.camera import surveillance as S
+    if wait and not as_json:
+        info("Checking that it is all working (this can take half a minute)...")
+    until, faults, since = time.monotonic() + wait, None, 0.0
+    while True:
+        rep = _surveillance_now(cfg)
+        now, was = time.monotonic(), faults
+        faults = [rep['problems'], [c['problems'] for c in rep['cameras']]]
+        since = now if faults != was else since
+        if controls and now - since > 3 and _add_controls(cfg, rep):
+            cfg, controls, faults = _read_again(cfg), False, None
+            until = max(until, now + 15)
+            continue
+        if not wait or rep['ok'] or now >= until or now - since > 12:
+            break
+        time.sleep(1.5)
+    if wait and _remember_cameras(cfg, rep):
+        cfg = _read_again(cfg)
+    here = rep['here']
     if as_json:
         print_json(rep)
         return 0 if rep['ok'] else 1
@@ -4634,18 +5030,23 @@ def cmd_print(args) -> int:
     return print_file.main(['--router', cfg.router, '--port', str(cfg.port), *words])
 
 
-def cmd_manager(args) -> int:
+def cmd_manager(args, app: str = 'Manager') -> int:
     """runumm manager [OPTIONS]: the UMM Manager, by this system's launcher.
     With no options it opens and the terminal is free again; with options
-    (the Manager's own) it runs here, so that what it prints is seen."""
+    (the Manager's own) it runs here, so that what it prints is seen.
+    APP 'Surveillance': runumm surveillance open, the same for that page."""
     words = sys.argv[sys.argv.index(args.command) + 1:]
+    page, typed = [], 'manager'
+    if app == 'Surveillance':
+        words, page, typed = words[words.index('open') + 1:], ['--surveillance'], 'surveillance open'
     if '--config' not in words and args.config != 'umm.conf':
         words += ['--config', args.config]               # given before the command
     if os.name == 'nt':
         if words:
-            return subprocess.call([sys.executable, str(UMM_ROOT / 'umm_manager.py'), *words])
-        return subprocess.call([str(UMM_ROOT / 'UMM Manager for Windows.cmd')])
-    run = ['/bin/sh', str(UMM_ROOT / 'umm_manager' / 'umm-manager'), *words]
+            return subprocess.call([sys.executable, str(UMM_ROOT / 'umm_manager.py'), *page, *words])
+        return subprocess.call([str(UMM_ROOT / 'UMM Manager for Windows.cmd' if not page
+                                     else UMM_ROOT / 'UMM Surveillance for Windows.cmd')])
+    run = ['/bin/sh', str(UMM_ROOT / 'umm_manager' / 'umm-manager'), *page, *words]
     screen = os.environ.get('DISPLAY') or os.environ.get('WAYLAND_DISPLAY')
     if words or sys.platform == 'darwin' or not screen:
         # on a Mac the script opens the app; with no screen, the Manager
@@ -4662,9 +5063,9 @@ def cmd_manager(args) -> int:
     except subprocess.TimeoutExpired:                    # or another one is open already
         rc = 0
     if rc:
-        err(f"UMM Manager did not open: see {log}, or run it here: ./runumm manager --terminal")
+        err(f"UMM {app} did not open: see {log}, or run it here: ./runumm {typed} --terminal")
         return 1
-    print("UMM Manager is open. (To run it in this terminal: ./runumm manager --terminal)")
+    print(f"UMM {app} is open. (To run it in this terminal: ./runumm {typed} --terminal)")
     return 0
 
 
@@ -6474,12 +6875,15 @@ Commands:
                       to its supervisor: runumm --node pi start relays.  The
                       name must be an agent or group in that machine's own
                       umm.conf; foreground agents are started there
-  surveillance [start [AGENT ...] [without AGENT ...] | stop | status]
+  surveillance [start [AGENT ...] [without AGENT ...] | stop | status | open]
                       Start UMM if need be, this machine's surveillance agents
                       and its cameras, and say whether it all works.  It stays
                       on, and starts with UMM, until surveillance stop.  Agents
                       named are the ones this machine has from then on ('all':
-                      the usual ones).  status --json: the same as JSON
+                      the usual ones).  status --json: the same as JSON.  open:
+                      the UMM Surveillance window.  choose AGENT ...: which
+                      agents, without turning it on.  controls: a CameraControl
+                      for each camera that has none (start does this too)
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -6596,6 +7000,8 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_print(args))
     if args.command in ('manager', 'umm-manager'):       # the same
         sys.exit(cmd_manager(args))
+    if args.command == 'surveillance' and args.target == 'open':
+        sys.exit(cmd_manager(args, 'Surveillance'))
     if args.command == 'help' and args.target == 'umm-manager':
         args.target = 'manager'
 
@@ -6625,11 +7031,14 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_wrap(cfg, args.target, extra_args))
     if args.command == 'u':
         sys.exit(cmd_u(cfg, args.target, extra_args))
+    if args.command == 'surveillance':
+        sys.exit(cmd_surveillance(cfg, ([args.target] if args.target else []) + extra_args,
+                                  args.json, args.debug))
     if args.json:
         data = {'status': status_data, 'show': show_data, 'validate': validate_data,
                 'mode': mode_data, 'version': version_data}.get(args.command)
         if data is None:
-            err("--json is for status, show, validate, mode, version and nodes")
+            err("--json is for status, show, validate, mode, version, nodes and surveillance status")
             sys.exit(2)
         print_json(data(cfg))
         if args.command == 'validate' and validate_data(cfg)['errors']:
@@ -6650,9 +7059,6 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_set(cfg, ([args.target] if args.target else []) + extra_args))
     if args.command == 'keep':
         sys.exit(cmd_keep(cfg, args.target, extra_args))
-    if args.command == 'surveillance':
-        sys.exit(cmd_surveillance(cfg, ([args.target] if args.target else []) + extra_args,
-                                  args.json, args.debug))
     if args.command == 'copy':
         sys.exit(cmd_copy(cfg, args.target, extra_args))
 

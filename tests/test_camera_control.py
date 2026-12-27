@@ -83,6 +83,35 @@ class SettingsTest(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 self.parse(text + f'  SND_MSG 1,4 {bad}')
 
+    def test_each(self):
+        text = 'SET cam ""\nEACH cam Int[index]\nSTATE A\n NEXT_STATE A\n  RCV_MSG 1,2 Int[index] $cam\n'
+        self.assertEqual(fsm.parse_each(text.splitlines()), ('cam', 2, INT_META_INDEX))
+        s = fsm.parse_settings(text.splitlines())['cam']
+        self.assertEqual((s.check(''), s.check('12'), s.number, s.each), ('', '12', False, 'number'))
+        self.assertEqual(self.parse(text)[0].transitions[0].rcv_msgs[0].tlvs, [])
+        for bad in (text.replace('EACH cam', 'EACH other'), text.replace('Int[index]\nSTATE', 'Int\nSTATE'),
+                    'STATE A\nEACH cam Int[index]\nSET cam ""'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.parse(bad)
+
+    def test_the_same_as_another(self):
+        text = ('SET camera 1\nSET with $camera # whose\nSTATE S\n NEXT_STATE S\n  RCV_MSG 1,1 Int[index] $with\n'
+                '  SND_MSG 1,2 WHEN $with $camera\n  SND_MSG 1,3 WHEN NOT $with $camera\n')
+        for values, want, n in (({}, [2], 1), ({'camera': '4'}, [2], 4), ({'camera': '4', 'with': '3'}, [3], 3)):
+            with self.subTest(values):
+                t = self.parse(text, values)[0].transitions[0]
+                self.assertEqual([m.subtype for m in t.snd_msgs], want)
+                self.assertEqual(int.from_bytes(t.rcv_msgs[0].tlvs[0].value, 'big'), n)
+        s = fsm.parse_settings(text.splitlines())['with']
+        self.assertEqual((s.value, s.like, s.check(''), s.check('2')), ('', 'camera', '', '2'))
+        with self.assertRaises(ValueError):
+            s.check('two')
+        for bad in ('SET with $nobody', 'SET with $with'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.parse(bad + '\n' + text.split('\n', 2)[2])
+        with self.assertRaises(ValueError):
+            self.parse(text + '  SND_MSG 1,4 WHEN $with $nobody')
+
     def test_what_a_setting_can_be(self):
         s = fsm.parse_settings(['SET after 30  # Seconds', 'SET cause "" movement sound', 'SET area "" # "A"'])
         self.assertEqual((s['after'].number, s['after'].about, s['cause'].allowed),
@@ -143,6 +172,10 @@ class Machine:
     def state(self):
         f = self.ask()
         return f and f[('Char', CHAR_META_IDENTIFIER)]
+
+    def doc(self):
+        d = self.ask()[('JSON', 0)]
+        return json.loads(d) if isinstance(d, str) else d
 
     def set(self, name, value):
         f = self.ask(f'{self.NAME},Set Char[name] "{name}" Char[value] "{value}"')
@@ -238,13 +271,56 @@ class ControlTest(Machine, unittest.TestCase):
                 self.camera()
                 self.assertEqual(self.state(), 'RUNNING')
 
+    def test_with_another_camera(self):
+        self.set('camera', '2')
+        self.set('with', '1')
+        self.camera(n=2)
+        self.started(n=2)                                 # its own no longer counts
+        self.assertEqual((self.state(), self.got), ('RUNNING', []))
+        self.started(area='door')
+        self.assertEqual((self.state(), self.got), ('RECORDING', ['record 2']))
+        f = self.records[0]                               # from when it started on camera 1
+        self.assertEqual((f[('Char', META_CAUSE)], f.get(('Char', META_AREA), ''), f[('UTime', UTIME_META_START)]),
+                         ('with camera 1', '', 1798000000))
+        self.ended(n=2)
+        self.assertEqual(self.state(), 'RECORDING')
+        self.ended()
+        self.assertTrue(wait_until(lambda: self.got[-1] == 'stop 2', 3))
+        self.started()
+        self.send('Observer,Lost Int[index] 1')           # so nobody could say it is over
+        self.assertEqual(self.state(), 'FINISHING')
+        self.assertTrue(wait_until(lambda: self.got == ['record 2', 'stop 2'] * 2, 3))
+        self.assertEqual(self.state(), 'RUNNING')
+        self.started()
+        self.camera('off', n=2)
+        self.assertEqual((self.state(), self.got[-1]), ('START', 'stop 2'))
+
+    def test_always(self):
+        self.camera()
+        self.set('cause', 'always')
+        self.assertEqual(self.state(), 'START')
+        self.camera()
+        self.assertEqual((self.state(), self.got), ('ALWAYS', ['record 1']))
+        self.assertEqual(self.records[0][('Char', META_CAUSE)], 'always')
+        self.started()
+        self.ended()
+        self.assertEqual((self.state(), self.got), ('ALWAYS', ['record 1']))
+        self.camera()                                     # said again: the recorder may be new
+        self.assertEqual((self.state(), self.got), ('ALWAYS', ['record 1'] * 2))
+        self.send('Observer,Lost Int[index] 1')
+        self.assertEqual((self.state(), self.got[-1]), ('START', 'stop 1'))
+        self.send('Observer,Back Int[index] 1')
+        self.assertEqual((self.state(), self.got[-1]), ('ALWAYS', 'record 1'))
+        self.set('cause', 'both')
+        self.assertTrue(wait_until(lambda: self.got[-1] == 'stop 1', 2))
+
     def test_settings(self):
         self.camera()
         self.started()
         doc = self.set('after', '0.3')                    # changes nothing that is going on
         self.assertEqual((self.state(), self.got), ('RECORDING', ['record 1']))
         self.assertEqual({s['name']: s['value'] for s in doc['settings']},
-                         {'camera': '1', 'after': '0.3', 'cause': 'both', 'area': ''})
+                         {'camera': '1', 'after': '0.3', 'cause': 'both', 'area': '', 'with': ''})
         self.assertIn('movement', self.set('cause', 'noise')['note'])
         self.assertIn('no setting', self.set('nonsense', '1')['note'])
         self.assertEqual(self.state(), 'RECORDING')
@@ -307,7 +383,46 @@ class AlarmTest(Machine, unittest.TestCase):
         self.assertEqual(self.set('cause', 'both')['note'], '')     # off until it is chosen
         self.set('again', '0.5')
 
+    def test_every_camera(self):
+        """With no camera chosen, each camera has a state, and a wait, of its own."""
+        each = lambda: [(x['value'], x['state']) for x in self.doc()['each']]      # noqa: E731
+        self.set('alarm', 'speech')
+        self.set('again', '30')
+        self.assertEqual(each(), [])
+        self.started(n=2)
+        self.started(n=2)                                 # it waits
+        self.started(n=12, cause='sound', area='')        # that one does not
+        self.assertEqual((self.state(), self.got), ('SOUNDED', ['say Movement on camera 2', 'say Sound on camera 12']))
+        self.assertEqual(each(), [('2', 'SOUNDED'), ('12', 'SOUNDED')])
+        self.send('CameraAlarm,TimeUp Int[index] 2')      # the timer's, for camera 2
+        self.assertTrue(wait_until(lambda: each() == [('12', 'SOUNDED')], 2))
+        self.set('alarm', 'both')                         # nothing it waits for: it goes on
+        self.assertEqual(each(), [('12', 'SOUNDED')])
+        self.set('alarm', 'speech')
+        self.got.clear()
+        self.set('camera', '2')                           # one only: the others end
+        self.assertTrue(wait_until(lambda: self.got == ['silence'], 2))
+        self.started(n=12)
+        self.started(n=2)
+        self.assertEqual((self.state(), self.got[1:]), ('SOUNDED', ['say Movement on camera 2']))
+        self.assertNotIn('each', self.doc())
+        self.assertIn('a number, or empty', self.set('camera', 'two')['note'])
+        self.set('camera', '')
+        self.assertEqual((self.state(), each()), ('READY', []))
+        self.started(n=3)
+        self.assertEqual(each(), [('3', 'SOUNDED')])
+        self.set('cause', 'off')
+        self.assertEqual(each(), [])
+
+    def test_the_waits_end_by_themselves(self):
+        for n in (1, 2):
+            self.started(n=n)
+        self.assertEqual(len(self.doc()['each']), 2)
+        self.assertTrue(wait_until(lambda: not self.doc()['each'], 4))
+        self.assertEqual(self.state(), 'READY')
+
     def test_it_sounds_and_then_waits(self):
+        self.set('camera', '1')
         self.started(n=2)                                 # another camera's
         self.assertEqual((self.state(), self.got), ('READY', []))
         self.started()
@@ -414,6 +529,71 @@ class NotifyTest(Machine, unittest.TestCase):
         self.assertEqual(self.state(), 'READY')
         self.started()
         self.assertEqual((self.state(), len(self.got)), ('READY', 1))
+
+    def test_every_camera(self):
+        self.set('cause', 'both')
+        for n in (1, 2, 1, 2):
+            self.started(n=n)
+        self.state()
+        self.assertEqual([g[1] for g in self.got], ['Movement on camera 1', 'Movement on camera 2'])
+
+
+class DownTest(Machine, unittest.TestCase):
+    """media/camera/camera_down.fsm, with the test as observer, notify agent and speaker."""
+    FILE, ME, NAME = ROOT / 'media/camera/camera_down.fsm', 5521, 'CameraDown'
+    T1, T2 = (time.strftime('%H:%M on %d %B', time.localtime(t)) for t in (1798000000, 1798000600))
+
+    def ready(self):
+        self.agent.register(mtype=22, subtype=101, callback=lambda m: self.got.append(
+            'tell ' + ' | '.join(fields(m)[('Char', k)] for k in (CHAR_META_TO, CHAR_META_SUBJECT, CHAR_META_TEXT))))
+        self.agent.register(mtype=24, subtype=108, callback=lambda m: self.got.append('play'))
+        self.agent.register(mtype=24, subtype=101, callback=lambda m: self.got.append(
+            f"say {fields(m)[('Char', CHAR_META_TEXT)]}"))
+        self.set('wait', '0.4')
+
+    def lost(self, n=3):
+        self.send(f'Observer,Lost Int[index] {n} UTime[start] 1798000000 Char[why] "it was unplugged"')
+
+    def back(self, n=3):
+        self.send(f'Observer,Back Int[index] {n} UTime[start] 1798000600')
+
+    def test_a_message_and_another_when_it_is_back(self):
+        self.lost()                                       # off until it is chosen
+        time.sleep(0.7)
+        self.assertEqual((self.state(), self.got), ('UP', []))
+        self.set('tell', 'message')
+        self.set('who', 'phil')
+        self.lost()
+        self.assertEqual((self.state(), self.got), ('WAITING', []))
+        self.assertTrue(wait_until(lambda: self.got, 3))
+        self.assertEqual(self.got, ['tell phil | Camera 3 has stopped working | Camera 3 has not been working since '
+                                    f'{self.T1}: it was unplugged'])
+        self.assertEqual(self.state(), 'DOWN')
+        self.lost()                                       # once is enough
+        self.back()
+        self.assertEqual((self.state(), len(self.got)), ('UP', 2))
+        self.assertEqual(self.got[1], 'tell phil | Camera 3 is working again | Camera 3 is working again, since '
+                                      + self.T2)
+
+    def test_back_in_time_says_nothing(self):
+        self.set('tell', 'both')
+        self.lost()
+        self.back()
+        time.sleep(0.8)
+        self.assertEqual((self.state(), self.got), ('UP', []))
+
+    def test_an_alarm_each_camera(self):
+        self.set('tell', 'alarm')
+        self.set('alarm', 'both')
+        self.lost(3)
+        self.lost(12)
+        self.back(12)
+        self.assertTrue(wait_until(lambda: len(self.got) == 2, 3))
+        self.assertEqual(self.got, ['play', 'say Camera 3 has stopped working'])
+        self.assertEqual([(x['value'], x['state']) for x in self.doc()['each']], [('3', 'DOWN')])
+        self.back()
+        self.state()
+        self.assertEqual(self.got[2:], ['say Camera 3 is working again'])
 
 
 if __name__ == '__main__':

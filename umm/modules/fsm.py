@@ -41,11 +41,25 @@ stopped in a state::
             SND_MSG  Timer,Request UTime $after Int 1 Msg{20,1}
 
 $after is the setting's value; a field whose setting is empty is left out.
-A line can be for certain values of a setting only, and a text can hold what the message received said::
+SET with $camera is a setting that is the same as another until it is given a
+value of its own.  A line can be for certain values of a setting only, and a text can hold what the message received said::
 
             SND_MSG  Speaker,Say Char "Movement, {Char[area]}" WHEN $alarm speech both
 
+WHEN NOT is for the other values, and a value may be another setting:
+WHEN NOT $with $camera.  A text inside a Msg{...} is filled in too, so a timer
+can bring back what was received.  A pass-through line with fields sends those
+in place of the ones received: SND_MSG *300,10 Int[index] $camera
+
 Set (105), Char[name] and Char[value], changes one while it runs.
+
+One file can be a machine for each camera, say, each in a state of its own::
+
+    SET camera ""                     # Which camera
+    EACH camera Int[index]
+
+While camera is empty there is one for every Int[index] in the messages it
+receives, with $camera that number; with a value there is only that one.
 
 Run standalone::
 
@@ -206,22 +220,36 @@ class Setting:
     allowed: List[str] = field(default_factory=list)   # empty: anything
     number:  bool      = False                         # only a number, 0 or more
     about:   str       = ''                            # the line's comment
+    each:    str       = ''                            # EACH names it: 'number' or 'text'
+    like:    str       = ''                            # while empty, it is the same as this one
 
     def check(self, value: str) -> str:
         """*value*, or ValueError if this setting cannot have it."""
         if self.allowed and value not in self.allowed:
             raise ValueError(f"{self.name} can be " + ', '.join(v or '"" (empty)' for v in self.allowed))
-        if self.number and not _NUMBER.match(value):
+        if self.number and not _NUMBER.match(value) and not (self.like and value == ''):
             raise ValueError(f"{self.name} is a number, 0 or more, not '{value}'")
+        if self.each == 'number' and value and not value.isdigit():
+            raise ValueError(f"{self.name} is a number, or empty for every one, not '{value}'")
         if any(c in value for c in '"\0\r\n'):
             raise ValueError(f"{self.name} cannot hold a quote or a new line")
         return value
+
+
+@dataclass
+class Machine:
+    """One of the machines of a file with EACH: its states, with the setting
+    filled in, and the one it is in."""
+    states: List[State]
+    now:    tuple
+    since:  float
 
 
 # ── config file parser ────────────────────────────────────────────────────────
 
 _NUMBER = re.compile(r'^\d+(\.\d+)?$')
 _RECEIVED = re.compile(rb'\{\w+\[[^\]{}]+\]\}')            # {Char[area]}
+_MSG_HEAD = 12                                           # a Msg field's bytes before its fields
 _UP_TO_COMMENT = re.compile(r'(?:[^#"]|"[^"]*"|")*')     # a # in quotes is no comment
 
 
@@ -243,7 +271,33 @@ def parse_settings(lines: List[str]) -> Dict[str, Setting]:
             name=m.group(1), value=values[0], allowed=values if len(values) > 1 else [],
             number=len(values) == 1 and bool(_NUMBER.match(values[0])),
             about=raw[len(line):].strip().lstrip('#').strip())
+        like = re.match(r'^\$([A-Za-z]\w*)$', values[0]) if len(values) == 1 else None
+        if like:
+            if like.group(1) not in found or found[like.group(1)].like:
+                raise ValueError(f"line {n}: {values[0]}: there is no SET {like.group(1)} with a value before it")
+            s = found[m.group(1)]
+            s.like, s.value, s.number = like.group(1), '', found[like.group(1)].number
+    each = parse_each(lines)
+    if each:
+        if each[0] not in found:
+            raise ValueError(f"EACH {each[0]}: there is no SET {each[0]}")
+        found[each[0]].number = False                    # it may be empty too
+        found[each[0]].each = 'text' if each[1] == TLV_STRING else 'number'
     return found
+
+
+def parse_each(lines: List[str]) -> Optional[Tuple[str, int, int]]:
+    """The EACH line of a file, EACH setting Type[field]: (setting, type, meta)."""
+    for n, raw in enumerate(lines, start=1):
+        line = _UP_TO_COMMENT.match(raw).group()
+        if not re.match(r'^\s*EACH\b', line, re.IGNORECASE):
+            continue
+        m = re.match(r'^\s*EACH\s+([A-Za-z]\w*)\s+(\w+)\[([^\]]+)\]\s*$', line, re.IGNORECASE)
+        handler = registry.get_by_name(m.group(2)) if m else None
+        if handler is None:
+            raise ValueError(f"line {n}: EACH takes a setting and a field, such as EACH camera Int[index]")
+        return m.group(1), handler.TYPE_ID, _meta_word(handler.TYPE_ID, m.group(2), m.group(3))
+    return None
 
 
 def _fill_in(line: str, values: Dict[str, str]) -> str:
@@ -271,23 +325,30 @@ def _fill_in(line: str, values: Dict[str, str]) -> str:
 
 def _when(line: str, settings: Dict[str, str], allowed: Dict[str, List[str]]) -> Tuple[str, bool]:
     """(*line* without its WHEN parts, whether it is wanted).  WHEN $name
-    value [value...]: only while the setting has one of the values; with more
-    than one WHEN, all must hold."""
+    value [value...]: only while the setting has one of the values, or with
+    WHEN NOT none of them; a value may be another $setting.  With more than
+    one WHEN, all must hold."""
     marks = [m for m in re.finditer(r'"[^"]*"|\S+', line) if m.group() == 'WHEN']
     if not marks:
         return line, True
     ends, yes = [m.start() for m in marks[1:]] + [len(line)], True
     for m, end in zip(marks, ends):
         words = re.findall(r'"[^"]*"|\S+', line[m.end():end])
+        negative = words[:1] == ['NOT']
+        words = words[1:] if negative else words
         if len(words) < 2 or not re.match(r'^\$[A-Za-z]\w*$', words[0]):
             raise ValueError("WHEN takes a $setting and the values it is for")
         name, values = words[0][1:], [w.strip('"') for w in words[1:]]
         if name not in settings:
             raise ValueError(f"${name}: there is no SET {name}")
+        for v in values:
+            if v.startswith('$') and v[1:] not in settings:
+                raise ValueError(f"{v}: there is no SET {v[1:]}")
+        values = [settings[v[1:]] if v.startswith('$') else v for v in values]
         wrong = [v for v in values if allowed.get(name) and v not in allowed[name]]
         if wrong:
             raise ValueError(f"{name} can never be '{wrong[0]}'")
-        yes = yes and settings[name] in values
+        yes = yes and (settings[name] in values) != negative
     return line[:marks[0].start()].rstrip(), yes
 
 
@@ -295,7 +356,7 @@ def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
     """*tlvs* with each {Type[name]} in a text replaced by that field of the
     message received, as the relay does; a time is written for a person to read,
     '14:32 on 27 December'.  A text it cannot fill stays as it is."""
-    if not any(t.type_id == TLV_STRING and _RECEIVED.search(t.value) for t in tlvs):
+    if not any(t.type_id in (TLV_STRING, TLV_MSG) and _RECEIVED.search(t.value) for t in tlvs):
         return tlvs
     from dataclasses import replace
     from .relay import fill_text
@@ -313,7 +374,12 @@ def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
         return f"{time.strftime('%H:%M', at)} on {at.tm_mday} {time.strftime('%B', at)}"
 
     for t in tlvs:
-        if t.type_id == TLV_STRING and _RECEIVED.search(t.value):
+        if t.type_id == TLV_MSG and _RECEIVED.search(t.value):
+            inner = TLVBuffer()                          # after its mtype, subtype, channel, flags
+            for x in _with_received(decode_all(t.value[_MSG_HEAD:]), msg):
+                inner.add(x)
+            t = replace(t, value=t.value[:_MSG_HEAD] + inner.encode())
+        elif t.type_id == TLV_STRING and _RECEIVED.search(t.value):
             text = re.sub(r'\{UTime\[([^\]{}]+)\]\}', clock, t.value.rstrip(b'\0').decode('utf-8', 'replace'))
             text, why = fill_text(text, got)
             if why:
@@ -322,6 +388,16 @@ def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
                 t = replace(t, value=text.encode() + b'\0')
         out.append(t)
     return out
+
+
+def _in_place(received: List[TLV], given: List[TLV]) -> List[TLV]:
+    """The fields received, with those *given* in place of the same ones."""
+    given = list(given)
+    out = []
+    for t in received:
+        i = next((i for i, g in enumerate(given) if (g.type_id, g.meta) == (t.type_id, t.meta)), None)
+        out.append(t if i is None else given.pop(i))
+    return out + given
 
 
 def _names():
@@ -538,6 +614,9 @@ def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = Non
     except ValueError as exc:
         raise ValueError(f"{config_file}, {exc}") from None
     settings.update(values or {})
+    for s in found.values():
+        if s.like and settings[s.name] == '':
+            settings[s.name] = settings[s.like]
     fill = (lambda text: _fill_in(text, settings)) if settings else (lambda text: text)
 
     # Join continuation lines (state names may span parens)
@@ -565,6 +644,11 @@ def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = Non
             if re.match(r'^SET\s+', stripped, re.IGNORECASE):
                 if current_state is not None:
                     raise ValueError("SET lines go before the first STATE")
+                continue
+
+            elif re.match(r'^EACH\s+', stripped, re.IGNORECASE):
+                if current_state is not None:
+                    raise ValueError("EACH goes before the first STATE")
                 continue
 
             elif re.match(r'^INITIAL_STATE\s+', stripped, re.IGNORECASE):
@@ -714,6 +798,9 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self._on_start: List[FsmMessage]   = []     # the file's ON_START lines
         self._note  = ''                            # the last Set that was refused
         self._since = time.time()                   # when it came to this state
+        self._each: Optional[Tuple[str, int, int]] = None   # the file's EACH line
+        self._machines: Dict[str, Machine] = {}     # with EACH: those not in the first state
+        self._idle: Dict[str, List[State]] = {}     # and what others' states were read as
         self._stopping = False
         self._exit = False                          # a program of its own (_main)
 
@@ -722,7 +809,9 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
     def load(self) -> None:
         """Parse config file and resolve state references."""
         with open(self.config_file, 'r', encoding='utf-8') as f:
-            self._settings = parse_settings(f.readlines())
+            lines = f.readlines()
+        self._settings, self._each = parse_settings(lines), parse_each(lines)
+        self._machines, self._idle = {}, {}
         self._values = {k: v for k, v in self._values.items() if k in self._settings}
         on_start: List[FsmMessage] = []
         self._states, self._initial_name, _sub_mode = parse_config(
@@ -733,6 +822,8 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._per_state_subs = True
         elif _sub_mode == 'all':
             self._per_state_subs = False
+        if self._each and self._per_state_subs:
+            raise ValueError(f"{self.config_file}: EACH and SUBSCRIPTIONS per-state do not go together")
         self._state_index = {s.name: i for i, s in enumerate(self._states)}
 
         # Validate NEXT_STATE references — allowing SAME and * placeholders
@@ -971,13 +1062,51 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
     # ── settings, and stopping ────────────────────────────────────────────────
 
-    def _on_stop_messages(self) -> List[FsmMessage]:
+    def _for_each(self, values: Optional[Dict[str, str]] = None) -> bool:
+        """Whether there is a machine for each value now: EACH's setting is empty."""
+        if not self._each:
+            return False
+        name = self._each[0]
+        return (self._values if values is None else values).get(name, self._settings[name].value) == ''
+
+    def _first(self) -> tuple:
+        return self._initial_name or self._states[0].name
+
+    def _states_for(self, key: str) -> List[State]:
+        """The file's states with EACH's setting being *key*."""
+        if key not in self._idle:
+            if len(self._idle) >= 100:
+                self._idle.clear()
+            self._idle[key] = parse_config(self.config_file, {**self._values, self._each[0]: key}, [])[0]
+        return self._idle[key]
+
+    def _which(self, msg: UMMMsg) -> Optional[str]:
+        """The value of EACH's field in *msg*, or None if it has none."""
+        _, type_id, meta = self._each
+        for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+            if (t.type_id, t.meta) == (type_id, meta):
+                key = str(registry.get_by_id(type_id).unpack(t.value))
+                try:
+                    return self._settings[self._each[0]].check(key) or None
+                except ValueError:
+                    return None
+        return None
+
+    def _on_stop_messages(self, states=None, now=None) -> List[FsmMessage]:
         """The ON_STOP lines of the state it is in (of the most specific one)."""
-        here = [s for s in self._states if s.on_stop and state_matches(self._current_tuple, s.name)]
+        states, now = self._states if states is None else states, now or self._current_tuple
+        here = [s for s in states if s.on_stop and state_matches(now, s.name)]
         return min(here, key=lambda s: wildcard_count(s.name)).on_stop if here else []
 
-    def _waiting_for(self) -> List[FsmMessage]:
-        return [m for s in self._states if state_matches(self._current_tuple, s.name)
+    def _all_on_stop(self) -> List[FsmMessage]:
+        """The same, of each machine there is."""
+        if not self._for_each():
+            return self._on_stop_messages()
+        return [x for m in list(self._machines.values()) for x in self._on_stop_messages(m.states, m.now)]
+
+    def _waiting_for(self, states=None, now=None) -> List[FsmMessage]:
+        states, now = self._states if states is None else states, now or self._current_tuple
+        return [m for s in states if state_matches(now, s.name)
                 for t in s.transitions for m in t.rcv_msgs]
 
     def _on_set(self, msg: UMMMsg) -> None:
@@ -1004,8 +1133,15 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             return
         self._note = ''
         undo, waiting = self._on_stop_messages(), self._waiting_for()
+        was_each, end = self._for_each(), self._all_on_stop()
         self._values, self._states, self._on_start = values, states, on_start
         self._state_index = {s.name: i for i, s in enumerate(states)}
+        self._idle = {}
+        if self._each and (was_each or self._for_each()):
+            self._set_each(was_each, end)
+            self.log_info("FSM settings: %s", ', '.join(f'{k}={v}' for k, v in changes.items()))
+            self._send_state_info(reply_channel(msg, 1))
+            return
         # What it waits for here, or would have to undo, has changed (another
         # camera, say): undo it as it was begun, and start again.
         again = (undo, waiting) != (self._on_stop_messages(), self._waiting_for())
@@ -1018,6 +1154,25 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             self._send_all(self._on_start)
         self.log_info("FSM settings: %s", ', '.join(f'{k}={v}' for k, v in changes.items()))
         self._send_state_info(reply_channel(msg, 1))
+
+    def _set_each(self, was_each: bool, end: List[FsmMessage]) -> None:
+        """After Set, in a file with EACH: from each to one, or one to each, they
+        all end; otherwise only those whose state waits for something else now."""
+        if was_each != self._for_each():
+            self._send_all(end)
+            self._machines = {}
+            self._current_tuple, self._since = self._first(), time.time()
+            self._send_all(self._on_start)
+        for key, m in list(self._machines.items()):
+            states = self._states_for(key)
+            undo = self._on_stop_messages(m.states, m.now)
+            if (undo, self._waiting_for(m.states, m.now)) != (
+                    self._on_stop_messages(states, m.now), self._waiting_for(states, m.now)):
+                self._send_all(undo)
+                del self._machines[key]
+            else:
+                m.states = states
+        self._register_state(self._current_tuple)
 
     def _send_all(self, msgs: List[FsmMessage]) -> None:
         for m in msgs:
@@ -1035,7 +1190,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
         def end():
             try:
-                for m in self._on_stop_messages():
+                for m in self._all_on_stop():
                     self._client.send(m.mtype, m.subtype, m.tlvs or None)
             except Exception as exc:
                 self.log_error("FSM: ON_STOP not sent: %s", exc)
@@ -1048,7 +1203,8 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
     def _find_matching_transition(self, rcv_mtype: int,
                                     rcv_subtype: int,
-                                    msg: Optional['UMMMsg'] = None) -> Optional[Transition]:
+                                    msg: Optional['UMMMsg'] = None,
+                                    states=None, now=None) -> Optional[Transition]:
         """
         Find the best matching transition for the current state and
         incoming mtype/subtype.
@@ -1073,9 +1229,10 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         best_trans:    Optional[Transition] = None
         best_wildcards: int                 = 999
 
-        for state in self._states:
+        now = now or self._current_tuple
+        for state in self._states if states is None else states:
             # Check if this state pattern matches the current state
-            if not state_matches(self._current_tuple, state.name):
+            if not state_matches(now, state.name):
                 continue
 
             # Among matching states, prefer fewer wildcards
@@ -1118,11 +1275,19 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         self._last_origin = origin_key
         self._last_msg_id = msg.msg_id
 
-        trans = self._find_matching_transition(msg.mtype, msg.subtype, msg)
-        if trans is None:
+        if self._stopping:
             return
 
-        if self._stopping:
+        key = m = None
+        if self._for_each():
+            key = self._which(msg)
+            if key is None:
+                return
+            m = self._machines.get(key) or Machine(self._states_for(key), self._first(), 0.0)
+            trans = self._find_matching_transition(msg.mtype, msg.subtype, msg, m.states, m.now)
+        else:
+            trans = self._find_matching_transition(msg.mtype, msg.subtype, msg)
+        if trans is None:
             return
 
         # Send all SND_MSGs for this transition
@@ -1131,7 +1296,8 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 self._send(
                     mtype   = snd.mtype,
                     subtype = snd.subtype,
-                    tlvs    = decode_all(msg.tdata.value) if msg.tdata.value else None,
+                    tlvs    = _in_place(decode_all(msg.tdata.value) if msg.tdata.value else [],
+                                        _with_received(snd.tlvs, msg)) or None,
                 )
             else:
                 self._send(
@@ -1139,6 +1305,18 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                     subtype = snd.subtype,
                     tlvs    = _with_received(snd.tlvs, msg) if snd.tlvs else None,
                 )
+
+        if m is not None:
+            old, m.now = m.now, apply_next_state(m.now, trans.next_state)
+            if m.now != old:
+                self._since = m.since = time.time()
+                self.log_info("FSM state change, %s %s: %s → %s", self._each[0], key,
+                              state_name_str(old), state_name_str(m.now))
+            if m.now == self._first():
+                self._machines.pop(key, None)            # as good as new
+            else:
+                self._machines[key] = m
+            return
 
         # Apply state transition (resolve SAME placeholders)
         old_str = state_name_str(self._current_tuple)
@@ -1164,18 +1342,26 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
         Replies on (MT_FSM, ST_FSM_STATE_INFO) with:
             Int(state_index)  Char(state_name)  Int(state_count)  JSON
         The JSON is for its tab: states, settings, since (when it came to this
-        state) and note.  Any agent — the GUI, the parser, another FSM — can query this to see
+        state) and note.  With EACH the state is that of the machine that changed
+        last and is not in the first one, and each is all of those: value, state
+        and since.  Any agent — the GUI, the parser, another FSM — can query this to see
         where the machine currently is (e.g. to spot a state it is stuck in).
         """
         self._send_state_info(reply_channel(msg, 1))
 
     def _send_state_info(self, channel: int = 1) -> None:
-        idx = -1
+        idx, now, since, each = -1, self._current_tuple, self._since, None
+        if self._for_each():
+            each = [{'value': k, 'state': state_name_str(m.now), 'since': round(m.since, 1)}
+                    for k, m in sorted(self._machines.items(), key=lambda x: (len(x[0]), x[0]))]
+            last = max(self._machines.values(), key=lambda m: m.since, default=None)
+            now = last.now if last else self._first()
+            since = last.since if last else since
         for i, s in enumerate(self._states):
-            if s.name == self._current_tuple or state_matches(self._current_tuple, s.name):
+            if s.name == now or state_matches(now, s.name):
                 idx = i
                 break
-        name = state_name_str(self._current_tuple)
+        name = state_name_str(now)
         self.log_info("FSM state query → %s (index %d)", name, idx)
         name_bytes = name.encode('utf-8') + b'\x00'
         tlvs = [
@@ -1184,15 +1370,21 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             TLV(type_id=TLV_INT,    meta=INT_META_COUNT,       value=struct.pack('!i', len(self._states))),
             registry.get_by_name('JSON').make_tlv(json.dumps({
                 'states': [state_name_str(s.name) for s in self._states],
-                'file': self.config_file.name, 'since': round(self._since, 1), 'note': self._note,
+                'file': self.config_file.name, 'since': round(since, 1), 'note': self._note,
                 'settings': [{'name': s.name, 'value': self._values.get(s.name, s.value),
-                              'allowed': s.allowed, 'number': s.number, 'about': s.about}
-                             for s in self._settings.values()]})),
+                              'allowed': s.allowed, 'number': s.number, 'about': s.about,
+                              **({'each': True} if s.each else {}),
+                              **({'like': s.like} if s.like else {})}
+                             for s in self._settings.values()],
+                **({} if each is None else {'each': each})})),
         ]
         self._send(MT_FSM, ST_FSM_STATE_INFO, tlvs, channel=channel)
 
     def _on_force_state(self, msg: UMMMsg) -> None:
         """Force a state change via UMM message."""
+        if self._for_each():
+            self.log_error("FSM: a state cannot be forced while there is a machine for each %s", self._each[0])
+            return
         tlvs = decode_all(msg.tdata.value) if msg.tdata.value else []
         for tlv in tlvs:
             if tlv.type_id == TLV_INT:

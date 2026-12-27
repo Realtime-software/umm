@@ -26,8 +26,14 @@ Receives:
     107  View       Int[index] camera: the answer is Picture
     109  Start      watch again after a Stop (it watches from the beginning)
     110  Stop       look at nothing, and use no processor time
+    116  Ignore     Int[index] camera [Bool[on] true]: leave this one out: do not
+                    look at what it sends, whatever is watched.  It is still said
+                    when it is lost.  Bool[on] false: watch it as the others are
+    117  Expect     Int[index] camera [Bool[on] true]: there should be one of this
+                    number: if it is not heard at all, that is said (Lost) too
 Sends:
-    106  ObserverState  Char[state] on or off, JSON: watches, cameras, note
+    106  ObserverState  Char[state] on or off, JSON: watches, cameras, ignored,
+                    expected, missing (those not heard), note
     108  Picture    Int[index] camera, JSON: a small grey picture, and which
                     parts of it have changed (for its tab, to choose areas on)
     111  Level      Int[index] camera, Char[cause] movement or sound, Char[area],
@@ -38,7 +44,7 @@ Sends:
                     highest, UTime[start], Int[duration-ms], Char[why],
                     Int[active]
     114  Lost       Int[index] camera, UTime[start] when it was last heard, Char[why]
-    115  Back       Int[index] camera
+    115  Back       Int[index] camera, UTime[start] when
 
 Started comes when a level reaches its trigger, and Ended once it has stayed
 below it for the countdown.  Int[active] is how many triggers are going on
@@ -82,8 +88,8 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 from umm.agent import UMMAgent, reply_channel
 from umm.cli import standard_parser, parse_standard, apply_permanent
 from umm.capability import register_capability_handler
-from umm.core.meta import INT_META_INDEX, UTIME_META_START
-from umm.types.builtin import JsonType
+from umm.core.meta import BOOL_META_ON, INT_META_INDEX, UTIME_META_START
+from umm.types.builtin import BoolType, JsonType
 from media.radio.common import (META_TRIGGER, META_COUNTDOWN, META_EVERY, META_LEVEL,
                                 META_CAUSE, META_WHY)
 from media.camera.common import (
@@ -91,9 +97,9 @@ from media.camera.common import (
     CAMERA_STATE, META_STATE, META_DURATION, MT_OBSERVER, WATCH, LISTEN, FORGET,
     OBS_SETTINGS, OBS_STATUS, OBS_STATE, VIEW, VIEW_PICTURE, OBS_START, OBS_STOP, LEVEL,
     STARTED, ENDED, LOST, BACK, META_AREA, META_X, META_Y, META_ACROSS, META_DOWN,
-    META_ACTIVE)
+    META_ACTIVE, IGNORE, EXPECT, CAMERA_STATUS)
 
-JSON = JsonType()
+JSON, BOOL = JsonType(), BoolType()
 COLUMNS, ROWS = 64, 48
 CELL = 25              # brightness (0-255) a cell must differ by to have changed
 FOLLOW = 0.05          # how far the background follows the picture each INTERVAL
@@ -102,6 +108,7 @@ WARM_UP = 5            # looks that only build the background
 NEEDED = 2             # looks running at the trigger before it is a movement
 GAP = 3.0              # seconds without a picture that make the background too old
 LOST_AFTER = 10.0      # seconds without anything from a camera: it is lost
+EXPECT_FOR = 45.0      # seconds an expected camera has to be heard at all
 BLOCK_S = 0.05         # the sound level is measured over this long
 BACKLOG = 30           # frames and segments waiting before new ones are dropped
 VIEW_WIDTH = 160       # of the small grey picture
@@ -300,6 +307,9 @@ class Observer:
         self.on, self.note, self.every = True, '', 1000
         self.watches = {}                  # (cause, camera or None, area) -> settings
         self.cameras = {}
+        self.ignored = set()               # cameras left out
+        self.expected = {}                 # camera -> since when, or None: it is off, not missing
+        self.missing = set()               # those of them that were said to be Lost
         self.dropped = 0
         self.q = queue.Queue(maxsize=BACKLOG)
         if worker:
@@ -316,6 +326,8 @@ class Observer:
 
     def watches_for(self, camera: int, cause: str) -> dict:
         """{area: watch}: the camera's own, or if it has none, everyone's."""
+        if camera in self.ignored:
+            return {}
         def of(number):
             return {a: w for (c, n, a), w in self.watches.items() if c == cause and n == number}
         return of(camera) or of(None)
@@ -340,14 +352,23 @@ class Observer:
             cam = self.cameras[number] = Seen(number)
             self.match(cam)
             self.say(f"camera {number}")
+            if number in self.missing or number in self.expected:
+                # said of one that was never lost, as far as this knows, too:
+                # it may have been before the observer was started again
+                self.missing.discard(number)
+                self.back(number)
         cam.heard = time.time()
         if cam.state != 'live':
             back, cam.state = cam.state == 'lost', 'live'
             cam.background.reset()
             if back:
-                self.send(BACK, [INT.make_tlv(number, meta=INT_META_INDEX)])
-                self.say(f"camera {number} is back")
+                self.back(number)
         return cam
+
+    def back(self, number: int) -> None:
+        self.send(BACK, [INT.make_tlv(number, meta=INT_META_INDEX),
+                         UTIME.make_tlv(time.time(), meta=UTIME_META_START)])
+        self.say(f"camera {number} is back")
 
     def put(self, item) -> None:
         try:
@@ -431,6 +452,8 @@ class Observer:
             return
         with self.lock:
             causes = {c for c, _ in cam.triggers}
+        if not causes and not cam.looking():
+            return                         # nothing to look for: do not even open it
         looks, samples, rate, sound = decode_segment(
             f['init'], f['video'], 'movement' in causes or cam.looking(), 'sound' in causes,
             cam.background.at or None, f['start'])
@@ -512,17 +535,26 @@ class Observer:
         cam.background.reset()
         cam.asked = 0.0
         if state == 'lost':
-            self.say(f"camera {cam.number} is lost: {why}")
-            self.send(LOST, [INT.make_tlv(cam.number, meta=INT_META_INDEX),
-                             UTIME.make_tlv(cam.heard, meta=UTIME_META_START),
-                             CHAR.make_tlv(why, meta=META_WHY)])
+            self.lost(cam.number, cam.heard, why)
+
+    def lost(self, number: int, since: float, why: str) -> None:
+        self.say(f"camera {number} is lost: {why}")
+        self.send(LOST, [INT.make_tlv(number, meta=INT_META_INDEX),
+                         UTIME.make_tlv(since, meta=UTIME_META_START),
+                         CHAR.make_tlv(why, meta=META_WHY)])
 
     def camera_off(self, number: int, note: str) -> None:
         with self.lock:
             cam = self.cameras.get(number)
-            if cam is None or cam.state != 'live':
+            if cam is None and self.on and number in self.expected and number not in self.missing:
+                if not note:               # someone stopped it: it is not missing
+                    self.expected[number] = None
+                    return
+                self.missing.add(number)
+                self.lost(number, time.time(), note)
+            elif cam is None or cam.state != 'live':
                 return
-            if note:                       # it did not mean to stop
+            elif note:                       # it did not mean to stop
                 self.gone(cam, 'lost', 'lost', note)
             else:
                 self.gone(cam, 'off', 'stopped')
@@ -535,6 +567,12 @@ class Observer:
             for cam in self.cameras.values():
                 if self.on and cam.state == 'live' and now - cam.heard > cam.wait:
                     self.gone(cam, 'lost', 'lost', f'nothing for {cam.wait:.0f} seconds')
+                    lost = True
+            for number, since in self.expected.items():
+                if self.on and since and number not in self.cameras and number not in self.missing \
+                        and now - since > EXPECT_FOR:
+                    self.missing.add(number)
+                    self.lost(number, since, 'nothing has been heard from it')
                     lost = True
         if lost:
             self.send_state()
@@ -588,9 +626,33 @@ class Observer:
         else:
             self.refuse('nothing to forget: it is not watching that')
 
+    def ignore(self, f: dict) -> None:
+        number = f.get(('Int', INT_META_INDEX))
+        if number is None:
+            return self.refuse('Ignore takes Int[index], the camera')
+        with self.lock:
+            (self.ignored.add if f.get(('Bool', BOOL_META_ON), True) else self.ignored.discard)(number)
+        self.changed()
+
+    def expect(self, f: dict) -> None:
+        number = f.get(('Int', INT_META_INDEX))
+        if number is None:
+            return self.refuse('Expect takes Int[index], the camera')
+        with self.lock:
+            if f.get(('Bool', BOOL_META_ON), True):
+                if number not in self.expected and number in self.cameras \
+                        and self.cameras[number].state == 'live':
+                    self.back(number)
+                self.expected.setdefault(number, time.time())
+            else:
+                self.expected.pop(number, None)
+        self.changed()
+
     def turn(self, on: bool) -> None:
         with self.lock:
             self.note = ''
+            if on and not self.on:
+                self.expected = {n: time.time() for n in self.expected}
             if self.on and not on:
                 for cam in self.cameras.values():
                     if cam.state == 'live':
@@ -629,6 +691,8 @@ class Observer:
                                 'active': [f'{c} in {a}' if c == 'movement' else c
                                            for (c, a), t in cam.triggers.items() if t.active]}
                                for n, cam in sorted(self.cameras.items())],
+                   'ignored': sorted(self.ignored), 'expected': sorted(self.expected),
+                   'missing': sorted(self.missing & set(self.expected)),
                    'every': self.every, 'dropped': self.dropped, 'note': self.note}
             tlvs = [CHAR.make_tlv('on' if self.on else 'off', meta=META_STATE),
                     JSON.make_tlv(json.dumps(doc))]
@@ -718,7 +782,18 @@ def capability(mtype: int, name: str):
                                        meta=UTIME_META_START),
                                      T(8, 'Char', 'What is known of why.', meta=META_WHY)]),
             SubtypeSpec(BACK, 'Back', 'A camera that was lost is sending again.', 'out',
-                        output_tlvs=[camera('The camera.', True)]),
+                        output_tlvs=[camera('The camera.', True),
+                                     T(9, 'UTime', 'When.', meta=UTIME_META_START)]),
+            SubtypeSpec(IGNORE, 'Ignore', 'Leave a camera out, whatever is watched: one recorded '
+                        'with another, or always, need not be looked at.', 'in',
+                        input_tlvs=[camera('The camera.', True),
+                                    T(7, 'Bool', 'false: watch it again.', meta=BOOL_META_ON,
+                                      required=False, default='true')]),
+            SubtypeSpec(EXPECT, 'Expect', 'There should be a camera of this number: say Lost if it is '
+                        'not heard at all.', 'in',
+                        input_tlvs=[camera('The camera.', True),
+                                    T(7, 'Bool', 'false: there is no longer one.', meta=BOOL_META_ON,
+                                      required=False, default='true')]),
         ])
 
 
@@ -748,12 +823,15 @@ def main() -> None:
     for sub, cb in ((WATCH, lambda m: obs.watch('movement', fields(m))),
                     (LISTEN, lambda m: obs.watch('sound', fields(m))),
                     (FORGET, lambda m: obs.forget(fields(m))),
+                    (IGNORE, lambda m: obs.ignore(fields(m))),
+                    (EXPECT, lambda m: obs.expect(fields(m))),
                     (OBS_SETTINGS, obs.on_settings),
                     (OBS_STATUS, lambda m: obs.send_state(reply_channel(m, 1))),
                     (VIEW, lambda m: obs.view(fields(m).get(('Int', INT_META_INDEX), 1),
                                               reply_channel(m, 1))),
                     (OBS_START, lambda m: obs.turn(True)), (OBS_STOP, lambda m: obs.turn(False))):
         agent.register(mtype=args.type, subtype=sub, callback=cb)
+    agent.send(MT_CAMERA, CAMERA_STATUS)       # which are there, and stopped on purpose
 
     def ticker():
         while True:

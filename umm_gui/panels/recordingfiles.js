@@ -4,7 +4,7 @@
   const size = b => b < 1e6 ? `${Math.round(b / 1e3)} KB` : b < 1e9 ? `${(b / 1e6).toFixed(1)} MB` : `${(b / 1e9).toFixed(2)} GB`;
   const long = s => { s = Math.max(0, Math.round(s)); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
   const why = r => r.cause === 'movement' ? 'movement' + (r.area && r.area !== 'picture' ? ` in ${r.area}` : '')
-    : r.cause === 'hand' ? 'started by hand' : r.cause;
+    : r.cause === 'hand' ? 'started by hand' : r.cause === 'always' ? 'always recorded' : r.cause;
   const when = t => { const d = new Date(t * 1000), time = d.toLocaleTimeString();
     return d.toDateString() === new Date().toDateString() ? `today at ${time}` : `${d.toLocaleDateString()} at ${time}`; };
 
@@ -47,7 +47,7 @@
       }
 
       const has = h(`<div class="card wide"><h3>What it has <span class="pill st">asking…</span></h3>
-        <p class="d what"></p><p class="hint note" role="status"></p>
+        <p class="d what"></p><p class="d alw" hidden></p><p class="hint note" role="status"></p>
         <p class="hint">Each recording is a file of its own, in a folder for its day, which any player opens.
           They can be copied or moved away, and put back, while it runs.</p></div>`);
       cards.appendChild(has);
@@ -55,8 +55,10 @@
       const set = h(`<div class="card wide"><h3>Settings</h3>
         <div class="field"><label for="ff">Folder, on the computer it runs on</label><input id="ff" class="mono" type="text" spellcheck="false"></div>
         <div class="fr"><div class="field"><label for="fd">Keep for (days)</label><input id="fd" class="mono" type="number" min="0"></div>
-          <div class="field"><label for="fg">And at most (GB)</label><input id="fg" class="mono" type="number" min="0"></div></div>
-        <p class="hint">The oldest are deleted, for good, beyond either; 0 is no limit. Another folder starts with
+          <div class="field"><label for="fg">And at most (GB)</label><input id="fg" class="mono" type="number" min="0"></div>
+          <div class="field"><label for="fa">Cameras always recorded: at most (GB)</label><input id="fa" class="mono" type="number" min="0"></div></div>
+        <p class="hint">The oldest are deleted, for good, beyond either; 0 is no limit. A camera that is always recorded has
+          a limit of its own, so it never pushes out the others' recordings: it fills about 17 GB a day at the usual settings. Another folder starts with
           what is in it: recordings already made stay where they are.</p>
         <div class="br"><button class="btn p save">Change the settings</button><span class="res"></span></div>
         <p class="hint">Changes are saved too, in umm.local.conf on that computer.</p></div>`);
@@ -65,7 +67,7 @@
       f('.save').onclick = async () => {
         const folder = f('#ff').value.trim();
         if (!folder || folder.includes('"')) return ctx.result(f('.res'), {ok: false, msg: 'give a folder, without "'});
-        const fields = `Char[folder] "${folder}" Int[days] ${f('#fd').value || 0} Int[gb] ${f('#fg').value || 0}`;
+        const fields = `Char[folder] "${folder}" Int[days] ${f('#fd').value || 0} Int[gb] ${f('#fg').value || 0} Int[always-gb] ${f('#fa').value || 0}`;
         const answer = await ctx.send(`${M},101 ${fields}`);
         ctx.result(f('.res'), answer);
         if (!answer.ok) return;
@@ -80,9 +82,13 @@
         has.querySelector('.st').textContent = `${n} recording${n === 1 ? '' : 's'}`;
         has.querySelector('.what').textContent = n ? `${size(d.bytes)}, the oldest from ${new Date(d.oldest * 1000).toLocaleString()}.`
           : 'Nothing yet.';
+        const a = d.always || {}, hours = a.hours;
+        has.querySelector('.alw').hidden = !a.recordings;
+        has.querySelector('.alw').textContent = a.recordings ? `Of that, ${size(a.bytes)} is of cameras that are always recorded`
+          + (hours ? `, which is kept for about ${hours < 48 ? `${Math.round(hours)} hours` : `${Math.round(hours / 24)} days`} at the present settings.` : '.') : '';
         has.querySelector('.note').textContent = d.note || (d.deletes ? '' : 'It deletes nothing until it is given its settings.');
         if (!set.contains(document.activeElement)) {
-          f('#ff').value = d.settings.folder; f('#fd').value = d.settings.days; f('#fg').value = d.settings.gb;
+          f('#ff').value = d.settings.folder; f('#fd').value = d.settings.days; f('#fg').value = d.settings.gb; f('#fa').value = d.settings.always_gb ?? '';
         }
       }).then(() => ctx.send(`${M},102`));
       let turns = 0;

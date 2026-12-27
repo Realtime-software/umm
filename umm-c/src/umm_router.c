@@ -571,7 +571,6 @@ static bool tlv_content_match(const uint8_t *msg_payload, size_t msg_len,
 
 #define MAX_PROCESS_NAME  UMM_MAX_NAME_LEN
 #define MAX_QUEUE_MSGS    256
-#define MAX_QUEUE_MSGSIZE UMM_MAX_BUFF_SIZE
 
 /* Outbound flow control, as the Python router (Volume 2, §5.4). */
 #define DEFAULT_MAX_QUEUE      10000   /* messages waiting for one client */
@@ -586,7 +585,7 @@ typedef struct OutMsg {
     uint8_t        data[];
 } OutMsg;
 
-enum { IN_HEADER = 0, IN_BODY, IN_DISCARD };
+enum { IN_HEADER = 0, IN_BODY };
 
 #define MAX_FACTS     8
 #define FACT_KEY_LEN  32
@@ -615,9 +614,9 @@ typedef struct {
     uint32_t  denied;          /* messages refused by [permissions] */
 
     /* Input: a message is assembled as bytes arrive (non-blocking socket). */
-    int       in_state;                 /* IN_HEADER / IN_BODY / IN_DISCARD */
+    int       in_state;                 /* IN_HEADER / IN_BODY */
     uint8_t   in_hdr[FRAME_HDR];        /* fixed header + TData TLV header */
-    size_t    in_have;                  /* bytes of in_hdr, body, or discard read */
+    size_t    in_have;                  /* bytes of in_hdr or body read */
     UMMHeader in_msg;                   /* decoded header of the message */
     uint32_t  in_len;                   /* TData value length */
     uint32_t  in_padded;                /* bytes to read after the headers */
@@ -956,8 +955,8 @@ struct UMMRouter {
     PermRule  *perm_rules;
     int        perm_count;
 
-    /* scratch buffers */
-    uint8_t send_buf[UMM_MAX_BUFF_SIZE];
+    /* scratch buffer: the largest message, with its headers */
+    uint8_t send_buf[FRAME_HDR + UMM_MAX_MSG_SIZE];
 };
 
 UMMRouter *umm_router_create(uint32_t router_id, const char *name) {
@@ -1734,7 +1733,7 @@ static void handle_list_agents(UMMRouter *r, int attach_idx, uint8_t channel) {
  * Subscription table as JSON, field-for-field the same as the Python
  * router's _svc_list_subs.  An Int(attach_id) in the request limits the reply
  * to that agent and is echoed as a top-level "attach_id".  The reply must fit
- * one message (UMM_MAX_BUFF_SIZE); if the full table does not, it is cut short
+ * a C agent's buffer (UMM_MAX_BUFF_SIZE); if the full table does not, it is cut short
  * and marked "truncated": true — filter by agent to stay small. */
 
 static size_t json_escape(char *out, size_t cap, const char *in) {
@@ -2007,13 +2006,12 @@ static void handle_capability_query(UMMRouter *r, const uint8_t *payload, size_t
         "\"author\": \"Philip Braham\", "
         "\"notes\": \"C router. Basic message checks: %s (only Attach/Detach before "
         "Attach; router-only messages refused on the app bus; refusals answered with "
-        "SysError). Largest payload %u bytes; a message larger than %u bytes is "
-        "discarded whole. A receiver may fall %d messages or %gs behind before it is "
+        "SysError). Largest payload %u bytes. A receiver may fall %d messages or %gs behind before it is "
         "disconnected (MONITOR agents drop the oldest instead). "
         "Text and coordinate matching built in; no plugin port.\"}",
         name, UMM_VERSION_STR, name, r->router_id, subs,
         r->checks_warn ? "warn" : "enforce",
-        (unsigned)UMM_MAX_MSG_SIZE, (unsigned)UMM_MAX_BUFF_SIZE,
+        (unsigned)UMM_MAX_MSG_SIZE,
         r->max_queue, r->write_timeout);
 
     size_t plen = 0;
@@ -2568,21 +2566,14 @@ static void read_client(UMMRouter *r, int idx) {
     if (!c) return;
     int fd = c->fd(c);
     size_t budget = READ_BUDGET;
-    uint8_t discard[4096];
 
     while (budget > 0 && a->active && a->client == c && !a->closing) {
         uint8_t *dst;
         size_t want;
-        switch (a->in_state) {
-        case IN_HEADER:
-            dst = a->in_hdr + a->in_have; want = FRAME_HDR - a->in_have; break;
-        case IN_BODY:
-            dst = a->in_body + a->in_have; want = a->in_padded - a->in_have; break;
-        default:
-            dst = discard;
-            want = a->in_padded - a->in_have;
-            if (want > sizeof discard) want = sizeof discard;
-            break;
+        if (a->in_state == IN_HEADER) {
+            dst = a->in_hdr + a->in_have; want = FRAME_HDR - a->in_have;
+        } else {
+            dst = a->in_body + a->in_have; want = a->in_padded - a->in_have;
         }
         ssize_t n = read(fd, dst, want);
         if (n == 0) { mark_close(a, "disconnected"); return; }
@@ -2621,14 +2612,6 @@ static void read_client(UMMRouter *r, int idx) {
             a->in_len = len;
             a->in_padded = tlv_padded_len(len);
             a->in_have = 0;
-            if (a->in_padded > UMM_MAX_BUFF_SIZE) {
-                /* valid but bigger than our buffer: read and discard it whole */
-                fprintf(stderr, "[UMMRouter] dropped %u-byte message mtype=%d "
-                                "subtype=%d (buffer is %d bytes)\n",
-                        len, a->in_msg.mtype, a->in_msg.subtype, UMM_MAX_BUFF_SIZE);
-                a->in_state = IN_DISCARD;
-                continue;
-            }
             if (a->in_padded > a->in_cap) {
                 uint8_t *nb = realloc(a->in_body, a->in_padded);
                 if (!nb) { mark_close(a, "out of memory"); return; }
@@ -2641,12 +2624,10 @@ static void read_client(UMMRouter *r, int idx) {
             continue;
         }
 
-        /* A whole message has arrived (or been discarded). */
-        bool deliver = a->in_state == IN_BODY;
+        /* A whole message has arrived. */
         a->in_state = IN_HEADER;
         a->in_have = 0;
-        if (deliver)
-            dispatch(r, idx, &a->in_msg, a->in_body, a->in_len);
+        dispatch(r, idx, &a->in_msg, a->in_body, a->in_len);
     }
 }
 

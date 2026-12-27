@@ -165,6 +165,65 @@ UMM Manager Guide, section 1.4, has the details.
   read no longer turns it off.
 - The RecordingFiles tab says whether it is recording now, and shows the
   latest file.
+- UMM Surveillance, a window for the cameras: a switch to turn it all on or
+  off, each camera live with a green or red light and the reason, a list
+  of recordings to play, and which agents run on this computer, with a button
+  to open each one's tab. The more cameras, the smaller their pictures.
+  Settings, on each camera, has what sets it off (the Observer's areas and
+  triggers), the camera, its recording, the alarm and the messages.
+  Double-click UMM Surveillance for Mac.app, for Windows.cmd, or for Linux and Pi; or use the
+  Manager's Surveillance link, or runumm surveillance open.
+- A second camera gets a CameraControl of its own from UMM Surveillance, or
+  from runumm surveillance controls. Give it a camera number of its own.
+- Two cameras on one machine no longer stop UMM starting with a message
+  that they claim the same mtype.
+- The settings of a second state machine of your own, such as another
+  camera's CameraControl, are saved from its tab: before, they were used but
+  not saved, as "mtype 5 is one of UMM's own services".
+- The camera viewer gives its pictures only to pages on this computer's own
+  addresses. Before, any web page open in the browser could read them.
+- The viewer's address takes ?mute, and ?share for more than six cameras on
+  one page, which a browser would otherwise leave black; and the recordings page ?key= and &play.
+- The camera alarm and messages act on every camera, or on one: "Movement on
+  camera 2". Each camera has a wait of its own, so one that is busy does not
+  hide another. If you have saved their settings, they stay on the camera you
+  had: choose Every camera on their tabs.
+- A state machine file can be a machine for each camera, door or anything
+  else a message has a number or a name for: EACH camera Int[index]
+  (Reference Manual).
+- When each camera is recorded is a choice, under Settings, When to record,
+  in UMM Surveillance: when something happens on it, when something happens
+  on another camera, always, or never. One camera can set off several, and
+  the Observer then looks only at that one, which saves work. From a
+  terminal: runumm surveillance record 1 itself also 2 3 4.
+- Cameras that are always recorded have a space limit of their own (20 GB
+  unless you change it), so they never push out the other recordings. The
+  RecordingFiles tab says how long that lasts.
+- A camera that stops working can sound an alarm, send you a message, or
+  both, and again when it is back: the new camera-down (mtype 5521), part of
+  surveillance and off until you choose. It waits 30 seconds first, and says
+  nothing about a camera you stopped.
+- UMM Surveillance remembers your cameras, and says when one is missing. If
+  you have taken one away for good, press Forget it.
+- The Observer takes Ignore, to leave a camera out, and Expect, for one that
+  should be there. It no longer opens the video of a camera that nothing is
+  watched on.
+- A camera set never to be recorded is no longer shown as a fault.
+- State machine files: SET with $camera is a setting that is the same as
+  another until it is given a value; WHEN NOT; a setting as a value in WHEN;
+  received fields in a Msg{...}; and fields on a pass-through line, in place
+  of those received.
+- The parser shows a long Raw field, such as video, as its size (Raw[video]
+  187000 bytes), so what it shows can be saved without filling the disk. Add
+  --hex for all of it. --record still saves every byte, for --replay.
+- Fixed: a camera unplugged and plugged in again could stay at Starting until
+  its agent was restarted, with a processor busy. The agent now starts itself
+  afresh when the camera is stuck, and carries on.
+- The speaker's tab has everyday examples in place of the chess demo's.
+- The C router carries messages up to 1 MB, as the Python router does. Before,
+  it dropped any over 32 KB, so it could not carry camera video or radio. To
+  have it, build it again: make -C umm-c router. C and COBOL agents still skip
+  a message over 32 KB.
 
 
 ## 1.8.1 - 24 December 2026

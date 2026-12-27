@@ -92,7 +92,7 @@ class DescriptionTest(unittest.TestCase):
         self.assertEqual(said('groups'), {'shed': 'The shed'})
 
     def test_a_node_report_leaves_the_supplied_ones_out(self):
-        # it must stay within the C router's 32 KB message
+        # it must stay within an older C router's 32 KB message
         cfg = self.load(ROOT / 'umm.conf', local=False)
         me = SimpleNamespace(_ctl=lambda: umm_ctl, config=lambda: cfg, node='x')
         rep = nodes.NodeService.report(me)

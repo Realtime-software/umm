@@ -70,7 +70,8 @@ class Base(unittest.TestCase):
         _mt, st, tlvs = parse_message(line)
         f = fields(msg(tlvs))
         {C.WATCH: lambda: self.obs.watch('movement', f), C.LISTEN: lambda: self.obs.watch('sound', f),
-         C.FORGET: lambda: self.obs.forget(f)}[st]()
+         C.FORGET: lambda: self.obs.forget(f), C.IGNORE: lambda: self.obs.ignore(f),
+         C.EXPECT: lambda: self.obs.expect(f)}[st]()
 
     def work(self):
         while not self.obs.q.empty():
@@ -290,6 +291,55 @@ class CamerasTest(Base):
         self.camera_says('off', 'unplugged')
         (f,) = self.sent(C.LOST)
         self.assertEqual(f[('Char', META_WHY)], 'unplugged')
+
+    def test_one_that_should_be_there(self):
+        self.tell('Observer,Expect Int[index] 1')
+        self.tell('Observer,Expect Int[index] 2')
+        self.obs.tick()
+        self.assertEqual(self.sent(C.LOST), [])
+        self.heard()                                      # 1 is there
+        self.obs.expected = {n: t - O.EXPECT_FOR - 1 for n, t in self.obs.expected.items()}
+        self.obs.tick()
+        self.obs.tick()
+        (f,) = self.sent(C.LOST)
+        self.assertEqual(f[('Int', INT_META_INDEX)], 2)
+        self.assertEqual((self.state()['expected'], self.state()['missing']), ([1, 2], [2]))
+        self.obs.camera(2)
+        self.assertEqual([f[('Int', INT_META_INDEX)] for f in self.sent(C.BACK)], [1, 2])
+        self.assertEqual(self.state()['expected'], [1, 2])
+        self.tell('Observer,Expect Int[index] 2 Bool[on] false')
+        self.assertEqual((self.state()['expected'], self.state()['missing']), ([1], []))
+
+    def test_one_stopped_on_purpose_is_not_missing(self):
+        self.tell('Observer,Expect Int[index] 1')
+        self.camera_says('off')
+        self.obs.tick()
+        self.assertIsNone(self.obs.expected[1])
+        self.assertEqual(self.sent(C.LOST), [])
+
+    def test_one_that_cannot_start_is_missing_with_its_reason(self):
+        self.tell('Observer,Expect Int[index] 1')
+        self.camera_says('off', 'no camera found')
+        self.camera_says('off', 'no camera found')
+        (f,) = self.sent(C.LOST)
+        self.assertEqual(f[('Char', META_WHY)], 'no camera found')
+
+    def test_one_left_out(self):
+        if np is None:
+            self.skipTest('needs numpy')
+        self.tell('Observer,Watch')
+        self.heard()
+        self.assertEqual(len(self.obs.cameras[1].triggers), 1)
+        self.tell('Observer,Ignore Int[index] 1')
+        self.assertEqual((len(self.obs.cameras[1].triggers), self.state()['ignored']), (0, [1]))
+        self.obs.camera(2)
+        self.assertEqual(len(self.obs.cameras[2].triggers), 1)
+        self.heard().heard = time.time() - O.LOST_AFTER - 1        # still said when it goes
+        self.obs.tick()
+        self.assertEqual(len(self.sent(C.LOST)), 1)
+        self.tell('Observer,Ignore Int[index] 1 Bool[on] false')
+        self.heard()
+        self.assertEqual(len(self.obs.cameras[1].triggers), 1)
 
     def test_one_that_goes_quiet_is_lost_once_and_can_come_back(self):
         self.heard().heard = time.time() - O.LOST_AFTER - 1

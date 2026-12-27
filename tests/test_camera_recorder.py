@@ -251,6 +251,21 @@ class RecorderTest(unittest.TestCase):
         self.rec.on_database_error(msg([CHAR.make_tlv('segments'), CHAR.make_tlv('disk full')]))
         self.assertIn('disk full', self.state()['note'])
 
+    def test_always_recorded(self):
+        """Kept apart from a recording of something, and not begun twice."""
+        always = 'CameraRecorder,Record Int[index] 1 Char[cause] "always"'
+        causes = lambda: [f[('Char', META_CAUSE)] for f in self.sent(C.RECORDING)]      # noqa: E731
+        self.segment(n=6)
+        self.tell(always)
+        self.segment(n=2)
+        self.tell(always)
+        self.segment(n=2)
+        self.assertEqual((causes(), len(self.sent(C.RECORDED))), (['always'], 0))
+        self.tell('CameraRecorder,Stop Int[index] 1')     # as when it is changed to movement,
+        self.tell('CameraRecorder,Record Int[index] 1 Char[cause] "movement"')      # and it moves at once
+        self.segment(n=2)
+        self.assertEqual((causes()[-1], len(self.sent(C.RECORDED))), ('movement', 1))
+
     def test_stopping_the_agent_ends_the_recording(self):
         self.segment(n=6)
         self.tell('CameraRecorder,Record')
@@ -527,9 +542,9 @@ class FilesTest(unittest.TestCase):
         self.folder = Path(tmp.name)
         self.files = self.another()
 
-    def another(self, days=0, gb=0):
+    def another(self, days=0, gb=0, always_gb=0):
         f = F.Files(FakeAgent(), C.MT_FILES, quiet=True, worker=False)
-        f.settings = {'folder': str(self.folder), 'days': days, 'gb': gb}
+        f.settings = {'folder': str(self.folder), 'days': days, 'gb': gb, 'always_gb': always_gb}
         f.files.clear()
         f.look()
         return f
@@ -538,11 +553,11 @@ class FilesTest(unittest.TestCase):
     def message(subtype, tlvs):
         return SimpleNamespace(mtype=C.MT_RECORDER, subtype=subtype, channel=1, tdata=msg(tlvs).tdata)
 
-    def save(self, number, segments=3, start=None, end=True, files=None, area='door', first=0):
+    def save(self, number, segments=3, start=None, end=True, files=None, area='door', first=0, cause='movement'):
         files, start = files or self.files, start or T0
         about = [INT.make_tlv(1, meta=P.INT_META_INDEX), INT.make_tlv(number, meta=META_NUMBER)]
         files.on_recording(self.message(C.RECORDING, about + [
-            C.UTIME.make_tlv(start, meta=P.UTIME_META_START), CHAR.make_tlv('movement', meta=META_CAUSE),
+            C.UTIME.make_tlv(start, meta=P.UTIME_META_START), CHAR.make_tlv(cause, meta=META_CAUSE),
             CHAR.make_tlv(area, meta=C.META_AREA)]))
         for i in range(first, first + segments):
             files.on_segment(self.message(C.REC_SEGMENT, about + [
@@ -609,6 +624,23 @@ class FilesTest(unittest.TestCase):
         self.assertEqual(sorted(files.files), [(1, 5)])
         self.assertFalse(paths[3].parent.exists())             # nor is an empty day kept
 
+    def test_always_recorded_ones_have_a_limit_of_their_own(self):
+        now = time.time() - 1000
+        for n in range(1, 7):
+            self.save(n, 6, start=now + 10 * n, cause='always' if n % 2 else 'movement')
+        size = self.files.files[1, 1].size
+        files = self.another(gb=1e6, always_gb=1.5 * size / 1e9)
+        files.told = True
+        self.assertEqual(files.delete_old(), 2)
+        self.assertEqual(sorted(files.files), [(1, 2), (1, 4), (1, 5), (1, 6)])
+        a = files.always(files.in_order())
+        self.assertEqual((a['recordings'], a['bytes']), (1, size))
+        files.settings['always_gb'] = 3600 * size / 6 / 1e9 * 5          # five hours of it
+        self.assertAlmostEqual(files.always(files.in_order())['hours'], 5, delta=0.1)
+        files.settings['gb'] = 1.5 * size / 1e9
+        self.assertEqual(files.delete_old(), 2)
+        self.assertEqual(sorted(files.files), [(1, 5), (1, 6)])
+
     def test_the_one_being_recorded_stays(self):
         path = self.save(1, end=False)
         files = self.another(gb=1e-9)
@@ -639,7 +671,7 @@ class FilesTest(unittest.TestCase):
     def test_settings_by_their_words(self):
         line = f'RecordingFiles,Settings Char[folder] "{self.folder}" Int[days] 9 Int[gb] 3'
         self.files.on_settings(msg(parse_message(line)[2]))
-        self.assertEqual(self.files.settings, {'folder': str(self.folder), 'days': 9, 'gb': 3})
+        self.assertEqual(self.files.settings, {'folder': str(self.folder), 'days': 9, 'gb': 3, 'always_gb': 0})
         self.assertTrue(self.files.told)
         self.files.on_settings(msg(parse_message('RecordingFiles,Settings Char[folder] "here"')[2]))
         self.assertIn('whole path', self.files.note)

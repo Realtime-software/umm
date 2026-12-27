@@ -139,7 +139,8 @@ steps.
 **The easy way: the UMM Manager.** Double-click `UMM Manager for Mac.app`,
 `UMM Manager for Windows.cmd` or `UMM Manager for Linux and Pi` in the folder. It
 sets UMM up, starts and stops it, and shows the agents, logs and settings, in a
-window or in your browser. The UMM Manager Guide describes it. The
+window or in your browser. The UMM Manager Guide describes it. `UMM Surveillance`, beside it, is
+a window for cameras: on or off, live pictures and recordings. The
 steps below do the same from a terminal, as the runumm Reference does.
 
 ### 2. Open a terminal in the project directory
@@ -465,7 +466,7 @@ as `Disconnecting client N (name): ...`.
 | Limit | Default | Effect |
 |---|---|---|
 | Message payload (`--max-msg-size`, `MAX_MSG_SIZE` / `UMM_MAX_MSG_SIZE`) | 1 MiB | A peer that *declares* a bigger payload is disconnected - the length can't be trusted, so the stream can't be resynchronised. The Python agent refuses to send one (`ValueError`). |
-| C buffers (`UMM_MAX_BUFF_SIZE`) | 32 KiB | A C router or C/COBOL agent reads and discards a message between 32 KiB and the 1 MiB limit, logs it, and stays connected. |
+| C agents' buffers (`UMM_MAX_BUFF_SIZE`) | 32 KiB | A C or COBOL agent reads and discards a message between 32 KiB and the 1 MiB limit, and stays connected. Both routers carry anything up to the limit. |
 | Offline queue (`--max-offline-queue`) | 10000 | Messages kept for an offline permanent agent; beyond this the oldest are discarded, and the count is logged when it re-attaches. |
 
 If you change the 1 MiB limit, change it in both `umm/core/messages.py` and

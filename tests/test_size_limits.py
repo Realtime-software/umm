@@ -14,6 +14,7 @@ UMM_C_ROUTER at another build).
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import struct
@@ -269,25 +270,82 @@ class CRouterLimitsTest(_AgentsMixin, unittest.TestCase):
         self._assert_alive()
         self._assert_router_still_serves(self.port)
 
-    def test_message_over_c_buffer_is_skipped_not_truncated(self) -> None:
-        """A message larger than the C router's buffer (but within the wire
-        limit) is dropped whole; the sender stays connected and its next
-        message gets through intact."""
-        got = []
-        sub = self._agent(self.port, 'Sub')
-        sub.register(MTYPE, SUBTYPE, lambda m: got.append(m))
+    def test_big_messages_are_delivered_whole(self) -> None:
+        """As the Python router: anything up to the wire limit gets through,
+        to every subscriber and in order with small ones."""
+        sizes = [40000, 32 * 1024 - HEADER_SIZE + 1, 187001, MAX_MSG_SIZE - HEADER_SIZE]
+        want = [os.urandom(n) for n in sizes]
+        got = [[], []]
+        for box in got:
+            self._agent(self.port, 'Sub').register(
+                MTYPE, SUBTYPE,
+                lambda m, box=box: box.append(decode_all(m.tdata.value)[0].value))
         pub = self._agent(self.port, 'Pub')
         time.sleep(0.2)
-
-        pub.send(MTYPE, SUBTYPE, [TLV(type_id=TLV_STRING, value=b'z' * 40000)])
-        pub.send(MTYPE, SUBTYPE, [IntType().make_tlv(5)])
-
-        self.assertTrue(_wait_until(lambda: len(got) >= 1, 3.0))
-        time.sleep(0.3)
-        self.assertEqual(len(got), 1, "oversize message was forwarded "
-                                      "(probably with its payload stripped)")
-        self.assertEqual(_int_payload(got[0]), 5)
+        for big in want:
+            pub.send(MTYPE, SUBTYPE, [TLV(type_id=TLV_STRING, value=big)])
+            pub.send(MTYPE, SUBTYPE, [TLV(type_id=TLV_STRING, value=b'small')])
+        self.assertTrue(_wait_until(lambda: all(len(b) == 8 for b in got), 10.0),
+                        f"got {[len(b) for b in got]} of 8")
+        for box in got:
+            self.assertTrue(box == [x for big in want for x in (big, b'small')],
+                            "a message changed or came out of order")
         self._assert_alive()
+
+    def test_one_byte_over_the_limit_closes_connection(self) -> None:
+        s = _raw_client(self.port)
+        self.socks.append(s)
+        _send_declared_length(s, MAX_MSG_SIZE + 1)
+        self.assertTrue(_closed_by_peer(s, 3.0))
+        self._assert_alive()
+        self._assert_router_still_serves(self.port)
+
+    def test_big_messages_wait_for_a_permanent_agent(self) -> None:
+        flags = AttachFlag.PERM_KEEP_CONN
+        first = self._agent(self.port, 'Keeper', flags)
+        first.register(MTYPE, SUBTYPE, lambda m: None)
+        pub = self._agent(self.port, 'Pub')
+        time.sleep(0.2)
+        first._loop.call_soon_threadsafe(first._writer.transport.abort)
+        time.sleep(0.5)
+        big = os.urandom(187000)
+        pub.send(MTYPE, SUBTYPE, [TLV(type_id=TLV_STRING, value=big)])
+        time.sleep(0.3)
+        received = []
+
+        class _Recorder(UMMAgent):
+            async def _handle_incoming(self, msg):
+                if msg.mtype == MTYPE:
+                    received.append(decode_all(msg.tdata.value)[0].value)
+                await super()._handle_incoming(msg)
+
+        self._agent(self.port, 'Keeper', flags, cls=_Recorder)
+        self.assertTrue(_wait_until(lambda: received, 5.0))
+        self.assertTrue(received == [big])
+        self._assert_alive()
+
+    def test_a_small_c_agent_skips_a_big_message(self) -> None:
+        """The C library's agents keep a 32 KB buffer: one reads past a bigger
+        message, stays connected, and gets the next."""
+        bench = os.path.join(ROOT, 'umm-c', 'build', 'umm_bench')
+        if not os.path.isfile(bench):
+            self.skipTest('load generator not built (make -C umm-c bench)')
+        sub = subprocess.Popen([bench, 'sub', '--port', str(self.port), '--mtype', '4243'],
+                               stdout=subprocess.PIPE, text=True)
+        try:
+            sub.stdout.readline()                       # ready
+            time.sleep(0.3)
+            pub = self._agent(self.port, 'Pub')
+            pub.send(4243, 1, [TLV(type_id=TLV_STRING, value=b'z' * 187000)])
+            pub.send(4243, 1, [IntType().make_tlv(5)])
+            pub.send(4243, 2, [])
+            out, _ = sub.communicate(timeout=10)
+            self.assertEqual(json.loads(out.splitlines()[-1])['received'], 1)
+        finally:
+            if sub.poll() is None:
+                sub.kill()
+            sub.wait()
+            sub.stdout.close()
 
 
 if __name__ == '__main__':

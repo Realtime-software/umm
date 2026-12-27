@@ -1,13 +1,14 @@
 # camera_alarm.fsm - an alarm on the speaker when the observer reports
 # something on a camera: a sound, speech, or both.  It only needs the observer
-# and the speaker; the recorder has nothing to do with it.  One state machine
-# for each camera, as for camera_control.fsm.
+# and the speaker; the recorder has nothing to do with it.  It is for every
+# camera, or for one.
 #
 # Change these on its tab, or by message:
 #   CameraAlarm,Set Char[name] "alarm" Char[value] "both"
 # A [startup.camera-alarm] in umm.local.conf keeps them.
 
-SET camera 1                      # Which camera
+SET camera ""                     # Which camera
+EACH camera Int[index]            # empty: every one, each with a state of its own
 SET cause off both movement sound     # Act on the Observer's reports of
 SET area ""                           # Only movement reported in this area (empty: anywhere)
 SET alarm sound speech both       # What it does: a sound, speech, or both
@@ -40,6 +41,7 @@ STATE READY
 
 # SOUNDED: it does not go off again for a while.  The camera's microphone hears
 # the alarm too, so keep that time longer than the alarm itself.
+# With several cameras each has its own wait, so one may hear another's alarm.
 # Turned off, it no longer waits here: so it sends the ON_STOP lines, which
 # silence it, and starts again.
 STATE SOUNDED

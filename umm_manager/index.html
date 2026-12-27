@@ -187,6 +187,7 @@ a.link{color:var(--info);cursor:pointer}
     <div class="sep"></div>
     <div class="navh">Web pages</div>
     <a class="web" data-web="" title="The console: messages and every agent">Console</a>
+    <a class="web" data-web="/surveillance" title="The cameras: live, their recordings, on and off">Surveillance</a>
   </nav>
   <div id="centre">
     <main id="main"></main>
@@ -470,7 +471,7 @@ $('jterm').onclick = async () => {
 // ── pages ──────────────────────────────────────────────────────────────────
 function header() {
   const up = upHere();
-  document.querySelectorAll('nav a.web').forEach(a => {
+  document.querySelectorAll('nav a.web:not([data-web="/surveillance"])').forEach(a => {
     a.classList.toggle('off', !up); a.title = up ? a.title.replace(/ \(UMM is not running\)$/, '')
       : a.title.replace(/( \(UMM is not running\))?$/, ' (UMM is not running)'); });
   $('hdot').className = 'dot ' + (up ? 'running' : '');
@@ -1599,8 +1600,9 @@ function go(p) {
 // tab already showing the page belongs to UMM's own address, so reading its
 // address fails; a new one is blank, and is then pointed at the page.
 async function openWeb(path) {
+  const own = path === '/surveillance';          // the Manager's own page, which turns UMM on itself
   if (M && M.needs_setup) { setupFirst(null, true); return; }
-  if (!S || !upHere()) { toast('Start UMM first: the web pages are part of it'); return; }
+  if (!own && (!S || !upHere())) { toast('Start UMM first: the web pages are part of it'); return; }
   let tab = null;
   if (!(M && M.window)) {
     tab = window.open('', 'umm' + (path || '/console').replace('/', '-'));
