@@ -7,6 +7,8 @@ by its name:
     Speaker,Play Char[filename] "alarm.wav"
     Speaker,Play Char[filename] "alarm.wav" Int[count] 3
 
+Two come with UMM: alarm.wav, and chime.wav, which is gentler.
+
 A file elsewhere is played by its full path.  Sounds already on the
 machine:
 

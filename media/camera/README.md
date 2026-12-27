@@ -16,6 +16,7 @@ save them, look for movement, or send one on when something happens.
 | recorder.py | 5514 CameraRecorder | Records a camera when told to, from a few seconds before (group recording) |
 | files.py | 5517 RecordingFiles | Keeps the recordings as MP4 files, and deletes the oldest (group recording) |
 | (umm/modules/database.py) | 5515 CameraDatabase | Keeps them in a database, instead or as well (group recording-database) |
+| camera_alarm.fsm (umm/modules/fsm.py) | 5519 CameraAlarm | Sounds an alarm or speaks, from what the observer says (groups camera-alarm and surveillance; off until you choose) |
 | camera_control.fsm (umm/modules/fsm.py) | 5516 CameraControl | Tells the recorder when, from what the observer says (group surveillance) |
 | viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page |
 | recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
@@ -318,8 +319,8 @@ Its tab shows which, and has the settings; or by message:
 |---|---|
 | camera | Which camera: 1 |
 | after | Seconds to go on once it is quiet: 30 |
-| cause | What starts a recording: movement, sound, or empty for both |
-| area | Only movement in this area of the observer's; empty for anywhere |
+| cause | Which of the observer's reports to act on: both (either starts it), movement, sound or off |
+| area | Only movement reported in this area of the observer's; empty for anywhere |
 
 How sensitive it is belongs to the observer, and how long before the movement
 a recording starts to the recorder (Int[pre]).
@@ -334,6 +335,26 @@ a recording starts to the recorder (Int[pre]).
 - To do something else, change media/camera/camera_control.fsm.  Restart
   (102) reads it again.
 
+
+## An alarm
+
+The surveillance group can sound an alarm too.  It is off until you choose
+what it acts on, on its tab.  To have the alarm without the recording:
+
+    ./runumm start camera-alarm
+
+It is the speaker agent and a state machine, camera_alarm.fsm (CameraAlarm,
+mtype 5519), which sends Speaker,Play and Speaker,Say.  It needs the observer
+but not the recorder.  Its tab sets what it does (sound, speech or both), the
+sound and how many times, what the speech says ("Movement on camera 1, front
+door", or only "Camera 1"), what sets it off, and how long before it can go
+off again.  By message:
+
+    ./runumm start send -- 'CameraAlarm,Set Char[name] "alarm" Char[value] "both"'
+
+The triggers are the observer's: this and camera_control.fsm only choose which
+of its reports to act on.  Their tabs ask it how it is set (ObserverStatus,
+5513,105), list its areas, and say when a choice can never come to anything.
 
 ## Messages
 

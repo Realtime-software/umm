@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import unittest
+import wave
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,12 +27,11 @@ from media.radio.common import META_CAUSE, fields   # noqa: E402
 from router_procs import free_port, wait_until      # noqa: E402
 from test_ruby_agent import wait_listening          # noqa: E402
 from umm.agent import UMMAgent                      # noqa: E402
-from umm.core.meta import INT_META_INDEX, CHAR_META_IDENTIFIER, UTIME_META_START  # noqa: E402
+from umm.core.meta import INT_META_INDEX, CHAR_META_FILENAME, CHAR_META_IDENTIFIER, CHAR_META_TEXT, INT_META_COUNT, UTIME_META_START  # noqa: E402
 from umm.modules import fsm                         # noqa: E402
 from umm.tools import send                          # noqa: E402
 
 FILE = ROOT / 'media/camera/camera_control.fsm'
-ME = 5516
 
 
 def quiet(line):
@@ -71,6 +71,17 @@ class SettingsTest(unittest.TestCase):
         s = self.parse('STATE A\n NEXT_STATE A\n  SND_MSG 1,2 Char "$5"')
         self.assertEqual(s[0].transitions[0].snd_msgs[0].tlvs[0].value, b'$5\0')
 
+    def test_when(self):
+        text = ('SET a x y z\nSET b 1\nSTATE S\n NEXT_STATE S\n  RCV_MSG 1,1\n'
+                '  SND_MSG 1,2 Char "WHEN $a" WHEN $a y "z"\n  SND_MSG 1,3 WHEN $a x WHEN $b 1\n')
+        for values, want in (({}, [3]), ({'a': 'y'}, [2]), ({'b': '2'}, []), ({'a': 'z', 'b': '2'}, [2])):
+            with self.subTest(values):
+                sent = self.parse(text, values)[0].transitions[0].snd_msgs
+                self.assertEqual([m.subtype for m in sent], want)
+        for bad in ('WHEN $a', 'WHEN a x', 'WHEN $a nope', 'WHEN $c 1', 'WHEN'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.parse(text + f'  SND_MSG 1,4 {bad}')
+
     def test_what_a_setting_can_be(self):
         s = fsm.parse_settings(['SET after 30  # Seconds', 'SET cause "" movement sound', 'SET area "" # "A"'])
         self.assertEqual((s['after'].number, s['after'].about, s['cause'].allowed),
@@ -81,15 +92,17 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(s['area'].check('door'), 'door')
 
 
-class ControlTest(unittest.TestCase):
+class Machine:
+    """One of the camera's state machines, with a real router and timer."""
+    FILE, ME, NAME = FILE, 5516, 'CameraControl'
 
     def setUp(self):
         self.port, self.procs = free_port(), {}
         self.run_('router', 'umm.router')
         self.assertTrue(wait_listening(self.port))
         self.run_('timer', 'umm.modules.timer', '--router', '127.0.0.1')
-        self.control = self.run_('control', 'umm.modules.fsm', '--router', '127.0.0.1', '--type', str(ME),
-                                 '--config', str(FILE))
+        self.control = self.run_('control', 'umm.modules.fsm', '--router', '127.0.0.1', '--type', str(self.ME),
+                                 '--config', str(self.FILE))
         self.got, self.records, self.info = [], [], []
         self.agent = UMMAgent(host='127.0.0.1', port=self.port, process_name='Test')
         self.agent.connect()
@@ -97,8 +110,11 @@ class ControlTest(unittest.TestCase):
         self.agent.register(mtype=5514, subtype=101, callback=self.on_record)
         self.agent.register(mtype=5514, subtype=102, callback=lambda m: self.got.append(
             f"stop {fields(m)[('Int', INT_META_INDEX)]}"))
-        self.agent.register(mtype=ME, subtype=104, callback=lambda m: self.info.append(fields(m)))
+        self.agent.register(mtype=self.ME, subtype=104, callback=lambda m: self.info.append(fields(m)))
         self.assertTrue(wait_until(lambda: self.state(), 10))
+        self.ready()
+
+    def ready(self):
         self.set('after', '0.5')
 
     def run_(self, name, *a):
@@ -117,7 +133,8 @@ class ControlTest(unittest.TestCase):
         mtype, subtype, tlvs = quiet(line)
         self.agent.send(mtype=mtype, subtype=subtype, tlvs=tlvs)
 
-    def ask(self, line=f'{ME},103'):
+    def ask(self, line=None):
+        line = line or f'{self.ME},103'
         n = len(self.info)
         self.send(line)
         return self.info[-1] if wait_until(lambda: len(self.info) > n, 2) else None
@@ -127,7 +144,7 @@ class ControlTest(unittest.TestCase):
         return f and f[('Char', CHAR_META_IDENTIFIER)]
 
     def set(self, name, value):
-        f = self.ask(f'CameraControl,Set Char[name] "{name}" Char[value] "{value}"')
+        f = self.ask(f'{self.NAME},Set Char[name] "{name}" Char[value] "{value}"')
         doc = f[('JSON', 0)]
         return json.loads(doc) if isinstance(doc, str) else doc
 
@@ -141,6 +158,9 @@ class ControlTest(unittest.TestCase):
     def ended(self, active=0, n=1):
         self.send(f'Observer,Ended Int[index] {n} Char[cause] "movement" Char[area] "picture" Int[level] 50 '
                   f'UTime[start] 1798000000 Int[duration-ms] 900 Char[why] "quiet" Int[active] {active}')
+
+
+class ControlTest(Machine, unittest.TestCase):
 
     def test_the_whole_sequence(self):
         self.assertEqual(self.state(), 'START')
@@ -192,12 +212,30 @@ class ControlTest(unittest.TestCase):
         self.started(cause='sound', area='')
         self.assertEqual(self.state(), 'RECORDING')
         self.camera('off')
-        self.set('cause', '')
+        self.set('cause', 'both')
         self.set('area', 'the door')
         self.started(area='window')
         self.assertEqual(self.state(), 'START')
         self.started(area='the door')
         self.assertEqual(self.state(), 'RECORDING')
+
+    def test_off(self):
+        self.set('cause', 'off')
+        self.camera()
+        self.started()
+        self.started(cause='sound', area='sound')
+        self.assertEqual((self.state(), self.got), ('RUNNING', []))
+        for finishing in (False, True):
+            with self.subTest(finishing=finishing):
+                self.set('cause', 'both')
+                self.got.clear()
+                self.started()
+                if finishing:
+                    self.ended()
+                self.set('cause', 'off')                  # ends the one going on
+                self.assertTrue(wait_until(lambda: self.got == ['record 1', 'stop 1'], 2))
+                self.camera()
+                self.assertEqual(self.state(), 'RUNNING')
 
     def test_settings(self):
         self.camera()
@@ -205,7 +243,7 @@ class ControlTest(unittest.TestCase):
         doc = self.set('after', '0.3')                    # changes nothing that is going on
         self.assertEqual((self.state(), self.got), ('RECORDING', ['record 1']))
         self.assertEqual({s['name']: s['value'] for s in doc['settings']},
-                         {'camera': '1', 'after': '0.3', 'cause': '', 'area': ''})
+                         {'camera': '1', 'after': '0.3', 'cause': 'both', 'area': ''})
         self.assertIn('movement', self.set('cause', 'noise')['note'])
         self.assertIn('no setting', self.set('nonsense', '1')['note'])
         self.assertEqual(self.state(), 'RECORDING')
@@ -241,7 +279,7 @@ class ControlTest(unittest.TestCase):
 
     def test_shut_down_by_message_when_quiet(self):
         self.camera()
-        self.send(f'{ME},4')
+        self.send(f'{self.ME},4')
         self.assertEqual(self.control.wait(timeout=6), 0)
         self.assertEqual(self.got, [])
 
@@ -250,9 +288,87 @@ class ControlTest(unittest.TestCase):
         self.started()
         self.send('Observer,Level Int[index] 1 Char[cause] "movement" Int[level] 50')
         self.assertEqual(self.state(), 'RECORDING')
-        self.send(f'{ME},901 Int[index] 1')               # what the timer sends a minute later
+        self.send(f'{self.ME},901 Int[index] 1')               # what the timer sends a minute later
         self.assertTrue(wait_until(lambda: 'stop 1' in self.got, 3))
         self.assertEqual(self.state(), 'RUNNING')
+
+
+class AlarmTest(Machine, unittest.TestCase):
+    """media/camera/camera_alarm.fsm, with the test as observer and speaker."""
+    FILE, ME, NAME = ROOT / 'media/camera/camera_alarm.fsm', 5519, 'CameraAlarm'
+
+    def ready(self):
+        self.agent.register(mtype=24, subtype=108, callback=lambda m: self.got.append(
+            f"play {fields(m)[('Char', CHAR_META_FILENAME)]} x{fields(m)[('Int', INT_META_COUNT)]}"))
+        self.agent.register(mtype=24, subtype=101, callback=lambda m: self.got.append(
+            f"say {fields(m)[('Char', CHAR_META_TEXT)]}"))
+        self.agent.register(mtype=24, subtype=103, callback=lambda m: self.got.append('silence'))
+        self.assertEqual(self.set('cause', 'both')['note'], '')     # off until it is chosen
+        self.set('again', '0.5')
+
+    def test_it_sounds_and_then_waits(self):
+        self.started(n=2)                                 # another camera's
+        self.assertEqual((self.state(), self.got), ('READY', []))
+        self.started()
+        self.assertEqual((self.state(), self.got), ('SOUNDED', ['play alarm.wav x3']))
+        self.started(cause='sound', area='')              # such as the alarm itself
+        self.assertEqual(len(self.got), 1)
+        self.assertTrue(wait_until(lambda: self.state() == 'READY', 3))
+        self.started()
+        self.assertTrue(wait_until(lambda: len(self.got) == 2, 2))
+
+    def test_its_settings(self):
+        self.set('sound', '/My Sounds/a bell.wav')
+        self.set('times', '1')
+        self.set('cause', 'sound')
+        self.started()
+        self.assertEqual((self.state(), self.got), ('READY', []))
+        self.started(cause='sound', area='')
+        self.assertEqual((self.state(), self.got), ('SOUNDED', ['play /My Sounds/a bell.wav x1']))
+
+    def test_what_it_says(self):
+        self.set('again', '0.1')
+        def goes_off(cause, area):
+            self.assertTrue(wait_until(lambda: self.state() == 'READY', 3))
+            self.got.clear()
+            self.started(cause=cause, area=area)
+            self.state()                                  # its answer comes after what it sent
+            return self.got
+        self.set('alarm', 'speech')
+        self.assertEqual(goes_off('movement', 'picture'), ['say Movement on camera 1'])
+        self.assertEqual(goes_off('movement', 'front door'), ['say Movement on camera 1, front door'])
+        self.assertEqual(goes_off('sound', 'sound'), ['say Sound on camera 1'])
+        self.set('alarm', 'both')
+        self.set('says', 'camera')
+        self.assertEqual(goes_off('sound', 'sound'), ['play alarm.wav x3', 'say Camera 1'])
+        self.assertIn('alarm can be', self.set('alarm', 'light')['note'])
+
+    def test_off(self):
+        self.started()
+        self.assertEqual(self.state(), 'SOUNDED')
+        self.set('cause', 'off')                          # silences it now
+        self.assertTrue(wait_until(lambda: self.got[-1] == 'silence', 2))
+        self.started()
+        self.started(cause='sound', area='sound')
+        self.assertEqual((self.state(), self.got), ('READY', ['play alarm.wav x3', 'silence']))
+        self.set('cause', 'both')
+        self.set('area', 'door')                          # that is for movement: any sound will do
+        self.started()
+        self.assertEqual(self.state(), 'READY')
+        self.started(cause='sound', area='sound')
+        self.assertEqual(self.state(), 'SOUNDED')
+
+    def test_stopping_it_silences_it(self):
+        self.started()
+        self.assertEqual(self.state(), 'SOUNDED')
+        self.control.terminate()
+        self.assertEqual(self.control.wait(timeout=6), 0)
+        self.assertTrue(wait_until(lambda: self.got[-1] == 'silence', 2))
+
+    def test_its_sounds_come_with_umm(self):
+        for name in ('alarm.wav', 'chime.wav'):
+            with wave.open(str(ROOT / 'sounds' / name)) as w:
+                self.assertLess(w.getnframes() / w.getframerate(), 3)
 
 
 if __name__ == '__main__':

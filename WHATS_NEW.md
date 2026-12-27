@@ -121,6 +121,14 @@ UMM Manager Guide, section 1.4, has the details.
   you have such a line, they will be from now on. (On its tab it worked.)
 - Fixed: a state machine's pass-through (SND_MSG *mtype,subtype) wrapped the
   message's fields inside another, so nobody could read them.
+- An alarm for the cameras (group camera-alarm, and part of surveillance): a
+  sound, speech, or both, when the observer reports something. It is off until
+  you choose what it acts on. The speech can say which camera and what set it
+  off. Its tab shows how the observer is set and lists its areas. Two sounds
+  come with UMM, alarm.wav and chime.wav.
+- State machine files: a SND_MSG or RCV_MSG line can end with WHEN $name
+  value, to count only for that setting, and a text can hold {Char[area]}, a
+  field of the message received.
 
 
 ## 1.8.1 - 24 December 2026

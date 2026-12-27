@@ -41,6 +41,10 @@ stopped in a state::
             SND_MSG  Timer,Request UTime $after Int 1 Msg{20,1}
 
 $after is the setting's value; a field whose setting is empty is left out.
+A line can be for certain values of a setting only, and a text can hold what the message received said::
+
+            SND_MSG  Speaker,Say Char "Movement, {Char[area]}" WHEN $alarm speech both
+
 Set (105), Char[name] and Char[value], changes one while it runs.
 
 Run standalone::
@@ -217,6 +221,7 @@ class Setting:
 # ── config file parser ────────────────────────────────────────────────────────
 
 _NUMBER = re.compile(r'^\d+(\.\d+)?$')
+_RECEIVED = re.compile(rb'\{\w+\[[^\]{}]+\]\}')            # {Char[area]}
 _UP_TO_COMMENT = re.compile(r'(?:[^#"]|"[^"]*"|")*')     # a # in quotes is no comment
 
 
@@ -261,6 +266,50 @@ def _fill_in(line: str, values: Dict[str, str]) -> str:
             part = re.sub(r'(\b[A-Za-z]\w*(?:\[[^\]]*\])?\s*[<>=!~*]*\s*)\$([A-Za-z]\w*)', whole, part)
         out.append(re.sub(r'\$([A-Za-z]\w*)', lambda m: value(m.group(1)), part))
     return ''.join(out)
+
+
+
+def _when(line: str, settings: Dict[str, str], allowed: Dict[str, List[str]]) -> Tuple[str, bool]:
+    """(*line* without its WHEN parts, whether it is wanted).  WHEN $name
+    value [value...]: only while the setting has one of the values; with more
+    than one WHEN, all must hold."""
+    marks = [m for m in re.finditer(r'"[^"]*"|\S+', line) if m.group() == 'WHEN']
+    if not marks:
+        return line, True
+    ends, yes = [m.start() for m in marks[1:]] + [len(line)], True
+    for m, end in zip(marks, ends):
+        words = re.findall(r'"[^"]*"|\S+', line[m.end():end])
+        if len(words) < 2 or not re.match(r'^\$[A-Za-z]\w*$', words[0]):
+            raise ValueError("WHEN takes a $setting and the values it is for")
+        name, values = words[0][1:], [w.strip('"') for w in words[1:]]
+        if name not in settings:
+            raise ValueError(f"${name}: there is no SET {name}")
+        wrong = [v for v in values if allowed.get(name) and v not in allowed[name]]
+        if wrong:
+            raise ValueError(f"{name} can never be '{wrong[0]}'")
+        yes = yes and settings[name] in values
+    return line[:marks[0].start()].rstrip(), yes
+
+
+def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
+    """*tlvs* with each {Type[name]} in a text replaced by that field of the
+    message received, as the relay does.  A text it cannot fill stays as it is."""
+    if not any(t.type_id == TLV_STRING and _RECEIVED.search(t.value) for t in tlvs):
+        return tlvs
+    from dataclasses import replace
+    from .relay import fill_text
+    _names()                          # project.conf's field names
+    got, out = decode_all(msg.tdata.value) if msg.tdata.value else [], []
+    for t in tlvs:
+        if t.type_id == TLV_STRING and _RECEIVED.search(t.value):
+            text, why = fill_text(t.value.rstrip(b'\0').decode('utf-8', 'replace'), got)
+            if why:
+                logger.warning("FSM: %s", why)
+            else:
+                t = replace(t, value=text.encode() + b'\0')
+        out.append(t)
+    return out
+
 
 def _names():
     """The send tool, with the names it knows loaded: messages, and fields."""
@@ -470,7 +519,9 @@ def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = Non
         lines = f.readlines()
 
     try:
-        settings = {s.name: s.value for s in parse_settings(lines).values()}
+        found = parse_settings(lines)
+        settings = {s.name: s.value for s in found.values()}
+        allowed = {s.name: s.allowed for s in found.values()}
     except ValueError as exc:
         raise ValueError(f"{config_file}, {exc}") from None
     settings.update(values or {})
@@ -553,18 +604,20 @@ def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = Non
                     raise ValueError("RCV_MSG before NEXT_STATE")
                 if not current_trans.next_state:
                     raise ValueError("ON_START and ON_STOP take only SND_MSG lines")
-                rest = fill(stripped.split(None, 1)[1].strip())
-                msg  = _parse_msg_line(rest)
+                rest, wanted = _when(stripped.split(None, 1)[1].strip(), settings, allowed)
+                msg  = _parse_msg_line(fill(rest))
                 if any(t.type_id == TLV_MSG for t in msg.tlvs):
                     raise ValueError("Msg{...} goes in a SND_MSG line, not a RCV_MSG")
-                current_trans.rcv_msgs.append(msg)
+                if wanted:
+                    current_trans.rcv_msgs.append(msg)
 
             elif re.match(r'^SND_MSG\s+', stripped, re.IGNORECASE):
                 if current_trans is None:
                     raise ValueError("SND_MSG before NEXT_STATE")
-                rest = fill(stripped.split(None, 1)[1].strip())
-                msg  = _parse_msg_line(rest)
-                current_trans.snd_msgs.append(msg)
+                rest, wanted = _when(stripped.split(None, 1)[1].strip(), settings, allowed)
+                msg  = _parse_msg_line(fill(rest))
+                if wanted:
+                    current_trans.snd_msgs.append(msg)
 
         except ValueError as exc:
             raise ValueError(
@@ -1071,7 +1124,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                 self._send(
                     mtype   = snd.mtype,
                     subtype = snd.subtype,
-                    tlvs    = snd.tlvs if snd.tlvs else None,
+                    tlvs    = _with_received(snd.tlvs, msg) if snd.tlvs else None,
                 )
 
         # Apply state transition (resolve SAME placeholders)
