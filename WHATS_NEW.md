@@ -133,6 +133,8 @@ UMM Manager Guide, section 1.4, has the details.
 - State machine files: a SND_MSG or RCV_MSG line can end with WHEN $name
   value, to count only for that setting, and a text can hold {Char[area]}, a
   field of the message received.
+- Fixed: on a Raspberry Pi the camera agent could say that PyAV had no v4l2
+  input, and not open a camera that works.
 
 
 ## 1.8.1 - 24 December 2026

@@ -262,7 +262,8 @@ class Source:
     def open(self, av):
         errors = []
         for name, fmt, options in self.tries():
-            if fmt not in av.formats_available:
+            # one entry can hold several names: 'video4linux2,v4l2'
+            if not any(fmt in names.split(',') for names in av.formats_available):
                 raise SourceError(f'this PyAV has no {fmt} input: the camera cannot be read')
             try:
                 return av.open(name, format=fmt, options=options), fmt

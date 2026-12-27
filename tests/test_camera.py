@@ -206,6 +206,22 @@ class CameraTest(unittest.TestCase):
         self.assertTrue(2 < K.qscale(75) < 31)
 
 
+class OpenTest(unittest.TestCase):
+
+    def open(self, *formats):
+        source = K.Source('/dev/video0', 10, 640, None, None)
+        source.tries = lambda: [('/dev/video0', 'v4l2', {})]
+        return source.open(SimpleNamespace(formats_available=set(formats),
+                                           open=lambda name, format, options: name))
+
+    def test_a_format_listed_under_two_names(self):
+        for listed in ('v4l2', 'video4linux2,v4l2'):       # a Raspberry Pi's PyAV has the second
+            with self.subTest(listed):
+                self.assertEqual(self.open('mp4', listed), ('/dev/video0', 'v4l2'))
+        with self.assertRaises(K.SourceError):
+            self.open('mp4', 'v4l2m2m')
+
+
 class FakeVideo:
     """A 'segment' every 3 frames; close sends what is left."""
     made = []
