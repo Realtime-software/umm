@@ -3,6 +3,7 @@
    and the recordings it makes while the tab is open.  Fields are named by the
    meta words in media/radio/radio.conf. */
 (() => {
+  const num = (value, otherwise) => value == null ? otherwise : value;
   const META = {index: 4, state: 1112, trigger: 1115, mode: 1116, length: 1117, threshold: 1118,
                 countdown: 1119, pre: 1120, trim: 1121, retrigger: 1122, every: 1123,
                 device: 1124, level: 1125, run: 1126, number: 1127, cause: 1128, why: 1129,
@@ -44,7 +45,7 @@
         run.querySelector('.trig').style.left = pct(settings.trigger);
         const thr = run.querySelector('.thr');
         thr.style.display = settings.mode === 'threshold' ? '' : 'none';
-        thr.style.left = pct(settings.threshold ?? settings.trigger);
+        thr.style.left = pct(num(settings.threshold, settings.trigger));
       }
       function level(v) {
         run.querySelector('.fill').style.width = pct(v);
@@ -85,11 +86,11 @@
       const f = id => set.querySelector(id);
       const q = v => '"' + String(v).replace(/"/g, '%22') + '"';
       function fill() {
-        f('#mt').value = settings.trigger ?? ''; f('#mm').value = settings.mode || 'timer';
-        f('#ml').value = String(settings.length ?? 30); f('#mh').value = settings.threshold ?? settings.trigger ?? '';
-        f('#mc').value = settings.countdown ?? 5; f('#mp').value = String(settings.pre ?? 2);
-        f('#mr').value = settings.trim ?? 0; f('#mg').value = String(!!settings.retrigger);
-        f('#md').value = settings.device || 'default'; f('#ms').value = settings.station ?? 100;
+        f('#mt').value = num(settings.trigger, ''); f('#mm').value = settings.mode || 'timer';
+        f('#ml').value = String(num(settings.length, 30)); f('#mh').value = num(settings.threshold, num(settings.trigger, ''));
+        f('#mc').value = num(settings.countdown, 5); f('#mp').value = String(num(settings.pre, 2));
+        f('#mr').value = num(settings.trim, 0); f('#mg').value = String(!!settings.retrigger);
+        f('#md').value = settings.device || 'default'; f('#ms').value = num(settings.station, 100);
         modeShow(); keepLine();
       }
       function modeShow() {

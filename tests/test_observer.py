@@ -70,7 +70,7 @@ class Base(unittest.TestCase):
         _mt, st, tlvs = parse_message(line)
         f = fields(msg(tlvs))
         {C.WATCH: lambda: self.obs.watch('movement', f), C.LISTEN: lambda: self.obs.watch('sound', f),
-         C.FORGET: lambda: self.obs.forget(f), C.IGNORE: lambda: self.obs.ignore(f),
+         C.FORGET: lambda: self.obs.forget(f), C.IGNORE: lambda: self.obs.ignore(f), C.SKIP: lambda: self.obs.skip(f),
          C.EXPECT: lambda: self.obs.expect(f)}[st]()
 
     def work(self):
@@ -340,6 +340,25 @@ class CamerasTest(Base):
         self.tell('Observer,Ignore Int[index] 1 Bool[on] false')
         self.heard()
         self.assertEqual(len(self.obs.cameras[1].triggers), 1)
+
+    def test_one_not_watched_for_sound(self):
+        if np is None:
+            self.skipTest('needs numpy')
+        for line in ('Watch', 'Listen', 'Skip Int[index] 1 Char[cause] "sound"'):
+            self.tell('Observer,' + line)
+        self.heard()
+        self.obs.camera(2)
+        has = lambda n: {c for c, _ in self.obs.cameras[n].triggers}    # noqa: E731
+        self.assertEqual((has(1), has(2)), ({'movement'}, {'movement', 'sound'}))
+        self.assertEqual(self.state()['skipped'], [{'camera': 1, 'cause': 'sound'}])
+        self.tell('Observer,Skip Int[index] 1 Char[cause] "sound" Bool[on] false')
+        self.assertEqual(has(1), {'movement', 'sound'})
+        self.tell('Observer,Skip Int[index] 1 Char[cause] "movement"')
+        self.assertEqual(has(1), {'sound'})
+        self.tell('Observer,Watch Int[index] 1 Int[trigger] 30')          # so it is meant to be
+        self.assertEqual((has(1), self.state()['skipped']), ({'movement', 'sound'}, []))
+        self.tell('Observer,Skip Int[index] 1 Char[cause] "noise"')
+        self.assertIn('movement or sound', self.state()['note'])
 
     def test_one_that_goes_quiet_is_lost_once_and_can_come_back(self):
         self.heard().heard = time.time() - O.LOST_AFTER - 1

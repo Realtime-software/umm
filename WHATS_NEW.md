@@ -170,7 +170,7 @@ UMM Manager Guide, section 1.4, has the details.
   of recordings to play, and which agents run on this computer, with a button
   to open each one's tab. The more cameras, the smaller their pictures.
   Settings, on each camera, has what sets it off (the Observer's areas and
-  triggers), the camera, its recording, the alarm and the messages.
+  triggers), the camera, when to record it, the alarm and the messages.
   Double-click UMM Surveillance for Mac.app, for Windows.cmd, or for Linux and Pi; or use the
   Manager's Surveillance link, or runumm surveillance open.
 - A second camera gets a CameraControl of its own from UMM Surveillance, or
@@ -196,6 +196,13 @@ UMM Manager Guide, section 1.4, has the details.
   on another camera, always, or never. One camera can set off several, and
   the Observer then looks only at that one, which saves work. From a
   terminal: runumm surveillance record 1 itself also 2 3 4.
+  How long it goes on once it is quiet is there too (record 1 itself after
+  60).
+- Whatever the Observer reports is recorded: movement or sound, where and how
+  much, are set on its tab and nowhere else. CameraControl no longer has a
+  choice of its own between them, or an area; one you had saved is passed
+  over. New on the Observer's tab: Movement and Sound can be turned off for
+  one camera (its new message, Skip).
 - Cameras that are always recorded have a space limit of their own (20 GB
   unless you change it), so they never push out the other recordings. The
   RecordingFiles tab says how long that lasts.
@@ -203,6 +210,21 @@ UMM Manager Guide, section 1.4, has the details.
   both, and again when it is back: the new camera-down (mtype 5521), part of
   surveillance and off until you choose. It waits 30 seconds first, and says
   nothing about a camera you stopped.
+- New: runumm setup camera installs just what cameras, microphones and video
+  need (PyAV and numpy), without Whisper, and starting one of them offers to.
+  It takes the newest that is ready-made for the system, so an older Mac can
+  be used: Intel, macOS 10.13 or later, with Python 3.13.
+- The UMM Manager, UMM Surveillance and the console work in older browsers and
+  on older Macs: Safari 11, and the apps' own windows from macOS 10.13.
+- A camera that got stuck is started afresh on Python 3.9 too; it stopped there.
+- The Manager's own window installs on a Mac with an older Python (3.9, say),
+  where pip tried to compile a part of it and failed.
+- On a Mac, the Manager in the browser has a Dock icon and can be quit from it.
+  Double-clicking it again opens its page, or moves it to its own window once
+  that is installed; macOS said it was "not open anymore".
+- A console password can be set with Apple's own Python (from Xcode), which
+  lacks scrypt.  Password identities there need the cryptography package, and
+  UMM says so.
 - UMM Surveillance remembers your cameras, and says when one is missing. If
   you have taken one away for good, press Forget it.
 - The Observer takes Ignore, to leave a camera out, and Expect, for one that
@@ -219,6 +241,16 @@ UMM Manager Guide, section 1.4, has the details.
 - Fixed: a camera unplugged and plugged in again could stay at Starting until
   its agent was restarted, with a processor busy. The agent now starts itself
   afresh when the camera is stuck, and carries on.
+- Number 5515, which asks whoever keeps the recordings for them, is now called
+  Recordings (Recordings,Query and Recordings,Row): it was CameraDatabase, but
+  the recording files answer it too. The number is the same. If you typed the
+  old name in a file of your own, change it, or use the number.
+- The list of recordings is asked for whole once, then only its newest, and
+  only when a recording begins or ends, or once a minute. Before, UMM
+  Surveillance asked for all of it every 16 seconds.
+- State machine files: RCV_MSG ... EVERY 20 acts on a message no more than once
+  in 20 seconds. CameraControl uses it for the timer that watches over the
+  Observer, which was set again twice a second while recording.
 - The speaker's tab has everyday examples in place of the chess demo's.
 - The C router carries messages up to 1 MB, as the Python router does. Before,
   it dropped any over 32 KB, so it could not carry camera video or radio. To

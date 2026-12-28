@@ -4,6 +4,7 @@
    camera sends its messages to whoever wants them, and the viewer is one of
    those.  Fields are named by the meta words in media/camera/camera.conf. */
 (() => {
+  const num = (value, otherwise) => value == null ? otherwise : value;
   const META = {index: 4, seq: 1100, state: 1112, device: 1124, width: 1201, fps: 1203,
                 quality: 1204, camera: 1205};
   const WIDTHS = [320, 640, 960, 1280, 1920];
@@ -91,7 +92,7 @@
       function cameraNames() {
         const live = new Set(ctx.agents().map(a => a.attach_id));
         for (const id of [...others.keys()]) if (!live.has(id)) others.delete(id);
-        const n = settings.camera ?? 1, name = o => `camera ${o.number}${o.node ? ' on ' + o.node : ''}`;
+        const n = num(settings.camera, 1), name = o => `camera ${o.number}${o.node ? ' on ' + o.node : ''}`;
         const twins = [...others.values()].filter(o => o.number === n);
         where.innerHTML = `This is <b>${esc(name({number: n, node}))}</b>.`
           + (others.size ? ' Others: ' + [...others].map(([id, o]) =>
@@ -171,7 +172,7 @@
       let dirty = false;      // changed here, and not sent yet: leave it alone
       function choices(id, found, words, now) {
         const sel = f(id), names = ['default', ...found.filter(n => n !== 'default' && n !== 'test'), 'test'];
-        const keep = now ?? sel.value;
+        const keep = now == null ? sel.value : now;
         if (keep && keep !== OTHER && !names.includes(keep)) names.splice(1, 0, keep);
         const list = JSON.stringify(names);
         if (sel.dataset.list !== list) {      // only when it differs: it may be open
@@ -189,13 +190,13 @@
       }
       function fill() {
         lists(true);
-        const w = String(settings.width ?? 1280);
+        const w = String(num(settings.width, 1280));
         if (![...f('#kw').options].some(o => o.value === w)) f('#kw').append(new Option(w, w));
         f('#kw').value = w;
-        f('#kf').value = settings.fps ?? 10; f('#kq').value = settings.quality ?? 75;
-        f('#kn').value = settings.camera ?? 1;
-        f('#kc').value = settings.codec || 'jpeg'; f('#ks').value = settings.segment ?? 1000;
-        f('#kb').value = settings.bitrate ?? 1500; f('#ka').value = settings.sound ? '1' : ''; codecShow();
+        f('#kf').value = num(settings.fps, 10); f('#kq').value = num(settings.quality, 75);
+        f('#kn').value = num(settings.camera, 1);
+        f('#kc').value = settings.codec || 'jpeg'; f('#ks').value = num(settings.segment, 1000);
+        f('#kb').value = num(settings.bitrate, 1500); f('#ka').value = settings.sound ? '1' : ''; codecShow();
         keepLine();
       }
       function line() {
@@ -203,7 +204,7 @@
         let s = `Camera,Settings Int[width] ${v('#kw')} Int[fps] ${v('#kf')} Int[quality] ${v('#kq')}`;
         const device = chosen('#kd') || 'default';
         if (device !== 'default' || (settings.device || 'default') !== 'default') s += ` Char[device] ${q(device)}`;
-        if (v('#kn') && (v('#kn') !== '1' || (settings.camera ?? 1) !== 1)) s += ` Int[camera] ${v('#kn')}`;
+        if (v('#kn') && (v('#kn') !== '1' || num(settings.camera, 1) !== 1)) s += ` Int[camera] ${v('#kn')}`;
         if (v('#kc') === 'h264') s += ` Char[codec] "h264" Int[duration-ms] ${v('#ks')} Int[bitrate] ${v('#kb')}`;
         else if (settings.codec === 'h264') s += ` Char[codec] "jpeg"`;
         if (v('#kc') === 'h264' && (v('#ka') || settings.sound)) {
@@ -310,8 +311,8 @@
         shown = want;
         which.textContent = name;
         out.href = `${url}?camera=${encodeURIComponent(chosen)}`;
-        pic.innerHTML = `<iframe title="${esc(name)}" allow="autoplay" src="${esc(want)}"
-            style="display:block;width:100%;aspect-ratio:16/9;border:0"></iframe>`;
+        pic.innerHTML = `<div style="position:relative;padding-top:56.25%"><iframe title="${esc(name)}" allow="autoplay"
+            src="${esc(want)}" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div>`;
       }
       cams.addEventListener('click', e => {
         const a = e.target.closest('a[data-cam]');

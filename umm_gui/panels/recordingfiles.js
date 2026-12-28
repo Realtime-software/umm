@@ -88,7 +88,7 @@
           + (hours ? `, which is kept for about ${hours < 48 ? `${Math.round(hours)} hours` : `${Math.round(hours / 24)} days`} at the present settings.` : '.') : '';
         has.querySelector('.note').textContent = d.note || (d.deletes ? '' : 'It deletes nothing until it is given its settings.');
         if (!set.contains(document.activeElement)) {
-          f('#ff').value = d.settings.folder; f('#fd').value = d.settings.days; f('#fg').value = d.settings.gb; f('#fa').value = d.settings.always_gb ?? '';
+          f('#ff').value = d.settings.folder; f('#fd').value = d.settings.days; f('#fg').value = d.settings.gb; f('#fa').value = d.settings.always_gb == null ? '' : d.settings.always_gb;
         }
       }).then(() => ctx.send(`${M},102`));
       let turns = 0;

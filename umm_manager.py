@@ -47,6 +47,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
 SURVEILLANCE_PAGE = HERE / 'umm_manager' / 'surveillance.html'
+COMPAT = HERE / 'umm_gui' / 'compat.js'         # for older browsers
 ACTIONS = ('start', 'stop', 'restart')
 AGENT_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,62}')
 WATCH_FOR = 30.0           # seconds surveillance is still watched after a page last asked
@@ -764,7 +765,7 @@ class Runumm:
 
     def surveillance_do(self, do: str, agents=None, more=None) -> dict:
         """on, off, choose (agents), controls, record or forget (more: camera,
-        and for record how, with, watched and also), as a job."""
+        and for record how, with, after, watched and also), as a job."""
         def number(v):
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 1 << 31:
                 raise ValueError('a camera is a number')
@@ -785,8 +786,11 @@ class Runumm:
             how, also = more.get('how'), more.get('also')
             if how not in ('itself', 'with', 'always', 'never') or not isinstance(also, list):
                 raise ValueError('say when to record it')
+            after = more.get('after')
+            if after is not None and (isinstance(after, bool) or not isinstance(after, int) or not 0 <= after <= 86400):
+                raise ValueError('how long to go on is a number of seconds')
             words += [how] + ([number(more.get('with'))] if how == 'with' else []) \
-                + (['watched'] if more.get('watched') else []) + ['also'] + ([number(n) for n in also] or ['none'])
+                + (['after', str(after)] if after is not None and how in ('itself', 'with') else []) + (['watched'] if more.get('watched') else []) + ['also'] + ([number(n) for n in also] or ['none'])
         with self._lock:
             if self._job and self._job['running']:
                 raise RuntimeError(f"busy: {self._job['title']} is still running")
@@ -803,7 +807,7 @@ class Runumm:
         if not re.fullmatch(r'http://localhost:\d+/', url):
             raise ValueError('the recording viewer is not running on this computer')
         try:
-            with urlopen(url + 'recordings.json', timeout=12) as r:
+            with urlopen(url + 'recordings.json?known=1', timeout=12) as r:
                 got = json.loads(r.read())
                 # a camera that is always recorded would fill the list by itself
                 return ([x for x in got if x.get('cause') != 'always'] or got)[:RECENT]
@@ -895,6 +899,7 @@ class Runumm:
         linux = sys.platform.startswith('linux')
         return {
             'window': WINDOW['open'],
+            'browser_chosen': BROWSER_CHOSEN['yes'],
             'system': sys.platform,
             'python': self.python,
             'window_python': python,
@@ -1453,6 +1458,17 @@ def linux_window_ready(folder: Path) -> bool:
     return has_webkit(python) and (has_venv or has_module(sys.executable, 'ensurepip'))
 
 
+def window_packages(platform: str = sys.platform) -> list:
+    """What pip is asked to install for the window.  On a Mac, pywebview uses
+    PyObjC: only ready-made versions of it, as the newest has none for an
+    older Python, and pip would try to build it with a compiler."""
+    if platform != 'darwin':
+        return ['pywebview']
+    parts = ['core'] + ['framework-' + f for f in ('Cocoa', 'Quartz', 'WebKit', 'security',
+                                                   'UniformTypeIdentifiers')]
+    return ['--only-binary=' + ','.join('pyobjc-' + p for p in parts), 'pywebview']
+
+
 def install_window(folder: Path, ask: Optional[bool] = None) -> int:
     """pywebview into FOLDER/.venv (made with the system's packages visible,
     as runumm setup makes it), so the Manager can open in a window.  On
@@ -1490,7 +1506,7 @@ def install_window(folder: Path, ask: Optional[bool] = None) -> int:
                 print("Install venv support with:  sudo apt-get install -y python3-venv", flush=True)
             return 1
     print(f"{vpy} -m pip install pywebview", flush=True)
-    r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'pywebview'])
+    r = subprocess.run([str(vpy), '-m', 'pip', 'install', *window_packages()])
     if r.returncode != 0 or not has_module(str(vpy), 'webview'):
         print("pip could not install pywebview: the Manager keeps opening in the browser.",
               flush=True)
@@ -1599,6 +1615,72 @@ def mac_identity(name: str = 'UMM Manager', icon: str = 'icon.png') -> None:
         pass                                 # a name and an icon are not worth a failure
 
 
+def opened_again(rn: 'Runumm', url: str, name: str = 'manager') -> None:
+    """Opened again while it is in the browser: the page once more, or its own
+    window if that has been installed since."""
+    vpy = venv_python(rn.folder)
+    if not BROWSER_CHOSEN['yes'] and vpy.exists() and window_ready(str(vpy)):
+        reopen_in_window(rn, name)
+    else:
+        open_in_browser(url)
+
+
+def mac_browser_app(again, name: str = 'UMM Manager', icon: str = 'icon.png') -> None:
+    """macOS, the Manager in the browser: be an app all the same, with a Dock
+    icon that opens it again (AGAIN is called) and can be told to quit.  Without this macOS waits
+    for ever for the app to say it has opened, and double-clicking it again
+    says that it "is not open anymore".  Runs until it quits.  Through ctypes:
+    there is no PyObjC here, or there would be a window."""
+    import ctypes
+    import ctypes.util
+    from ctypes import c_bool, c_char_p, c_long, c_void_p
+    ctypes.CDLL(ctypes.util.find_library('AppKit'))
+    objc = ctypes.CDLL(ctypes.util.find_library('objc'))
+    for f, args in (('objc_getClass', [c_char_p]), ('sel_registerName', [c_char_p]),
+                    ('objc_allocateClassPair', [c_void_p, c_char_p, ctypes.c_size_t])):
+        getattr(objc, f).restype, getattr(objc, f).argtypes = c_void_p, args
+    objc.objc_registerClassPair.argtypes = [c_void_p]
+    objc.objc_registerClassPair.restype = None
+    objc.class_addMethod.argtypes = [c_void_p, c_void_p, c_void_p, c_char_p]
+    objc.class_addMethod.restype = c_bool
+    address = ctypes.cast(objc.objc_msgSend, c_void_p).value
+
+    def send(to, selector, *args, types=()):
+        call = ctypes.CFUNCTYPE(c_void_p, c_void_p, c_void_p, *types)(address)
+        return call(to, objc.sel_registerName(selector), *args)
+
+    def cls(which):
+        return objc.objc_getClass(which)
+
+    def text(s):
+        return send(cls(b'NSString'), b'stringWithUTF8String:', s.encode(), types=[c_char_p])
+
+    send(cls(b'NSAutoreleasePool'), b'new')
+    bundle = send(cls(b'NSBundle'), b'mainBundle')
+    for which in (b'infoDictionary', b'localizedInfoDictionary'):
+        info = send(bundle, which)
+        for key in ('CFBundleName', 'CFBundleDisplayName') if info else ():
+            send(info, b'setObject:forKey:', text(name), text(key), types=[c_void_p, c_void_p])
+    app = send(cls(b'NSApplication'), b'sharedApplication')
+    send(app, b'setActivationPolicy:', 0, types=[c_long])
+    image = send(send(cls(b'NSImage'), b'alloc'), b'initWithContentsOfFile:',
+                 text(str(Path(__file__).resolve().parent / 'umm_manager' / icon)), types=[c_void_p])
+    if image:
+        send(app, b'setApplicationIconImage:', image, types=[c_void_p])
+
+    # its Dock icon clicked, or the app double-clicked again
+    @ctypes.CFUNCTYPE(c_bool, c_void_p, c_void_p, c_void_p, c_bool)
+    def reopen(_self, _cmd, _app, _visible):
+        threading.Thread(target=again, daemon=True).start()
+        return False
+    kind = objc.objc_allocateClassPair(cls(b'NSObject'), b'UMMBrowserApp', 0)
+    objc.class_addMethod(kind, objc.sel_registerName(b'applicationShouldHandleReopen:hasVisibleWindows:'),
+                         ctypes.cast(reopen, c_void_p), b'B@:@B')
+    objc.objc_registerClassPair(kind)
+    send(app, b'setDelegate:', send(kind, b'new'), types=[c_void_p])
+    send(app, b'run')
+
+
 AGENTS_MENU = 'Agents'
 MAC_MENU: Dict[str, object] = {}             # kept: the notifications do not keep it
 
@@ -1652,6 +1734,26 @@ def mac_agents_menu() -> None:
         pass                                 # the menu says none are open; the rest works
 
 
+def mac_older_webkit() -> None:
+    """macOS before 11.3: the window library asks each page load whether it is
+    a download, which WebKit there cannot answer, and the window stays empty.
+    So it is given the answer: no."""
+    if sys.platform != 'darwin':
+        return
+    try:
+        import objc
+        from WebKit import WKNavigationAction
+        if WKNavigationAction.instancesRespondToSelector_('shouldPerformDownload'):
+            return
+
+        def shouldPerformDownload(self):
+            return False
+        objc.classAddMethods(WKNavigationAction, [
+            objc.selector(shouldPerformDownload, selector=b'shouldPerformDownload', signature=b'Z@:')])
+    except Exception as exc:
+        print(f"  (older WebKit: {exc})", flush=True)
+
+
 def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
@@ -1668,6 +1770,7 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
         import webview
     except Exception:
         return False
+    mac_older_webkit()
     window = webview.create_window('UMM Surveillance' if surveillance else 'UMM Manager', url,
                                    width=1180, height=860 if surveillance else 800,
                                    min_size=(520 if surveillance else 760, 520), text_select=True)
@@ -1781,7 +1884,7 @@ def code_stamp() -> str:
     """This Manager's code: changed by an update, so an older Manager still
     running (a browser tab closed does not end it) is not the one shown."""
     parts = []
-    for path in (Path(__file__).resolve(), PAGE, SURVEILLANCE_PAGE):
+    for path in (Path(__file__).resolve(), PAGE, SURVEILLANCE_PAGE, COMPAT):
         try:
             st = path.stat()
             parts.append(f"{st.st_size}:{int(st.st_mtime)}")
@@ -1983,6 +2086,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             if url.path in PAGES:
                 self._send(200, PAGES[url.path].read_bytes(), 'text/html; charset=utf-8')
+            elif url.path == '/compat.js':
+                self._send(200, COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
             elif url.path == '/api/surveillance':
                 self._json(200, self.runumm.surveillance())
             elif url.path == '/api/recordings':
@@ -2154,18 +2259,19 @@ def _window_offer(rn: Runumm, body: dict) -> dict:
     return {'ok': True}
 
 
-def reopen_in_window(rn: Runumm) -> None:
+def reopen_in_window(rn: Runumm, name: str = 'manager') -> None:
     """Start a Manager for this folder in its own window, and end this one.
     The note of this Manager goes first, so the new one does not find it."""
     time.sleep(0.5)                       # the page gets its answer
     folder = rn.folder
     try:
-        (folder / '.pids' / 'manager.json').unlink()
+        (folder / '.pids' / f'{name}.json').unlink()
     except OSError:
         pass
     vpy = venv_python(folder)
     cmd = [str(vpy) if vpy.exists() else sys.executable, str(folder / 'umm_manager.py'),
-           '--folder', str(folder)] + (['--config', rn.config] if rn.config else [])
+           '--folder', str(folder)] + (['--config', rn.config] if rn.config else []) \
+        + (['--surveillance'] if name == 'surveillance' else [])
     log = folder / '.pids' / 'manager.log'
     try:
         out = open(log, 'ab')
@@ -2293,9 +2399,16 @@ def main() -> None:
     other = running_manager(folder, name)
     if other:
         print(f"{title} is already open for {folder}:\n  {other}", flush=True)
-        if not args.no_browser and not (ask_manager(manager_note(folder, name) or {'port': 0, 'token': ''},
-                                                    '/api/front', post=True) or {}).get('window'):
-            open_in_browser(other)
+        there = manager_note(folder, name) or {'port': 0, 'token': ''}
+        if args.no_browser or (ask_manager(there, '/api/front', post=True) or {}).get('window'):
+            return
+        if not args.browser and name == 'manager':
+            # it is in the browser, and the window has been installed since
+            m = ask_manager(there, '/api/manager') or {}
+            if m.get('webview') and not m.get('browser_chosen') \
+                    and ask_manager(there, '/api/reopen', post=True) is not None:
+                return
+        open_in_browser(other)
         return
     srv, token = make_server(folder, args.port, config=args.config)
     url = f"http://127.0.0.1:{srv.server_address[1]}/{'surveillance' if args.surveillance else ''}#token={token}"
@@ -2314,6 +2427,12 @@ def main() -> None:
             if windowed:
                 return
             open_in_browser(url)
+            if sys.platform == 'darwin' and has_display() and not sys.stdin.isatty():
+                try:
+                    rn = srv.RequestHandlerClass.runumm
+                    mac_browser_app(lambda: opened_again(rn, url, name), title, f"{'surveillance' if args.surveillance else 'icon'}.png")
+                except Exception as exc:
+                    print(f"  (not shown in the Dock: {exc})", flush=True)
             threading.Event().wait()           # the server thread does the work
         if args.browser:
             threading.Timer(0.5, open_in_browser, args=(url,)).start()

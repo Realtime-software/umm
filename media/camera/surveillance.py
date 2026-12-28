@@ -24,7 +24,7 @@ from media.camera.common import (
 
 MT_CONTROL = 5516                  # [agent.camera-control]'s; a second one has its own
 FSM_STATUS, FSM_STATE = 103, 104
-CAUSES = {'both': ('movement', 'sound'), 'movement': ('movement',), 'sound': ('sound',)}
+WHEN = {'movement': 'when something moves', 'sound': 'when there is a sound'}
 
 
 def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5) -> dict:
@@ -176,32 +176,37 @@ def _camera(number, c: dict, obs: Optional[dict], rec: Optional[dict], controls:
             if w.get('camera') == source or (w.get('camera') is None
                                              and not any(o['cause'] == w['cause'] for o in own)):
                 watched.add(w['cause'])
+        watched -= {k.get('cause') for k in obs.get('skipped', []) if k.get('camera') == source}
     if controls and not mine:
         why.append(f'No CameraControl is set to camera {number}, so it is not recorded by itself.')
     elif mine:
-        causes = set(CAUSES.get(cause, ()))
-        can = causes & watched - (set() if sound or mode == 'with' else {'sound'})
-        if not causes:
-            pass                             # always, or never, as was chosen
-        elif obs is not None and not can:
-            why.append(f'It is to be recorded for {" or ".join(sorted(causes))}, which the Observer '
-                       + ('cannot report for it.' if mode == 'itself' else f'does not watch camera {other} for.'))
-        elif mode == 'itself' and 'sound' in causes and not sound:
+        hears = sound or mode == 'with'
+        if mode in ('always', 'never') or obs is None:
+            pass                             # as was chosen, or not known
+        elif not watched:
+            why.append(f"The Observer {'does not watch it' if mode == 'itself' else f'does not watch camera {other}'} "
+                       'for anything, so it is never recorded.')
+        elif watched == {'sound'} and not hears:
+            why.append('The Observer watches it only for sound, and it sends none, so it is never recorded.')
+        elif 'sound' in watched and not hears:
             notes.append('no sound, so only movement starts a recording')
-        elif mode == 'itself' and obs is not None and causes - watched:
-            notes.append(f"the Observer watches it only for {' and '.join(sorted(watched))}, so "
-                         f"{' or '.join(sorted(causes - watched))} does not start a recording")
+            watched.discard('sound')
     recording = any(k.get('state') in ('RECORDING', 'FINISHING', 'ALWAYS') for k in mine) or \
         bool(rec) and any(x.get('camera') == number and x.get('state') == 'recording'
                           for x in rec.get('cameras', []))
     return {'camera': number, 'name': c.get('name') or 'Camera', 'node': c.get('node') or '',
             'id': c.get('id'), 'control': next((k.get('mtype') for k in mine), None),
             'settings': {s['name']: str(s.get('value')) for s in mine[0].get('settings', [])} if mine else {},
-            'mode': mode, 'with': other if mode == 'with' else None,
+            'mode': mode, 'for': sorted(watched) if mode in ('itself', 'with') else [], 'with': other if mode == 'with' else None,
             'watched': obs is not None and number not in obs.get('ignored', []),
             'no_control': bool(controls) and not mine and h264,
             'state': state, 'codec': s.get('codec'), 'sound': sound, 'width': s.get('width'),
             'fps': c.get('fps'), 'recording': recording, 'problems': why, 'notes': notes}
+
+
+def _when(c: dict) -> str:
+    one = c.get('for') or []
+    return WHEN[one[0]] if len(one) == 1 else 'when something happens'
 
 
 def _in(who: dict, number, state) -> bool:
@@ -223,8 +228,8 @@ def lines(rep: dict) -> List[tuple]:
         else:
             out.append(('ok', f"{what}: " + {
                 'always': 'on, and always recorded', 'never': 'on, and not recorded, as it is set',
-                'with': f"on, and recorded when something happens on camera {c['with']}"}.get(
-                    c['mode'], 'on, watched, and recorded when something happens')
+                'with': f"on, and recorded {_when(c)} on camera {c['with']}"}.get(
+                    c['mode'], f"on, watched, and recorded {_when(c)}")
                         + (', with sound' if c['sound'] else '')
                         + (' (recording now)' if c['recording'] else '')))
         out += [('info', f'{what}: {n}') for n in c['notes']]

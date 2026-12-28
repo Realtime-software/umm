@@ -24,8 +24,10 @@ save them, look for movement, or send one on when something happens.
 | recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
 
 They need PyAV, and sound and the observer need numpy: `./runumm setup
-whisper` installs both (with the radio's transcriber), and runumm gives the
-camera and the observer that Python by itself.
+camera` installs both, and runumm gives the camera and the observer that
+Python by itself.  Starting them offers to do it.  It takes the newest that is
+ready-made for the system: on an Intel Mac, macOS 10.13 or later with Python
+3.13 will do.
 
 
 ## Run it
@@ -237,7 +239,9 @@ and the sound of every camera; the tab writes the lines to keep yours.
 116 Ignore, with Int[index], leaves a camera out whatever is watched, so it
 costs next to nothing; it is still said when that one is lost.  117 Expect
 says there should be a camera of that number: Lost is sent for one that is not
-heard at all.  Bool[on] false takes back either.  UMM Surveillance sends both.
+heard at all.  UMM Surveillance sends both.  118 Skip, with Int[index] and
+Char[cause] movement or sound, does not watch one camera for that, though the
+others are: the boxes on its tab.  Bool[on] false takes back any of these.
 
 Int[active] counts what is still going on that camera, so an Ended with
 Int[active] 0 means all is quiet.  That is what recording by itself waits for:
@@ -383,18 +387,18 @@ Its tab shows which, and has the settings; or by message:
 |---|---|
 | camera | Which camera: 1 |
 | after | Seconds to go on once it is quiet: 30 |
-| cause | Which of the observer's reports to act on: both (either starts it), movement, sound or off; or always, to record all the time |
+| cause | When to record it: both (when the observer reports anything, movement or sound), always, or off |
 | with | The camera those reports are about, if not this one: it is recorded when something happens there |
-| area | Only movement reported in this area of the observer's; empty for anywhere |
 
 Several cameras can be set at once, with the observer told which it need not
 look at (UMM Surveillance has the same under Settings, When to record):
 
     ./runumm surveillance record 1 itself also 2 3 4
+    ./runumm surveillance record 1 itself after 60
     ./runumm surveillance record 5 always
     ./runumm surveillance record 6 never
 
-How sensitive it is belongs to the observer, and how long before the movement
+What counts, movement or sound, where and how much, belongs to the observer, and how long before the movement
 a recording starts to the recorder (Int[pre]).
 
 - A recording started by hand ends too when it next finishes one.
@@ -475,7 +479,7 @@ the computer with the router goes down, nothing here can say so.
     5513 Observer 101 Watch  102 Listen  103 Forget  104 Settings  105 ObserverStatus
                   106 ObserverState  107 View  108 Picture  109 Start  110 Stop
                   111 Level  112 Started  113 Ended  114 Lost  115 Back
-                  116 Ignore  117 Expect
+                  116 Ignore  117 Expect  118 Skip
                   (their fields are at the top of observer.py)
 
     5514 CameraRecorder
@@ -486,14 +490,14 @@ the computer with the router goes down, nothing here can say so.
     5516 CameraControl    a state machine's: 103 Status, 104 StateInfo, 105 Set;
                           900 TimeUp and 901 NothingHeard are its own timers
 
-    5515          what is asked of whoever keeps the recordings, and the answers:
+    5515 Recordings  what is asked of whoever keeps the recordings, and the answers:
                   104 Query, 105 QueryDone, 106 Row ... as the database agent's
 
     5517 RecordingFiles
                   101 Settings  Char[folder] Int[days] Int[gb] Int[always-gb]
                   102 FilesStatus  103 FilesState
 
-    5518 RecordingViewer  has no messages of its own: it asks 5515
+    5518 RecordingViewer  has no messages of its own: it asks 5515 (Recordings)
 
 The field names are in media/camera/camera.conf and project.conf.  Watch
 the messages with the parser, or on the console (which shows a large Raw

@@ -64,7 +64,7 @@ A schedule is two timer messages, a Wait and a Finish:
     Timer,Request UTime[start] 06:00 Int[days] 1 Msg{Mic,Finish}
 
     python3 -m media.radio.mic            (needs PyAV and numpy:
-                                              runumm setup whisper installs both)
+                                              runumm setup camera installs both)
 
 The microphone is open only while it waits, records or monitors; MicState
 says which.  On a Mac, the first time, macOS asks to let the app that started
@@ -202,7 +202,7 @@ class Source:
             import av
         except ImportError:
             raise SourceError('the microphone agent needs PyAV and numpy: run '
-                              '"./runumm setup whisper", which installs both, or '
+                              '"./runumm setup camera", which installs both, or '
                               'pip install av numpy for its Python')
         self.np = np
         dev = self.device

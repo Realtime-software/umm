@@ -51,6 +51,11 @@ WHEN NOT $with $camera.  A text inside a Msg{...} is filled in too, so a timer
 can bring back what was received.  A pass-through line with fields sends those
 in place of the ones received: SND_MSG *300,10 Int[index] $camera
 
+A RCV_MSG line that ends with EVERY and a number is acted on no more than once
+in that many seconds, counted afresh each time the state is entered::
+
+            RCV_MSG  Observer,Level Int[index] $camera EVERY 20
+
 Set (105), Char[name] and Char[value], changes one while it runs.
 
 One file can be a machine for each camera, say, each in a state of its own::
@@ -194,6 +199,8 @@ class FsmMessage:
     subtype:      int
     tlvs:         List[TLV]  = field(default_factory=list)
     pass_through: bool       = False   # SND_MSG * prefix
+    every:        float      = 0.0     # RCV_MSG ... EVERY: seconds until it counts again
+    at:           float      = 0.0     # when it last did
 
 
 @dataclass
@@ -350,6 +357,19 @@ def _when(line: str, settings: Dict[str, str], allowed: Dict[str, List[str]]) ->
             raise ValueError(f"{name} can never be '{wrong[0]}'")
         yes = yes and (settings[name] in values) != negative
     return line[:marks[0].start()].rstrip(), yes
+
+
+_EVERY = re.compile(r'\sEVERY(?:\s+(\S+))?(?=\s+WHEN\s|\s*$)')
+
+
+def _every(line: str) -> Tuple[str, float]:
+    """(*line* without its EVERY, the seconds it gives)."""
+    m = _EVERY.search(re.sub(r'"[^"]*"', lambda q: '"' + '_' * (len(q.group()) - 2) + '"', line))
+    if not m:
+        return line, 0.0
+    if not m.group(1) or not _NUMBER.match(m.group(1)):
+        raise ValueError("EVERY takes a number of seconds")
+    return line[:m.start()] + line[m.end():], float(m.group(1))
 
 
 def _with_received(tlvs: List[TLV], msg: UMMMsg) -> List[TLV]:
@@ -701,8 +721,10 @@ def parse_config(config_file: str | Path, values: Optional[Dict[str, str]] = Non
                     raise ValueError("RCV_MSG before NEXT_STATE")
                 if not current_trans.next_state:
                     raise ValueError("ON_START and ON_STOP take only SND_MSG lines")
-                rest, wanted = _when(stripped.split(None, 1)[1].strip(), settings, allowed)
+                rest, every = _every(stripped.split(None, 1)[1].strip())
+                rest, wanted = _when(rest, settings, allowed)
                 msg  = _parse_msg_line(fill(rest))
+                msg.every = every
                 if any(t.type_id == TLV_MSG for t in msg.tlvs):
                     raise ValueError("Msg{...} goes in a SND_MSG line, not a RCV_MSG")
                 if wanted:
@@ -1204,7 +1226,8 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
     def _find_matching_transition(self, rcv_mtype: int,
                                     rcv_subtype: int,
                                     msg: Optional['UMMMsg'] = None,
-                                    states=None, now=None) -> Optional[Transition]:
+                                    states=None, now=None,
+                                    since: Optional[float] = None) -> Optional[Transition]:
         """
         Find the best matching transition for the current state and
         incoming mtype/subtype.
@@ -1228,6 +1251,9 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
 
         best_trans:    Optional[Transition] = None
         best_wildcards: int                 = 999
+        best_rcv:      Optional[FsmMessage] = None
+        clock = time.time()
+        since = self._since if since is None else since
 
         now = now or self._current_tuple
         for state in self._states if states is None else states:
@@ -1259,11 +1285,16 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
                                 break
                         if not content_ok:
                             continue
+                    if rcv.every and rcv.at >= since and 0 <= clock - rcv.at < rcv.every:
+                        continue
                     if wc < best_wildcards:
                         best_wildcards = wc
                         best_trans     = trans
+                        best_rcv       = rcv
                     break
 
+        if best_rcv is not None:
+            best_rcv.at = clock
         return best_trans
 
     def _on_message(self, msg: UMMMsg) -> None:
@@ -1284,7 +1315,7 @@ class FSMModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin):
             if key is None:
                 return
             m = self._machines.get(key) or Machine(self._states_for(key), self._first(), 0.0)
-            trans = self._find_matching_transition(msg.mtype, msg.subtype, msg, m.states, m.now)
+            trans = self._find_matching_transition(msg.mtype, msg.subtype, msg, m.states, m.now, m.since)
         else:
             trans = self._find_matching_transition(msg.mtype, msg.subtype, msg)
         if trans is None:

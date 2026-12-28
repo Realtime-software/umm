@@ -31,7 +31,7 @@ UMM.panel({
       }
     }
     ctx.subscribe(M, 102, [], msg => {
-      const i = Number(msg.get('Int', 4) ?? msg.get('Int'));
+      const i = Number(msg.get('Int', 4) == null ? msg.get('Int') : msg.get('Int', 4));
       const on = String(msg.get('Bool')) === 'true';
       if (!Number.isNaN(i)) { state.set(i, on); draw(); }
     }).then(() => ctx.send(`${M},103`));

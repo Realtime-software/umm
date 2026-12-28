@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>UMM Agents</title>
+<script src="/compat.js"></script>
 <style>
 :root {
   --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;
@@ -233,7 +234,7 @@ if (EMBED) {
 }
 
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function h(html) { const t = document.createElement('template'); t.innerHTML = html.trim(); return t.content.firstElementChild; }
 function toast(text, err) {
   const t = h(`<div class="toast${err ? ' err' : ''}" role="status">${esc(text)}</div>`);
@@ -527,7 +528,7 @@ function opSpec(c) {
   // a criterion {type, meta, op, value} as the server's register takes it
   const ids = {Int: 2, UInt: 3, Short: 4, UShort: 5, Float: 6, Bool: 7, Char: 8, UTime: 9};
   const ops = {'=': 0, '!=': 1, '<': 2, '>': 3, '<=': 4, '>=': 5, contains: 6};
-  return {type_id: ids[c.type] || 2, meta: c.meta || 0, match: ops[c.op || '='] ?? 0, value: String(c.value)};
+  return {type_id: ids[c.type] || 2, meta: c.meta || 0, match: ops[c.op || '='] || 0, value: String(c.value)};
 }
 // mtype and subtype names: the console server's, then running agents' own
 let typeNames = {mtypes: {}, subtypes: {}};

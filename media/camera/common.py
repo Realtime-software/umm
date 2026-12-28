@@ -75,6 +75,7 @@ LOST          = 114
 BACK          = 115
 IGNORE        = 116
 EXPECT        = 117
+SKIP          = 118
 
 # CameraRecorder (5514)
 RECORD        = 101

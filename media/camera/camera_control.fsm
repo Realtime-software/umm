@@ -1,6 +1,7 @@
 # camera_control.fsm - records a camera while the observer reports something,
 # on it or on another camera, and for a while after it has gone quiet; or
-# always.  One state machine for each camera: umm.conf has
+# always.  What counts, movement or sound, where and how much, is set in the
+# observer, and nowhere else: cause both is whatever it reports.  One state machine for each camera: umm.conf has
 # [agent.camera-control] for camera 1, and UMM Surveillance adds the others.
 #
 # Change these on its tab, or by message:
@@ -8,9 +9,8 @@
 # A [startup.camera-control] in umm.local.conf keeps them.
 
 SET camera 1                      # Which camera
-SET cause both movement sound off always     # Record it for
+SET cause both off always         # Record it
 SET with $camera                      # When reported on camera (empty: its own)
-SET area ""                           # Only movement reported in this area (empty: anywhere)
 SET after 30                      # Seconds to go on recording once it is quiet
 
 ON_START                          # is the camera on already?
@@ -27,8 +27,7 @@ STATE START
         RCV_MSG Observer,Back Int[index] $camera  WHEN $cause always
         SND_MSG CameraRecorder,Record Int[index] $camera Char[cause] "always"
     NEXT_STATE RECORDING
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "movement" Char[area] $area  WHEN $cause both movement
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "sound"  WHEN $cause both sound
+        RCV_MSG Observer,Started Int[index] $with  WHEN $cause both
         SND_MSG *CameraRecorder,Record  WHEN $with $camera
         SND_MSG *CameraRecorder,Record Int[index] $camera Char[cause] "with camera $with" Char[area] ""  WHEN NOT $with $camera
 
@@ -37,8 +36,7 @@ STATE START
 # One recorded with another camera says so instead.
 STATE RUNNING
     NEXT_STATE RECORDING
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "movement" Char[area] $area  WHEN $cause both movement
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "sound"  WHEN $cause both sound
+        RCV_MSG Observer,Started Int[index] $with  WHEN $cause both
         SND_MSG *CameraRecorder,Record  WHEN $with $camera
         SND_MSG *CameraRecorder,Record Int[index] $camera Char[cause] "with camera $with" Char[area] ""  WHEN NOT $with $camera
     NEXT_STATE START
@@ -50,13 +48,14 @@ STATE RUNNING
 
 # RECORDING: something is going on.  Int[active] 0: nothing else is.
 # If the observer stops working it can never say so, and the recording would
-# go on for good; so a minute after its last Level, treat that as quiet.
+# go on for good; so about a minute after its last Level, treat that as
+# quiet.  Levels come every second: one in 20 seconds is enough to go by.
 STATE RECORDING
     ON_STOP
         SND_MSG CameraRecorder,Stop Int[index] $camera
         SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
     NEXT_STATE RECORDING
-        RCV_MSG Observer,Level Int[index] $with
+        RCV_MSG Observer,Level Int[index] $with EVERY 20
         SND_MSG Timer,Request Char[name] "camera-$camera/unheard" UTime 60 Int 1 Msg{CameraControl,NothingHeard Int[index] $camera}
     NEXT_STATE START
         RCV_MSG Camera,CameraState Int[index] $camera Char[state] "off"
@@ -64,7 +63,7 @@ STATE RECORDING
         SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
         SND_MSG CameraRecorder,Stop Int[index] $camera
     NEXT_STATE FINISHING              # or the camera it goes with is lost
-        RCV_MSG Observer,Ended Int[index] $with Int[active] 0  WHEN $cause both movement sound
+        RCV_MSG Observer,Ended Int[index] $with Int[active] 0  WHEN $cause both
         RCV_MSG CameraControl,NothingHeard Int[index] $camera
         RCV_MSG Observer,Lost Int[index] $with
         SND_MSG Timer,Cancel Char[name] "camera-$camera/unheard"
@@ -76,13 +75,12 @@ STATE FINISHING
         SND_MSG CameraRecorder,Stop Int[index] $camera
         SND_MSG Timer,Cancel Char[name] "camera-$camera/finish"
     NEXT_STATE RECORDING
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "movement" Char[area] $area  WHEN $cause both movement
-        RCV_MSG Observer,Started Int[index] $with Char[cause] "sound"  WHEN $cause both sound
+        RCV_MSG Observer,Started Int[index] $with  WHEN $cause both
         SND_MSG Timer,Cancel Char[name] "camera-$camera/finish"
         SND_MSG *CameraRecorder,Record  WHEN $with $camera
         SND_MSG *CameraRecorder,Record Int[index] $camera Char[cause] "with camera $with" Char[area] ""  WHEN NOT $with $camera
     NEXT_STATE RUNNING
-        RCV_MSG CameraControl,TimeUp Int[index] $camera  WHEN $cause both movement sound
+        RCV_MSG CameraControl,TimeUp Int[index] $camera  WHEN $cause both
         SND_MSG CameraRecorder,Stop Int[index] $camera
     NEXT_STATE START
         RCV_MSG Camera,CameraState Int[index] $camera Char[state] "off"

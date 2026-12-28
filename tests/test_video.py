@@ -3,7 +3,7 @@ tests/test_video.py
 ===================
 The video agent's Play, Pause, Seek, Stop, Settings, its folder and its
 refusals, with a pretend player; the viewer's videos; and, where PyAV and
-numpy are installed (runumm setup whisper), a small film encoded for real,
+numpy are installed (runumm setup camera), a small film encoded for real,
 with its sound in step.
 """
 
@@ -187,7 +187,7 @@ class ViewerVideoTest(unittest.TestCase):
         self.assertEqual(v.feeds['v1'].recent, [b'V1'])
 
 
-@unittest.skipUnless(av, 'needs PyAV and numpy (runumm setup whisper)')
+@unittest.skipUnless(av, 'needs PyAV and numpy (runumm setup camera)')
 class EncodeTest(unittest.TestCase):
     """A film with a white flash and a beep at each second."""
 

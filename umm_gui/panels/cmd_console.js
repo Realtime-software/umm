@@ -115,7 +115,7 @@
           ${!r.sources.length && !r.note ? '<p class="hint">Waiting for an answer…</p>' : ''}
         </div>`);
         for (const s of r.sources) {
-          const isOpen = (open[r.id] || {})[s.from] ?? true;
+          const isOpen = (open[r.id] || {})[s.from] !== false;
           const d = h(`<details ${isOpen ? 'open' : ''} style="margin:6px 0 0 4px"><summary><span class="mono">${esc(s.from)}</span> · ${srcState(s)}
             <span class="hint">· ${s.count} line${s.count === 1 ? '' : 's'}${s.dropped ? `, the first ${s.dropped} not kept` : ''}</span></summary>
             <pre class="mono" style="max-height:320px;overflow:auto;margin:4px 0;white-space:pre-wrap"></pre></details>`);

@@ -29,11 +29,14 @@ Receives:
     116  Ignore     Int[index] camera [Bool[on] true]: leave this one out: do not
                     look at what it sends, whatever is watched.  It is still said
                     when it is lost.  Bool[on] false: watch it as the others are
+    118  Skip       Int[index] camera, Char[cause] movement or sound [Bool[on]
+                    true]: do not watch this camera for that, though the others
+                    are.  Bool[on] false, or a Watch or Listen for it: do
     117  Expect     Int[index] camera [Bool[on] true]: there should be one of this
                     number: if it is not heard at all, that is said (Lost) too
 Sends:
     106  ObserverState  Char[state] on or off, JSON: watches, cameras, ignored,
-                    expected, missing (those not heard), note
+                    skipped, expected, missing (those not heard), note
     108  Picture    Int[index] camera, JSON: a small grey picture, and which
                     parts of it have changed (for its tab, to choose areas on)
     111  Level      Int[index] camera, Char[cause] movement or sound, Char[area],
@@ -97,7 +100,7 @@ from media.camera.common import (
     CAMERA_STATE, META_STATE, META_DURATION, MT_OBSERVER, WATCH, LISTEN, FORGET,
     OBS_SETTINGS, OBS_STATUS, OBS_STATE, VIEW, VIEW_PICTURE, OBS_START, OBS_STOP, LEVEL,
     STARTED, ENDED, LOST, BACK, META_AREA, META_X, META_Y, META_ACROSS, META_DOWN,
-    META_ACTIVE, IGNORE, EXPECT, CAMERA_STATUS)
+    META_ACTIVE, IGNORE, EXPECT, SKIP, CAMERA_STATUS)
 
 JSON, BOOL = JsonType(), BoolType()
 COLUMNS, ROWS = 64, 48
@@ -308,6 +311,7 @@ class Observer:
         self.watches = {}                  # (cause, camera or None, area) -> settings
         self.cameras = {}
         self.ignored = set()               # cameras left out
+        self.skipped = set()               # (camera, cause): not watched for that
         self.expected = {}                 # camera -> since when, or None: it is off, not missing
         self.missing = set()               # those of them that were said to be Lost
         self.dropped = 0
@@ -326,7 +330,7 @@ class Observer:
 
     def watches_for(self, camera: int, cause: str) -> dict:
         """{area: watch}: the camera's own, or if it has none, everyone's."""
-        if camera in self.ignored:
+        if camera in self.ignored or (camera, cause) in self.skipped:
             return {}
         def of(number):
             return {a: w for (c, n, a), w in self.watches.items() if c == cause and n == number}
@@ -603,6 +607,7 @@ class Observer:
             why = check(new)
             if not why:
                 self.watches[key] = new
+                self.skipped.discard((key[1], cause))
         if why:
             self.refuse(why)
         else:
@@ -632,6 +637,14 @@ class Observer:
             return self.refuse('Ignore takes Int[index], the camera')
         with self.lock:
             (self.ignored.add if f.get(('Bool', BOOL_META_ON), True) else self.ignored.discard)(number)
+        self.changed()
+
+    def skip(self, f: dict) -> None:
+        key = f.get(('Int', INT_META_INDEX)), f.get(('Char', META_CAUSE))
+        if key[0] is None or key[1] not in DEFAULTS:
+            return self.refuse('Skip takes Int[index], the camera, and Char[cause], movement or sound')
+        with self.lock:
+            (self.skipped.add if f.get(('Bool', BOOL_META_ON), True) else self.skipped.discard)(key)
         self.changed()
 
     def expect(self, f: dict) -> None:
@@ -691,7 +704,9 @@ class Observer:
                                 'active': [f'{c} in {a}' if c == 'movement' else c
                                            for (c, a), t in cam.triggers.items() if t.active]}
                                for n, cam in sorted(self.cameras.items())],
-                   'ignored': sorted(self.ignored), 'expected': sorted(self.expected),
+                   'ignored': sorted(self.ignored),
+                   'skipped': [{'camera': n, 'cause': c} for n, c in sorted(self.skipped)],
+                   'expected': sorted(self.expected),
                    'missing': sorted(self.missing & set(self.expected)),
                    'every': self.every, 'dropped': self.dropped, 'note': self.note}
             tlvs = [CHAR.make_tlv('on' if self.on else 'off', meta=META_STATE),
@@ -789,6 +804,12 @@ def capability(mtype: int, name: str):
                         input_tlvs=[camera('The camera.', True),
                                     T(7, 'Bool', 'false: watch it again.', meta=BOOL_META_ON,
                                       required=False, default='true')]),
+            SubtypeSpec(SKIP, 'Skip', 'Do not watch one camera for movement, or for sound, though '
+                        'the others are.', 'in',
+                        input_tlvs=[camera('The camera.', True),
+                                    T(2, 'Char', 'movement or sound.', meta=META_CAUSE),
+                                    T(7, 'Bool', 'false: watch it for that again.', meta=BOOL_META_ON,
+                                      required=False, default='true')]),
             SubtypeSpec(EXPECT, 'Expect', 'There should be a camera of this number: say Lost if it is '
                         'not heard at all.', 'in',
                         input_tlvs=[camera('The camera.', True),
@@ -824,6 +845,7 @@ def main() -> None:
                     (LISTEN, lambda m: obs.watch('sound', fields(m))),
                     (FORGET, lambda m: obs.forget(fields(m))),
                     (IGNORE, lambda m: obs.ignore(fields(m))),
+                    (SKIP, lambda m: obs.skip(fields(m))),
                     (EXPECT, lambda m: obs.expect(fields(m))),
                     (OBS_SETTINGS, obs.on_settings),
                     (OBS_STATUS, lambda m: obs.send_state(reply_channel(m, 1))),

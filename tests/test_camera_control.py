@@ -83,6 +83,14 @@ class SettingsTest(unittest.TestCase):
             with self.subTest(bad), self.assertRaises(ValueError):
                 self.parse(text + f'  SND_MSG 1,4 {bad}')
 
+    def test_every(self):
+        text = 'SET b 1\nSTATE S\n NEXT_STATE S\n  RCV_MSG 1,1 Char "a EVERY 9" EVERY 20 WHEN $b 1\n  RCV_MSG 1,2\n'
+        a, b = self.parse(text)[0].transitions[0].rcv_msgs
+        self.assertEqual((a.every, a.tlvs[0].value.rstrip(b'\0'), b.every), (20.0, b'a EVERY 9', 0.0))
+        for bad in ('EVERY', 'EVERY soon', 'EVERY -1'):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                self.parse(text + f'  RCV_MSG 1,3 {bad}')
+
     def test_each(self):
         text = 'SET cam ""\nEACH cam Int[index]\nSTATE A\n NEXT_STATE A\n  RCV_MSG 1,2 Int[index] $cam\n'
         self.assertEqual(fsm.parse_each(text.splitlines()), ('cam', 2, INT_META_INDEX))
@@ -239,19 +247,14 @@ class ControlTest(Machine, unittest.TestCase):
         self.assertEqual(self.state(), 'RUNNING')
 
     def test_what_starts_it(self):
-        self.set('cause', 'sound')
-        self.camera()
-        self.started()
-        self.assertEqual(self.state(), 'RUNNING')
-        self.started(cause='sound', area='')
-        self.assertEqual(self.state(), 'RECORDING')
-        self.camera('off')
-        self.set('cause', 'both')
-        self.set('area', 'the door')
-        self.started(area='window')
-        self.assertEqual(self.state(), 'START')
-        self.started(area='the door')
-        self.assertEqual(self.state(), 'RECORDING')
+        """Whatever the observer reports: what counts is set there."""
+        for about in ({'area': 'picture'}, {'area': 'the door'}, {'cause': 'sound', 'area': ''}):
+            with self.subTest(about):
+                self.camera()
+                self.assertEqual(self.state(), 'RUNNING')
+                self.started(**about)
+                self.assertEqual(self.state(), 'RECORDING')
+                self.camera('off')
 
     def test_off(self):
         self.set('cause', 'off')
@@ -320,8 +323,9 @@ class ControlTest(Machine, unittest.TestCase):
         doc = self.set('after', '0.3')                    # changes nothing that is going on
         self.assertEqual((self.state(), self.got), ('RECORDING', ['record 1']))
         self.assertEqual({s['name']: s['value'] for s in doc['settings']},
-                         {'camera': '1', 'after': '0.3', 'cause': 'both', 'area': '', 'with': ''})
-        self.assertIn('movement', self.set('cause', 'noise')['note'])
+                         {'camera': '1', 'after': '0.3', 'cause': 'both', 'with': ''})
+        self.assertIn('always', self.set('cause', 'movement')['note'])        # the observer's to say
+        self.assertIn('no setting', self.set('area', 'door')['note'])
         self.assertIn('no setting', self.set('nonsense', '1')['note'])
         self.assertEqual(self.state(), 'RECORDING')
         self.set('camera', '2')                           # stops the one it had begun
@@ -359,6 +363,21 @@ class ControlTest(Machine, unittest.TestCase):
         self.send(f'{self.ME},4')
         self.assertEqual(self.control.wait(timeout=6), 0)
         self.assertEqual(self.got, [])
+
+    def test_the_safety_timer_is_not_set_at_every_level(self):
+        mt, st, _ = quiet('Timer,Request')
+        asked = []
+        self.agent.register(mtype=mt, subtype=st, callback=lambda m: asked.append(b'unheard' in m.tdata.value))
+        self.camera()
+        for turn in (1, 2):                                    # afresh each time it records
+            self.started()
+            for _ in range(6):
+                self.send('Observer,Level Int[index] 1 Char[cause] "movement" Int[level] 50')
+            self.assertEqual(self.state(), 'RECORDING')
+            self.assertTrue(wait_until(lambda: asked.count(True) == turn, 3), asked)
+            self.send('Observer,Ended Int[index] 1 Char[cause] "movement" Char[area] "picture" Int[active] 0')
+            self.assertTrue(wait_until(lambda: self.state() == 'FINISHING', 3))
+        self.assertEqual(asked.count(True), 2)
 
     def test_the_observer_falls_silent(self):
         self.camera()

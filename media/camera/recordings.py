@@ -14,7 +14,9 @@ answers every question, and it does not matter how many do:
     not there   "I have not got it" is no answer while another may have it: it
                 is missing only when none of them has it, so what one missed is
                 filled in from another
-    the list    all the answers together; what two of them have appears once
+    the list    all the answers together; what two of them have appears once.
+                It is asked for whole once, and then only its newest, when the
+                recorder has said that one began or ended, or a minute has gone
 
 A recording is fetched a few Segments at a time, as the page needs them.  Its
 times are moved to start at 0 (mp4_shift), so it plays as a file would.
@@ -32,7 +34,7 @@ from umm.modules import database as db
 from umm.types._base import MatchOp
 from umm.types.builtin import BoolType
 from media.camera.common import (
-    fields, INT, CHAR, MT_DATABASE, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
+    fields, INT, CHAR, MT_DATABASE, MT_RECORDER, RECORDING, RECORDED, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
     META_VIDEO, META_AREA, META_POSITION, META_KB, mp4_time, mp4_shift)
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER
 
@@ -41,6 +43,9 @@ ANSWER_IN = 10.0       # seconds to wait for a first answer
 OTHERS_IN = 2.0        # and then for the others heard from before, since they last sent anything
 NEW_IN = 0.5           # and, for the list, for any not heard from before
 LISTED = 1000          # recordings on the page, the newest
+NEWEST = 10            # of them, asked for once the rest are known
+LOOK_AGAIN = 60.0      # seconds the list is good for, unless one begins or ends
+ALL_AGAIN = 600.0      # and until all of it is asked for: some may have been deleted
 PART = 5               # Segments fetched at a time
 GAP = 250              # ms between two Segments that still follow each other
 STILLS = 60            # pictures for the page that are kept
@@ -67,10 +72,16 @@ class Recordings:
         self.savers = set()            # those that have answered, by where they are attached
         self.open = {}                 # key -> what is known of a recording being played
         self.stills = {}               # key -> a second of it, for its picture
+        self.listing = threading.Lock()
+        self.known = {}                # saver -> the list as it has it: see gather()
+        self.changed = set()           # (key, whether it has ended) since it was asked for
+        self.asked_at = self.all_at = 0.0
 
     def listen(self) -> None:
         for sub in (db.ST_ROW, db.ST_QUERY_DONE, db.ST_FAILED):
             self.agent.register(mtype=MT_DATABASE, subtype=sub, callback=self.on_answer)
+        for sub in (RECORDING, RECORDED):
+            self.agent.register(mtype=MT_RECORDER, subtype=sub, callback=self.on_change)
 
     # ── asking ────────────────────────────────────────────────────────────────
 
@@ -174,24 +185,68 @@ class Recordings:
         return [INT.make_tlv(int(camera), meta=INT_META_INDEX),
                 INT.make_tlv(int(number), meta=META_NUMBER)]
 
-    def list(self) -> list:
-        """The recordings whose video has not all been deleted, newest first."""
-        asked = [self.put('segments'), self.put('finished', limit=LISTED, newest=True),
-                 self.put('recordings', limit=LISTED, newest=True)]
+    def on_change(self, msg) -> None:
+        with self.cond:
+            self.changed.add((self.key(fields(msg)), msg.subtype == RECORDED))
+
+    def list(self, known: bool = False) -> list:
+        """The recordings whose video has not all been deleted, newest first.
+        known: for a page that asks again and again, with only what is new
+        asked of whoever keeps them."""
+        with self.listing:
+            with self.cond:
+                changed, self.changed = self.changed, set()
+            now = time.monotonic()
+            try:
+                if not (known and self.known and now - self.all_at < ALL_AGAIN):
+                    self.whole_list()
+                elif changed or now - self.asked_at >= LOOK_AGAIN:
+                    self.add_newest(changed)
+            except NotThere:
+                self.known = {}
+                raise
+            return self.together()
+
+    def whole_list(self) -> None:
+        self.known = self.gather(LISTED)
+        self.asked_at = self.all_at = time.monotonic()
+
+    def add_newest(self, changed: set) -> None:
+        got = self.gather(NEWEST)
+        for saver, (_, begun, ends) in got.items():
+            was = self.known.get(saver)
+            if was is None or (len(begun) >= NEWEST and not begun.keys() & was[1].keys()):
+                return self.whole_list()           # a new saver, or there are some between
+        for saver, (since, begun, ends) in got.items():
+            was = self.known[saver]
+            got[saver] = (since, {**was[1], **begun}, {**was[2], **ends})
+        for key, ended in changed:                 # a long one ends among older ones
+            if not any(key in saver[2 if ended else 1] for saver in got.values()):
+                return self.whole_list()
+        self.known, self.asked_at = got, time.monotonic()
+
+    def gather(self, limit: int) -> dict:
+        """{saver: (its oldest Segment or None, {key: recording}, {key: its end})}"""
+        asked = [self.put('segments'), self.put('finished', limit=limit, newest=True),
+                 self.put('recordings', limit=limit, newest=True)]
         try:
             oldest, finished, begun = (self.take(r, look=True) for r in asked)
         finally:
             with self.cond:
                 for r in asked:
                     self.waiting.pop(r, None)
+        by_key = lambda rows: {self.key(f): f for f in rows}
+        return {saver: ((oldest.get(saver) or [None])[0], by_key(rows), by_key(finished.get(saver, ())))
+                for saver, rows in begun.items()}
+
+    def together(self) -> list:
         out = {}
-        for saver, rows in begun.items():
-            if not oldest.get(saver):
+        for first, begun, ends in self.known.values():
+            if first is None:
                 continue                           # it has no video at all
-            since = oldest[saver][0].get(('UTime', UTIME_META_START), 0)
-            ends = {self.key(f): f for f in finished.get(saver, ())}
-            for f in rows:
-                key, start = self.key(f), f.get(('UTime', UTIME_META_START), 0)
+            since = first.get(('UTime', UTIME_META_START), 0)
+            for key, f in begun.items():
+                start = f.get(('UTime', UTIME_META_START), 0)
                 end = ends.get(key)
                 ms = end.get(('Int', META_DURATION), 0) if end else 0
                 if start + ms / 1000 < since:

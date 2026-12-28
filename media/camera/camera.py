@@ -55,7 +55,7 @@ MP4 file.  The encoder is libx264 where PyAV has it (each segment goes as soon
 as it ends), else the machine's own (a Mac's VideoToolbox, a Pi 4's, Windows'
 Media Foundation).  A Snapshot is a JPEG in either mode.
 
-    python3 -m media.camera.camera      (needs PyAV: runumm setup whisper
+    python3 -m media.camera.camera      (needs PyAV: runumm setup camera
                                             installs it, and the camera uses it)
 
 The camera is open only while it sends (or takes a Snapshot); CameraState
@@ -291,7 +291,7 @@ class Source:
         try:
             import av
         except ImportError:
-            raise SourceError('the camera agent needs PyAV: run "./runumm setup whisper", '
+            raise SourceError('the camera agent needs PyAV: run "./runumm setup camera", '
                               'which installs it, or pip install av for its Python')
         container, fmt = self.open(av)
         paced = fmt == 'lavfi'               # the test picture comes as fast as it is asked
@@ -587,7 +587,10 @@ class H264:
             self.out.close()
             self.drain()
         except Exception:
-            pass
+            try:
+                self.out.close()        # never left to the garbage collector
+            except Exception:
+                pass
         self.out = None
 
 
@@ -808,7 +811,9 @@ class Camera:
                         try:
                             self.video.encode(frame, t)
                         except Exception as exc:       # no encoder, or it failed
-                            self.video = None
+                            broken, self.video = self.video, None
+                            if hasattr(broken, 'close'):
+                                broken.close()
                             self.sending = False
                             self.note = f'H.264: {exc}'
                             self.say(self.note)
@@ -1101,6 +1106,14 @@ def capability(mtype: int, name: str):
         ])
 
 
+def command_line() -> list:
+    """What this program was started with, after the Python."""
+    if hasattr(sys, 'orig_argv'):                   # Python 3.10 and later
+        return sys.orig_argv[1:]
+    spec = getattr(sys.modules['__main__'], '__spec__', None)
+    return (['-m', spec.name] if spec else sys.argv[:1]) + sys.argv[1:]
+
+
 def main() -> None:
     p = standard_parser('UMM Camera Agent: sends what a camera sees as messages',
                         default_type=MT_CAMERA, default_name='Camera')
@@ -1131,7 +1144,7 @@ def main() -> None:
         renewing.set()
         print('[CAMERA] the camera is stuck: starting afresh', flush=True)
         agent.disconnect()
-        os.execve(sys.executable, [sys.executable] + sys.orig_argv[1:],
+        os.execve(sys.executable, [sys.executable] + command_line(),
                   {**os.environ, RESUME: json.dumps(was)})
 
     was = os.environ.pop(RESUME, '')

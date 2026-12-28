@@ -107,7 +107,7 @@ UMM.panel({
         const out = here ? f.to !== here : false;
         const dir = here ? (out ? 'from here, out' : 'to here, in') : `to side ${f.to}`;
         const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td><td>${esc(dir)}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
-          <td>channel ${esc(f.channel ?? 7)}</td><td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
+          <td>channel ${esc(f.channel == null ? 7 : f.channel)}</td><td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
           <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : ''}</td></tr>`);
         const b = tr.querySelector('button');
         if (b) b.onclick = async () => {

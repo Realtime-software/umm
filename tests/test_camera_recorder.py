@@ -377,10 +377,12 @@ class SavedTest(unittest.TestCase):
             picture = np.full((240, 320, 3), i * 2 % 255, dtype=np.uint8)
             enc.encode(av.VideoFrame.from_ndarray(picture, format='rgb24'), T0 + i / 10)
         parts = [[x for x in a if isinstance(x, (bytes, bytearray))] for a in made]
+        enc.close()                                       # PyAV 13 crashes if it is only dropped
         self.assertGreater(len(parts), 8)
         got = self.record([(bytes(p[-2]), bytes(p[-1])) for p in parts], before=5)
         whole = b''.join(self.view.whole(got['key']))
-        times = [f.time for f in av.open(io.BytesIO(whole)).decode(video=0)]
+        with av.open(io.BytesIO(whole)) as box:
+            times = [f.time for f in box.decode(video=0)]
         self.assertAlmostEqual(times[0], 0, delta=0.05)
         self.assertEqual(len(times), round(got['ms'] / 100))
         self.assertLess(max(b - a for a, b in zip(times, times[1:])), 0.15)
@@ -404,7 +406,8 @@ class SavedInFilesTest(SavedTest):
     def test_any_player_opens_it(self):
         self.test_a_real_one_plays_from_0()
         path, = self.folder.glob('*/*.mp4')
-        times = [f.time for f in av.open(str(path)).decode(video=0)]
+        with av.open(str(path)) as box:
+            times = [f.time for f in box.decode(video=0)]
         self.assertAlmostEqual(times[0], 0, delta=0.05)
         self.assertGreater(len(times), 60)
 
@@ -527,6 +530,52 @@ class ThreeRulesTest(unittest.TestCase):
             times.append(time.monotonic() - t)
         self.assertGreater(times[0], 0.5)
         self.assertLess(times[1], 0.3)
+
+    def test_a_list_asked_for_again(self):
+        """Nothing is asked until something changes; then only the newest."""
+        def recording(n):
+            return Saver('a', self.video([0, 1]), number=n)
+        savers = [recording(n) for n in range(1, 31)]          # one saver, 30 recordings
+        one = Saver('a', self.video([0, 1]))
+        asked = []
+
+        def rows(table, tests, limit, newest):
+            asked.append((table, limit))
+            if table == 'segments':
+                return Saver.rows(one, table, tests, limit, newest)
+            return [r for s in savers for r in s.rows(table, tests, limit, newest)][-limit:]
+        one.rows = rows
+        v = self.view(one)
+        keys = lambda: sorted(int(x['key'][2:]) for x in v.list(known=True))
+        event = lambda sub, n: v.on_change(SimpleNamespace(subtype=sub, tdata=msg(
+            [INT.make_tlv(1, meta=P.INT_META_INDEX), INT.make_tlv(n, meta=META_NUMBER)]).tdata))
+        limits = lambda: [n for table, n in asked if table == 'recordings']
+
+        self.assertEqual(keys(), list(range(1, 31)))
+        self.assertEqual(keys(), list(range(1, 31)))
+        self.assertEqual(limits(), [P.LISTED])                 # the second time, nothing was asked
+        savers.append(Saver('a', self.video([0]), number=31, ended=False))
+        event(C.RECORDING, 31)
+        self.assertEqual(keys(), list(range(1, 32)))
+        self.assertIsNone(next(x for x in v.list(known=True) if x['key'] == '1-31')['ms'])
+        savers[-1].ended = True
+        event(C.RECORDED, 31)
+        self.assertEqual(next(x for x in v.list(known=True) if x['key'] == '1-31')['ms'], 1000)
+        self.assertEqual(limits(), [P.LISTED, P.NEWEST, P.NEWEST])
+        event(C.RECORDED, 3)                                   # an old one: known already...
+        v.known[b'a'][2].pop('1-5')
+        event(C.RECORDED, 5)                                   # ...and one that is not
+        self.assertEqual(next(x for x in v.list(known=True) if x['key'] == '1-5')['ms'], 2000)
+        self.assertEqual(limits()[-1], P.LISTED)
+        savers += [recording(n) for n in range(40, 60)]        # more than are asked for
+        v.asked_at -= P.LOOK_AGAIN                             # and nothing was said of them
+        self.assertEqual(len(keys()), 51)
+        del savers[:10]                                        # deleted: seen when all are asked for
+        v.all_at -= P.ALL_AGAIN
+        self.assertEqual(len(keys()), 41)
+        del asked[:]
+        v.list()                                               # a page just opened
+        self.assertEqual(limits(), [P.LISTED])
 
     def test_nobody(self):
         with self.assertRaisesRegex(P.NotThere, 'recording-files'):

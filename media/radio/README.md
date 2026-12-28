@@ -203,7 +203,7 @@ their run and number, encoded as MP3 by PyAV; RecordingStarted and
 RecordingEnded mark them, and Loud and Quiet say when it heard something,
 recording or not.
 
-It needs PyAV and numpy (runumm setup whisper installs both, and runumm gives
+It needs PyAV and numpy (runumm setup camera installs both, and runumm gives
 it that Python).  It reads the microphone with PyAV on a Mac and with arecord
 on Linux.  Char[device] chooses the microphone: ":1" on a Mac, "plughw:1,0" on
 Linux; "file:NAME" plays a file from the folder given with --files as if it

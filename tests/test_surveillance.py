@@ -135,11 +135,11 @@ class SettingsTest(unittest.TestCase):
         out = []
         for i, (k, v) in enumerate(modes.items()):
             mode, with_ = v if isinstance(v, tuple) else (v, None)
-            cause = {'always': 'always', 'never': 'off'}.get(mode, 'movement')
+            cause = {'always': 'always', 'never': 'off'}.get(mode, 'both')
             n = int(k[1:])
             out.append({'camera': n, 'state': 'on', 'mode': mode, 'with': with_, 'control': 5516 + 10 * (n - 1),
                         'new': True, 'settings': {'camera': str(n), 'cause': cause, 'with': str(with_ or ''),
-                                                  'area': 'door', 'after': '30'}})
+                                                  'after': '30'}})
         return {'cameras': out}
 
     def record(self, text, rep, *words):
@@ -154,12 +154,12 @@ class SettingsTest(unittest.TestCase):
         code, text, cfg, sent = self.record(text, rep, 1, 'itself', 'also', 2, 3)
         self.assertEqual((code, cfg.cameras_unwatched), (0, [2, 3]))
         self.assertEqual(sent, [
-            '5526,105 Char[name] "with" Char[value] "1" Char[name] "area" Char[value] ""',
-            '5536,105 Char[name] "with" Char[value] "1" Char[name] "area" Char[value] ""',
+            '5526,105 Char[name] "with" Char[value] "1"',
+            '5536,105 Char[name] "with" Char[value] "1"',
             'Observer,Ignore Int[index] 2', 'Observer,Ignore Int[index] 3'])
         lines = cfg.agents['camera-control-2'].startup_messages
-        self.assertEqual(len(lines), 5)                   # each setting once
-        self.assertIn('5526,105 Char[name] "cause" Char[value] "movement"', lines)
+        self.assertEqual(len(lines), 4)                   # each setting once
+        self.assertIn('5526,105 Char[name] "cause" Char[value] "both"', lines)
         self.assertEqual({n: a.name for n, a in umm_ctl._controls(cfg).items()},
                          {1: 'camera-control', 2: 'camera-control-2', 3: 'camera-control-3'})
         self.assertIn('Observer,Ignore Int[index] 3', cfg.agents['observer'].startup_messages)
@@ -177,7 +177,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(cfg.cameras_unwatched, [2])      # 1 starts 2: it has to be watched
         self.assertEqual(sent, [
             '5516,105 Char[name] "cause" Char[value] "always"',
-            '5536,105 Char[name] "with" Char[value] "" Char[name] "area" Char[value] ""',
+            '5536,105 Char[name] "with" Char[value] ""',
             'Observer,Ignore Int[index] 3 Bool[on] false'])
         rep = self.cams(c1='always', c2=('with', 1), c3='itself')
         code, text, cfg, sent = self.record(text, rep, 3, 'never')
@@ -187,6 +187,13 @@ class SettingsTest(unittest.TestCase):
         code, text, cfg, sent = self.record(text, self.cams(c1='always', c2=('with', 1), c3='always'), 1, 'itself')
         self.assertEqual(sent, ['5516,105 Char[name] "cause" Char[value] "both"'])
         self.assertEqual(cfg.cameras_unwatched, [2])
+        # how long it goes on
+        code, text, cfg, sent = self.record(text, self.cams(c1='itself', c2=('with', 1), c3='always'), 1, 'itself', 'after', 60)
+        self.assertEqual((code, sent), (0, ['5516,105 Char[name] "after" Char[value] "60"']))
+        self.assertIn('5516,105 Char[name] "after" Char[value] "60"', cfg.agents['camera-control'].startup_messages)
+        for words in ((1, 'always', 'after', 5), (1, 'itself', 'after'), (1, 'itself', 'after', 'dark')):
+            with self.subTest(words):
+                self.assertEqual(self.record(text, rep, *words)[:2], (2, text))
         # a machine that only has a camera is not where it is done
         joined = self.ON + '[settings]\nrouter = 192.0.2.7\n'
         self.assertEqual(self.record(joined, rep, 1, 'always')[:2], (1, joined))
@@ -251,7 +258,7 @@ class ReportTest(unittest.TestCase):
                 (lambda g: g.update(files=[]), 'Nothing is keeping'),
                 (lambda g: g['controls'].clear(), 'CameraControl does not answer'),
                 (lambda g: control(g, 0).update(value='2'), 'No CameraControl is set to camera 1'),
-                (lambda g: g['observer'].update(watches=[]), 'cannot report')):
+                (lambda g: g['observer'].update(watches=[]), 'does not watch it for anything')):
             ok, text = self.said(change)
             self.assertFalse(ok, words)
             self.assertIn(words, text)
@@ -302,7 +309,17 @@ class ReportTest(unittest.TestCase):
         got['observer']['watches'][0]['camera'] = 4       # movement: another camera's only
         rep = S.report(got)
         self.assertTrue(rep['ok'])
-        self.assertIn('only for sound', rep['cameras'][0]['notes'][0])
+        self.assertEqual(rep['cameras'][0]['for'], ['sound'])
+        got['cameras']['a']['settings']['sound'] = False
+        self.assertIn('only for sound', S.report(got)['cameras'][0]['problems'][0])
+
+    def test_watched_for_sound_only(self):
+        got = copy.deepcopy(GOOD)
+        self.assertEqual((S.report(got)['cameras'][0]['for'], S.report(got)['cameras'][0]['notes']), (['movement', 'sound'], []))
+        got['observer']['skipped'] = [{'camera': 1, 'cause': 'movement'}]
+        rep = S.report(got)
+        self.assertEqual((rep['ok'], rep['cameras'][0]['for'], rep['cameras'][0]['notes']), (True, ['sound'], []))
+        self.assertIn('recorded when there is a sound', S.lines(rep)[0][1])
 
     def test_a_camera_without_a_control_is_marked(self):
         got = copy.deepcopy(GOOD)

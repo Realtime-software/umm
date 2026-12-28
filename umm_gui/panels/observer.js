@@ -49,7 +49,7 @@
 
       // a camera's own watches, or if it has none, everyone's
       function watches(cause) {
-        if ((doc.ignored || []).includes(cur)) return [];
+        if ((doc.ignored || []).includes(cur) || (doc.skipped || []).some(k => k.camera === cur && k.cause === cause)) return [];
         const all = doc.watches.filter(w => w.cause === cause), own = all.filter(w => w.camera === cur);
         return own.length ? own : all.filter(w => w.camera === null);
       }
@@ -92,7 +92,7 @@
           return `<div style="display:flex;align-items:center;gap:8px;font-size:12px;margin:3px 0">
             <span style="width:110px;overflow:hidden;text-overflow:ellipsis">${esc(w.cause === 'sound' ? 'Sound' : w.area)}</span>
             <span style="position:relative;flex:1;height:14px;border-radius:4px;background:var(--surface2);overflow:hidden">
-              <span style="position:absolute;inset:0 auto 0 0;width:${Math.min(100, v || 0)}%;background:${busy ? 'var(--danger)' : 'var(--accent)'}"></span>
+              <span style="position:absolute;top:0;bottom:0;left:0;width:${Math.min(100, v || 0)}%;background:${busy ? 'var(--danger)' : 'var(--accent)'}"></span>
               <span style="position:absolute;top:0;bottom:0;width:2px;left:${w.trigger}%;background:var(--text)"></span></span>
             <span class="mono" style="width:120px">${v === undefined ? '–' : v} / ${w.trigger}${busy ? ' active' : ''}</span></div>`;
         }).join('') || '<p class="hint">It is watching nothing on this camera.</p>';
@@ -103,17 +103,21 @@
       const at = e => { const r = canvas.getBoundingClientRect();
         return [Math.max(0, Math.min(100, Math.round((e.clientX - r.left) * 100 / r.width))),
                 Math.max(0, Math.min(100, Math.round((e.clientY - r.top) * 100 / r.height)))]; };
-      canvas.onpointerdown = e => { from = at(e); try { canvas.setPointerCapture(e.pointerId); } catch {} };
-      canvas.onpointermove = e => {
+      canvas.addEventListener('pointerdown', e => { from = at(e); try { canvas.setPointerCapture(e.pointerId); } catch {} });
+      canvas.addEventListener('pointermove', e => {
         if (!from) return;
         const [x, y] = at(e), a = {x: Math.min(x, from[0]), y: Math.min(y, from[1]),
                                    across: Math.abs(x - from[0]), down: Math.abs(y - from[1])};
         if (a.across >= 3 && a.down >= 3) { draft = a; areaText(); draw(); }
-      };
-      canvas.onpointerup = canvas.onpointercancel = () => { from = null; };
+      });
+      for (const end of ['pointerup', 'pointercancel']) canvas.addEventListener(end, () => { from = null; });
 
       const set = h(`<div class="card wide"><h3>What sets it off</h3>
-        <p class="d">Any one of these does, movement or sound. A camera with areas of its own uses only those; the ones for every camera are for the rest.
+        <p class="d does" role="status"></p>
+        <p class="which" hidden><span class="whom"></span>
+          <label style="margin-left:10px"><input type="checkbox" data-cause="movement"> Movement</label>
+          <label style="margin-left:10px"><input type="checkbox" data-cause="sound"> Sound</label></p>
+        <p class="d">Any one of these triggers is enough. A camera with areas of its own uses only those; the ones for every camera are for the rest.
         Watch the level above, then set the trigger a little over what the scene reads when nothing is happening.</p>
         <table class="tbl"><thead><tr><th>Area</th><th>Camera</th><th>Where</th><th>Trigger</th><th>Countdown</th><th></th></tr></thead><tbody></tbody></table>
         <div class="fr" style="margin-top:12px">
@@ -141,10 +145,11 @@
         await new Promise(r => setTimeout(r, 400));   // its answer to this one, not an earlier state
         keepNext = true; ctx.send(`${M},105`);
       };
-      const keptLines = () => doc.watches.length ? doc.watches.map(line) : ['Observer,Forget'];
+      const keptLines = () => [...(doc.watches.length ? doc.watches.map(line) : ['Observer,Forget']),
+        ...(doc.skipped || []).map(k => `Observer,Skip Int[index] ${k.camera} Char[cause] "${k.cause}"`)];
       async function keep() {
         keepNext = false;
-        const kept = await ctx.keep([101, 102, 103], keptLines());
+        const kept = await ctx.keep([101, 102, 103, 118], keptLines());
         ctx.result(res, kept.ok ? {ok: true, msg: `in use now, and ${kept.msg}`} : kept);
       }
       const line = w => (w.cause === 'sound' ? `Observer,Listen` : `Observer,Watch`)
@@ -179,6 +184,13 @@
         } catch { return; }
         micText();
       }).then(() => ctx.send('5510,105'));
+      F('.which').onchange = e => {
+        const cause = e.target.dataset.cause, key = `Int[index] ${cur} Char[cause] "${cause}"`;
+        if (!e.target.checked) return go(`Observer,Skip ${key}`);
+        // with no trigger for it at all, it gets the usual one
+        const has = doc.watches.some(w => w.cause === cause && (w.camera === cur || w.camera === null));
+        go(has ? `Observer,Skip ${key} Bool[on] false` : `Observer,${cause === 'sound' ? 'Listen' : 'Watch'} Int[index] ${cur}`);
+      };
       F('#ow').onchange = kind;
       F('.whole').onclick = () => { draft = null; areaText(); draw(); };
       F('.save').onclick = async () => {
@@ -190,6 +202,32 @@
           trigger: cause === 'sound' ? F('#os').value.trim() || 60 : F('#ot').value.trim() || 40})));
         draft = null; areaText();
       };
+      // what the reports do: each camera's CameraControl says what it is recorded for
+      const APP = new URLSearchParams(location.search).get('app') === '1', controls = new Map(), asked = new Set();
+      function findControls() {
+        for (const a of ctx.agents()) if (/^CameraControl\b/.test(a.name) && a.mtype > 0 && !asked.has(a.mtype)) {
+          asked.add(a.mtype);
+          ctx.subscribe(a.mtype, 104, [], msg => {
+            let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
+            controls.set(a.mtype, Object.fromEntries((d.settings || []).map(s => [s.name, s.value]))); doesText();
+          }).then(() => ctx.send(`${a.mtype},103`));
+        }
+      }
+      function doesText() {
+        const c = [...controls.values()].find(c => Number(c.camera) === cur), p = F('.does');
+        const change = APP ? 'Change that under When to record.' : "Change that on its CameraControl's tab.";
+        p.hidden = !c; if (!c) return;
+        p.textContent = c.cause === 'always' ? `Camera ${cur} is always recorded, whatever is reported. ${change}`
+          : c.cause === 'off' ? `Camera ${cur} is never recorded, whatever is reported. ${change}`
+          : c.with && Number(c.with) !== cur ? `Camera ${cur} is recorded when something happens on camera ${c.with}, not for what is reported here. ${change}`
+          : `Anything reported on camera ${cur} is recorded.`;
+      }
+      // movement and sound, on or off for the camera shown
+      function ticks() {
+        const out = cur === null || (doc.ignored || []).includes(cur);
+        F('.which').hidden = cur === null; F('.whom').textContent = `Watch camera ${cur} for`;
+        for (const cause of ['movement', 'sound']) { const i = F(`[data-cause=${cause}]`); i.checked = watches(cause).length > 0; i.disabled = out; }
+      }
       function table() {
         F('tbody').innerHTML = doc.watches.map((w, i) => `<tr><td style="overflow-wrap:normal">${esc(w.cause === 'sound' ? 'Sound' : w.area)}</td>
           <td>${w.camera === null ? 'every' : esc(w.camera)}</td><td>${w.cause === 'sound' ? '' : where(w)}</td>
@@ -200,7 +238,7 @@
       }
       F('tbody').onclick = e => {
         const b = e.target.closest('button'); if (!b) return;
-        const w = doc.watches[b.dataset.edit ?? b.dataset.drop];
+        const w = doc.watches[b.dataset.edit == null ? b.dataset.drop : b.dataset.edit];
         if (b.dataset.drop !== undefined)
           return go(`Observer,Forget Char[cause] "${w.cause}"` + (w.camera === null ? '' : ` Int[index] ${w.camera}`)
                     + (w.cause === 'sound' ? '' : ` Char[area] ${q(w.area)}`));
@@ -232,7 +270,7 @@
       });
       ctx.subscribe(M, 113, [], msg => {
         const e = event(msg), k = key(...e), tr = rows.get(k); active.delete(k); rows.delete(k);
-        const s = (Number(msg.get('Int', META.duration)) / 1000).toFixed(1) + ' s' + (WHY[msg.get('Char', META.why)] ?? '');
+        const s = (Number(msg.get('Int', META.duration)) / 1000).toFixed(1) + ' s' + (WHY[msg.get('Char', META.why)] || '');
         if (tr) { tr.cells[3].textContent = msg.get('Int', META.level); tr.cells[4].textContent = s; }
         else row([msg.ts || '', e[0], what(e[1], e[2]), msg.get('Int', META.level), s]);
         bars(); draw();
@@ -242,7 +280,7 @@
       ctx.subscribe(M, 111, [], msg => { levels.set(key(...event(msg)), msg.get('Int', META.level)); bars(); });
 
       // ── its state, and its picture ────────────────────────────────────────
-      function redraw() { cameraText(); bars(); draw(); }
+      function redraw() { doesText(); ticks(); cameraText(); bars(); draw(); }
       function cameraText() {
         micText(); trouble();
         const c = doc.cameras.find(c => c.camera === cur);
@@ -276,10 +314,11 @@
       });
       const timer = setInterval(() => {
         if (!el.isConnected) return clearInterval(timer);
+        findControls();
         const c = doc.cameras.find(c => c.camera === cur);
         if (on && !document.hidden && c && c.state === 'live') ctx.send(`${M},107 Int[index] ${cur}`);
       }, 1000);
-      kind(); areaText(); draw();
+      kind(); areaText(); draw(); doesText(); findControls();
 
       const more = h('<details class="raw"><summary>Its other messages, and its log</summary></details>');
       el.appendChild(more); ctx.generic(more);

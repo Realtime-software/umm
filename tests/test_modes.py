@@ -250,6 +250,34 @@ class PasswordHashTest(unittest.TestCase):
         self.assertFalse(check('x', 'scrypt:1:1:1:AA==:AA=='))   # refuses silly costs
         self.assertFalse(check('x', 'nonsense'))
 
+    def test_a_python_without_scrypt(self):
+        from umm.core import kdf
+        from umm.core.console_password import checkable
+        from umm.core.identity import password_seed
+        # made by a Python that has it
+        made = 'scrypt:16384:8:1:c3Nzc3Nzc3Nzc3Nzc3Nzcw==:kkUb7iVAKVWJvKW2IxZ+0hmXVmVfoibfc1UtAdREo3o='
+        seed = bytes.fromhex('b8240527921db888d787ddc6c95b495b16d05f3708dec1a0546afbfb53f74dfe')
+        none = {'cryptography.hazmat.primitives.kdf.scrypt': None}
+        with mock.patch.object(kdf, 'BUILT_IN', False), mock.patch.dict(sys.modules, none):
+            h = make_hash('horse battery')
+            self.assertTrue(h.startswith('pbkdf2:'))
+            self.assertTrue(valid(h) and checkable(h) and check('horse battery', h))
+            self.assertFalse(check('horse batterz', h))
+            self.assertFalse(checkable(made) or check('horse battery', made))
+            with self.assertRaisesRegex(ValueError, 'cryptography'):
+                password_seed('horse battery', b's' * 16, 'ann')
+        self.assertTrue(check('horse battery', h))              # and one with it checks both
+        if kdf.BUILT_IN:
+            self.assertTrue(check('horse battery', made))
+            self.assertEqual(password_seed('horse battery', b's' * 16, 'ann'), seed)
+        self.assertFalse(check('x', 'pbkdf2:1:AA==:AA=='))
+        try:
+            import cryptography  # noqa: F401
+        except ImportError:
+            return
+        with mock.patch.object(kdf, 'BUILT_IN', False):
+            self.assertEqual(password_seed('horse battery', b's' * 16, 'ann'), seed)
+
 
 try:
     import websockets  # noqa: F401

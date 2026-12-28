@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>UMM Console</title>
+<script src="/compat.js"></script>
 <style>
 :root {
   --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;
@@ -613,7 +614,7 @@ function getTlvs(lid){
     const matchNum=r.querySelector('.match-num');
     const opSel=r.querySelector('.op');
     const matchVal= matchNum&&matchNum.value!==''?parseInt(matchNum.value)
-                   :(opSel?OPM[opSel.value]??0:0);
+                   :(opSel?OPM[opSel.value]||0:0);
     // meta: number input is authoritative
     const metaNum=r.querySelector('.meta-num');
     const metaVal=metaNum&&metaNum.value!==''?parseInt(metaNum.value):0;
@@ -1492,7 +1493,7 @@ function renderDebugLog() {
   const el = document.getElementById('dbg-log');
   if (!el) return;
   const showLevels = [0,1,2,3].filter(i =>
-    document.getElementById('dbg-lvl-'+i)?.checked);
+    (document.getElementById('dbg-lvl-'+i)||{}).checked);
   const visible = _dbgEntries.filter(e => showLevels.includes(e.level));
   if (!visible.length) {
     el.innerHTML = '<span style="color:var(--text3)">No debug messages yet.</span>';
@@ -1577,7 +1578,7 @@ document.getElementById('btnDbgClear').onclick = () => {
 };
 
 [0,1,2,3].forEach(i => {
-  document.getElementById('dbg-lvl-'+i)?.addEventListener('change', renderDebugLog);
+  { const el = document.getElementById('dbg-lvl-'+i); if (el) el.addEventListener('change', renderDebugLog); }
 });
 
 document.querySelectorAll('.tab').forEach(t=>t.onclick=()=>{

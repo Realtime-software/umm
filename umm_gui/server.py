@@ -1514,11 +1514,11 @@ class GUIServer:
                     return html_response(html_path.read_bytes())
                 return html_response(b'<h1>gui.html not found</h1>', 404)
 
-            elif path == '/umm_crypto.js':
-                js = Path(__file__).parent / 'umm_crypto.js'
+            elif path in ('/umm_crypto.js', '/compat.js'):
+                js = Path(__file__).parent / path[1:]
                 if js.exists():
                     return respond(js.read_bytes(), 200, 'application/javascript; charset=utf-8')
-                return html_response(b'<h1>umm_crypto.js not found</h1>', 404)
+                return html_response(b'<h1>not found</h1>', 404)
 
             elif path in ('/feed', '/feed_browser.html', '/feeds'):
                 if fb_path.exists():
@@ -1647,7 +1647,7 @@ def main() -> None:
                         'log in with a password identity')
     p.add_argument('--password-file', metavar='FILE',
                    default=os.environ.get('UMM_CONSOLE_PASSWORD_FILE') or None,
-                   help='Open mode: the console password\'s scrypt hash '
+                   help='Open mode: the console password\'s hash '
                         '(runumm console-password makes it)')
     p.add_argument('--names',    default=None,
                    help='Extra names file to load (in addition to umm_names.conf)')

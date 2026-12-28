@@ -40,7 +40,7 @@ so a viewer always has the next ones ready and a slow moment does not show.
 
 Play is a message anyone may send, so the agent plays only files inside the
 folder it is started with (--files), and does not read others.  It needs PyAV
-and numpy: runumm setup whisper installs them, and runumm gives it that Python.
+and numpy: runumm setup camera installs them, and runumm gives it that Python.
 """
 
 from __future__ import annotations
@@ -187,6 +187,13 @@ class Encoder:
             i += 1
         del self.sink.buf[:keep]
 
+    def abandon(self) -> None:
+        """Close it with nothing more to send."""
+        try:
+            self.out.close()
+        except Exception:
+            pass
+
     def close(self) -> None:
         """The last, shorter Segment."""
         if self.audio is not None:
@@ -285,8 +292,9 @@ class Playing:
         except Exception as exc:
             raise VideoError(f'cannot read {self.path.name}: {exc}') from None
         with box:
-            pictures = next((s for s in box.streams.video
-                             if not s.disposition & av.stream.Disposition.attached_pic), None)
+            # not a cover picture; PyAV before 14 (macOS 10.13) can't say which is one
+            pictures = next((s for s in box.streams.video if not hasattr(s, 'disposition')
+                             or not s.disposition & av.stream.Disposition.attached_pic), None)
             if pictures is None:
                 raise VideoError(f'{self.path.name} has no video in it')
             pictures.thread_type = 'AUTO'
@@ -306,57 +314,62 @@ class Playing:
                      if sounds is not None else None)
         enc, last, last_t, end = None, None, None, 0.0
         early = []                              # sound from before the first picture
-        for packet in box.demux([s for s in (pictures, sounds) if s is not None]):
-            try:
-                frames = packet.decode()
-            except av.error.InvalidDataError:
-                continue                        # a damaged bit: go on after it
-            for frame in frames:
-                if self.halted:
-                    raise Halted
-                if frame.time is None:
-                    continue
-                t = frame.time - origin
-                if isinstance(frame, av.AudioFrame):
-                    if t + frame.samples / frame.sample_rate <= 0:
+        try:
+            for packet in box.demux([s for s in (pictures, sounds) if s is not None]):
+                try:
+                    frames = packet.decode()
+                except av.error.InvalidDataError:
+                    continue                        # a damaged bit: go on after it
+                for frame in frames:
+                    if self.halted:
+                        raise Halted
+                    if frame.time is None:
                         continue
-                    for f in resampler.resample(frame):
-                        a = f.to_ndarray()
-                        if t < 0:
-                            a, t = a[:, round(-t * RATE):], 0.0
-                        if enc is None:         # before the first picture: wait for it
-                            early.append((a, t))
-                        else:
-                            enc.sound(a, t)
-                        t += a.shape[1] / RATE
-                    continue
-                if t < -0.001:
-                    continue
-                if last_t is not None and t - last_t < 1 / MAX_FPS - 0.004:
-                    continue                    # 50 and 60 fps: every other one
-                frame = upright(frame, getattr(frame, 'rotation', 0))
-                if enc is None:
-                    enc = self.make_encoder(frame)
-                    t = min(t, 0.0)             # the first picture shows from the start
-                    for a, at in early:
-                        enc.sound(a, at)
-                while last is not None and t - last_t > STILL:
-                    last_t += STILL / 1.25      # a still picture: Segments must go on
-                    self.wait_for(last_t - LEAD)
-                    enc.picture(last, last_t)
-                self.wait_for(t - LEAD)
-                behind = self.played() - t      # this machine cannot keep up: the clock waits
-                if behind > 0:
-                    with self.cond:
-                        self.at -= behind
-                        self.late += behind
-                enc.picture(frame, max(t, 0.0))
-                last, last_t = frame, max(t, 0.0)
-                end = last_t
-        if enc is None:
-            raise VideoError(f'no pictures in {self.path.name}'
-                             + (' after there' if self.start_at else ''))
-        enc.close()
+                    t = frame.time - origin
+                    if isinstance(frame, av.AudioFrame):
+                        if t + frame.samples / frame.sample_rate <= 0:
+                            continue
+                        for f in resampler.resample(frame):
+                            a = f.to_ndarray()
+                            if t < 0:
+                                a, t = a[:, round(-t * RATE):], 0.0
+                            if enc is None:         # before the first picture: wait for it
+                                early.append((a, t))
+                            else:
+                                enc.sound(a, t)
+                            t += a.shape[1] / RATE
+                        continue
+                    if t < -0.001:
+                        continue
+                    if last_t is not None and t - last_t < 1 / MAX_FPS - 0.004:
+                        continue                    # 50 and 60 fps: every other one
+                    frame = upright(frame, getattr(frame, 'rotation', 0))
+                    if enc is None:
+                        enc = self.make_encoder(frame)
+                        t = min(t, 0.0)             # the first picture shows from the start
+                        for a, at in early:
+                            enc.sound(a, at)
+                    while last is not None and t - last_t > STILL:
+                        last_t += STILL / 1.25      # a still picture: Segments must go on
+                        self.wait_for(last_t - LEAD)
+                        enc.picture(last, last_t)
+                    self.wait_for(t - LEAD)
+                    behind = self.played() - t      # this machine cannot keep up: the clock waits
+                    if behind > 0:
+                        with self.cond:
+                            self.at -= behind
+                            self.late += behind
+                    enc.picture(frame, max(t, 0.0))
+                    last, last_t = frame, max(t, 0.0)
+                    end = last_t
+            if enc is None:
+                raise VideoError(f'no pictures in {self.path.name}'
+                                 + (' after there' if self.start_at else ''))
+            enc.close()
+            enc = None
+        finally:
+            if enc is not None:                 # stopped, or it failed: never just dropped
+                enc.abandon()
         if not self.length:
             self.length = self.start_at + end
         self.wait_for(end)

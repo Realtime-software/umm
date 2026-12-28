@@ -39,6 +39,7 @@
         <div class="br"><button class="btn p save">Change the settings</button><span class="res" role="status"></span></div>
         <p class="hint">Changes are saved too, in umm.local.conf on the computer it runs on.</p></div>`);
       cards.appendChild(set);
+      const RECORD = {both: 'When the Observer reports something', off: 'Never', always: 'Always'};
       const boxes = () => [...set.querySelectorAll('[data-set]')];
       function form() {
         set.hidden = !doc.settings.length;
@@ -47,7 +48,7 @@
           drawn = shape;
           set.querySelector('.fields').innerHTML = doc.settings.map((s, i) => `<div class="field">
             <label for="fs${i}">${esc(s.about || s.name)}</label>${s.allowed.length
-              ? `<select id="fs${i}" data-set="${esc(s.name)}">${s.allowed.map(v => `<option value="${esc(v)}">${esc(v ? v[0].toUpperCase() + v.slice(1) : '(empty)')}</option>`).join('')}</select>`
+              ? `<select id="fs${i}" data-set="${esc(s.name)}">${s.allowed.map(v => `<option value="${esc(v)}">${esc(s.name === 'cause' && records() && RECORD[v] || (v ? v[0].toUpperCase() + v.slice(1) : '(empty)'))}</option>`).join('')}</select>`
               : `<input id="fs${i}" class="mono" data-set="${esc(s.name)}" ${s.number ? 'type="number" min="0" step="any"' : ''}>`}</div>`).join('');
         } else if (set.contains(document.activeElement) || busy) return;   // not under someone's hands
         for (const b of boxes()) {
@@ -63,18 +64,18 @@
       const records = () => /camera_control/.test(doc.file || '');   // it has them recorded
       let seen = null, asked = 0;                     // its last answer, and when it was first asked
       const box = name => boxes().find(b => b.dataset.set === name);
-      const watching = () => ['camera', 'cause', 'area'].every(n => doc.settings.some(s => s.name === n));
+      const watching = () => ['camera', 'cause'].every(n => doc.settings.some(s => s.name === n));
       const ofDown = () => ['camera', 'tell', 'who'].every(n => doc.settings.some(s => s.name === n));
       const eachCamera = () => doc.settings.some(s => s.name === 'camera' && s.each);
       const anyCamera = () => eachCamera() && box('camera').value === '';
-      const known = () => [...new Set([...(cams ? cams.numbers() : []), ...(seen ? seen.cameras.map(c => Number(c.camera ?? c)) : [])])]
+      const known = () => [...new Set([...(cams ? cams.numbers() : []), ...(seen ? seen.cameras.map(c => Number(c.camera == null ? c : c.camera)) : [])])]
         .filter(n => n > 0).sort((a, b) => a - b);
       // the cameras it acts on, as far as they are known
       const chosen = () => anyCamera() ? known() : [Number(box('camera').value)];
       const cameras = value => choices('camera', value, true, () => [['', 'Every camera'], ...known().map(n => [String(n), `Camera ${n}`])], 'not seen yet');
       // a camera's own watches, or if it has none, those for every camera
       function reportsOf(cause, n) {
-        if (seen && (seen.ignored || []).includes(n)) return [];
+        if (seen && ((seen.ignored || []).includes(n) || (seen.skipped || []).some(k => k.camera === n && k.cause === cause))) return [];
         const all = (seen ? seen.watches : []).filter(w => w.cause === cause);
         const own = all.filter(w => w.camera === n);
         return own.length ? own : all.filter(w => w.camera === null);
@@ -143,7 +144,7 @@
         if (!watching()) { says.hidden = warn.hidden = trouble.hidden = true; return; }
         cams = cams || UMM.cameras(ctx, observer);
         if (eachCamera() && box('camera') !== document.activeElement) cameras(box('camera').value);
-        const any = anyCamera(), cause = box('cause').value, area = box('area').value;
+        const any = anyCamera(), cause = box('cause').value, area = box('area') ? box('area').value : '';
         const idle = cause === 'off' || cause === 'always', from = source();
         const on = any ? 'any camera' : `camera ${from[0]}`;
         const moves = reports('movement'), sounds = reports('sound');
@@ -152,7 +153,7 @@
           return [m.length && 'movement in ' + m.map(w => `${w.area} (${w.trigger})`).join(', '),
                   s.length && `sound (${s[0].trigger})`].filter(Boolean).join('; ') || 'nothing'; };
         says.hidden = false;
-        says.textContent = 'The triggers are set on the Observer\'s tab, not here. ' + (quiet ? '' : !seen ? 'It has not said how it is set.'
+        says.textContent = (records() ? 'Whatever the Observer reports is recorded: movement or sound, where and how much, are set on its tab. ' : 'The triggers are set on the Observer\'s tab, not here. ') + (quiet ? '' : !seen ? 'It has not said how it is set.'
           : from.length > 1 && new Set(from.map(list)).size === 1 ? `On each camera it reports ${list(from[0])}.`
           : from.map(n => `On camera ${n} it reports ${list(n)}.`).join(' '));
         const both = cause === 'both', why = [];
@@ -196,7 +197,7 @@
         }).then(alsoNotify);
         ctx.subscribe(OBS, 106, [], msg => {
           let d; try { d = JSON.parse(msg.get('JSON') || '{}'); } catch { return; }
-          seen = {watches: d.watches || [], cameras: d.cameras || [], ignored: d.ignored || [], on: msg.get('Char', 1112) !== 'off', at: Date.now()};
+          seen = {watches: d.watches || [], cameras: d.cameras || [], ignored: d.ignored || [], skipped: d.skipped || [], on: msg.get('Char', 1112) !== 'off', at: Date.now()};
           const a = box('area');
           if (a && a !== document.activeElement) areas(a.value);
           const w = box('with');

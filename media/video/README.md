@@ -12,7 +12,7 @@ computer and the screen on another, or on several at once.
 | video.py | 5512 Video | Plays a file: Play, Pause, Seek, Stop |
 | ../camera/viewer.py | 5511 CameraViewer | Shows every camera and every video (it only listens) |
 
-It needs PyAV and numpy: `./runumm setup whisper` installs them, and runumm
+It needs PyAV and numpy: `./runumm setup camera` installs them, and runumm
 gives the agent that Python by itself.
 
 

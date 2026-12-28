@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UMM Surveillance</title>
+<script src="/compat.js"></script>
 <style>
 :root{
   --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;--border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.25);
@@ -42,7 +43,8 @@ section{margin-bottom:26px}
 .cam.big{grid-column:1/-1}.cam.only{max-width:860px}
 #cams.one{grid-template-columns:minmax(0,860px)}#cams.one.big{grid-template-columns:minmax(0,1fr)}
 .pic{position:relative;aspect-ratio:16/9;background:#0b0e13;color:#c3c8d2;display:flex;align-items:center;justify-content:center;text-align:center;padding:0}
-.pic iframe{position:absolute;inset:0;width:100%;height:100%;border:0}.pic p{padding:0 22px;margin:0}
+.pic iframe{position:absolute;top:0;left:0;width:100%;height:100%;border:0}.pic p{padding:0 22px;margin:0}
+@supports not (aspect-ratio:1){.pic::before{content:'';padding-top:56.25%}}
 .rec{position:absolute;left:10px;top:10px;background:#c22f2e;color:#fff;border-radius:5px;font-size:12px;font-weight:600;padding:2px 9px;pointer-events:none}
 .what{display:flex;flex-wrap:wrap;gap:8px 10px;padding:11px 14px;align-items:flex-start}.what .lamp{margin-top:4px}.what div{flex:1 1 150px;min-width:0}
 .what b{display:block}.what small{display:block;color:var(--text2);font-size:13px}.what small.bad{color:var(--danger)}
@@ -96,7 +98,7 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
 <dialog id="player" aria-label="Recordings"><div class="head"><h2 id="ptitle">Recordings</h2><button class="btn" id="pclose">Close</button></div><div id="pbody"></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 // the token came in the address: kept for this window only, and out of sight
 let token = new URLSearchParams(location.hash.slice(1)).get('token');
 try { if (token) sessionStorage.setItem('ummToken', token); else token = sessionStorage.getItem('ummToken'); } catch {}
@@ -163,7 +165,7 @@ function trouble() {
 // ── the cameras: a tile each, kept as it is while it goes on ────────────────
 const tiles = new Map();
 const doingWhat = c => (c.mode === 'always' ? 'Always recorded' : c.mode === 'never' ? 'Not recorded' : c.recording ? 'Recording now'
-  : c.mode === 'with' ? `Recorded with camera ${c.with}` : 'Watching') + ((c.also || []).length ? `; ${cameras_(c.also)} recorded with it` : '');
+  : c.mode === 'with' ? `Recorded with camera ${c.with}` : 'Watching' + ((c.for || []).length ? ` for ${c.for.join(' and ')}` : '')) + ((c.also || []).length ? `; ${cameras_(c.also)} recorded with it` : '');
 function cameras() {
   const cams = rep ? rep.cameras : [], keep = new Set(), live = base(rep && rep.live), box = $('cams');
   cams.forEach((c, i) => {
@@ -256,9 +258,8 @@ function setup(c) {
   const on = new Set((rep && rep.mtypes) || []), url = local(rep && rep.console), one = `&camera=${encodeURIComponent(c.camera)}`;
   const tabs = [
     ['When to record', '', 0, '', !!c.mode && rep.sets_recording],
-    ['What sets it off', 'observer', 5513, one, on.has(5513)],
+    ['What sets it off', 'observer', 5513, one + '&app=1', on.has(5513)],
     ['Camera', c.name, 5510, c.id ? `&id=${encodeURIComponent(c.id)}` : '', true],
-    ['Recording details', c.control_name || 'camera-control', c.control, '', !!c.control],
     ['If it goes down', 'camera-down', 5521, '', on.has(5521)],
     ['Alarm', 'camera-alarm', 5519, '', on.has(5519)],
     ['Messages', 'camera-notify', 5520, '', on.has(5520)]].filter(t => t[4]);
@@ -284,11 +285,13 @@ function whenToRecord(n) {
   const f = document.createElement('form');
   const way = (v, text, small = '', off = false) => `<label><input type="radio" name="how" value="${v}"${c.mode === v ? ' checked' : ''}${off ? ' disabled' : ''}><span>${text}${small ? `<small>${small}</small>` : ''}</span></label>`;
   f.innerHTML = `<fieldset><legend>Record camera ${esc(n)}</legend>
-    ${way('itself', 'When something happens on it', 'What counts is on the next tab, What sets it off.')}
+    ${way('itself', 'When something happens on it', 'What counts, movement or sound, is on the next tab, What sets it off.')}
     ${way('with', `When something happens on camera <select aria-label="Which camera"${can ? '' : ' disabled'}>${leads.map(x => `<option${x.camera === c.with ? ' selected' : ''}>${esc(x.camera)}</option>`).join('')}</select>`,
       c.also.length ? `Not while ${esc(cameras_(c.also))} ${are(c.also)} recorded with this one.` : leads.length ? 'The Observer need not look at this camera, which saves work.' : 'There is no other camera to choose.', !can && c.mode !== 'with')}
     ${way('always', 'Always', 'About 17 GB a day at the usual settings. The Recording Files agent has a limit of its own for this.')}
     ${way('never', 'Never')}</fieldset>
+    <fieldset class="on"><legend>How long to go on</legend>
+      <label><input type="number" name="after" min="0" max="86400" step="1" required style="width:6em" value="${esc((c.settings || {}).after == null ? 30 : c.settings.after)}"><span>seconds after it has gone quiet<small>If something happens again in that time, the same recording goes on.</small></span></label></fieldset>
     <fieldset class="look"><label><input type="checkbox" name="watched"${c.watched && c.mode !== 'itself' ? ' checked' : ''}><span>Have the Observer watch it all the same<small>So that movement or sound on it can set off the alarm or a message.</small></span></label></fieldset>
     ${others.length ? `<fieldset class="more"><legend>When something happens on camera ${esc(n)}, also record</legend><div class="ticks">${others.map(x => {
       const no = x.also.length > 0;
@@ -297,6 +300,7 @@ function whenToRecord(n) {
   const how = () => f.querySelector('[name=how]:checked').value, also = () => [...f.querySelectorAll('[name=also]:checked')].map(i => Number(i.value));
   const fit = () => {
     const h = how();
+    f.querySelector('.on').hidden = f.querySelector('[name=after]').disabled = h === 'always' || h === 'never';
     f.querySelector('.look').hidden = h === 'itself' || also().length > 0;
     const more = f.querySelector('.more'); if (more) more.hidden = h === 'with';
   };
@@ -305,6 +309,7 @@ function whenToRecord(n) {
     e.preventDefault();
     const h = how(), say = $('recSay'); say.textContent = 'Saving…'; f.querySelector('.p').disabled = true;
     await act({do: 'record', camera: n, how: h, with: h === 'with' ? Number(f.querySelector('select').value) : undefined,
+      after: h === 'itself' || h === 'with' ? Number(f.querySelector('[name=after]').value) : undefined,
       watched: h !== 'itself' && f.querySelector('[name=watched]').checked, also: h === 'with' ? [] : also()});
     if (failed) { say.textContent = `Not saved: ${failed.why}.`; f.querySelector('.p').disabled = false; }
   };

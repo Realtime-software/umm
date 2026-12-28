@@ -66,6 +66,8 @@ CHESS = _py('chess', 'python-chess', 'the chess rules and engines')
 WHISPER = Need('setup', 'whisper', 'faster-whisper', 'turning speech into text '
                '(runumm setup whisper)')
 
+CAMERA = Need('setup', 'camera', 'av', 'cameras, microphones and video (runumm setup camera)')
+
 # The agents shipped with UMM, by module
 NEEDS: Dict[str, List[Need]] = {
     'umm.modules.speaker':          [SPEECH, PLAYER],
@@ -74,7 +76,10 @@ NEEDS: Dict[str, List[Need]] = {
     'examples.chess.engine_agent':  [CHESS],
     'examples.chess.playback':      [CHESS],
     'media.radio.transcriber':   [WHISPER],
-    'media.radio.mic':           [WHISPER],
+    'media.radio.mic':           [CAMERA],
+    'media.camera.camera':       [CAMERA],
+    'media.camera.observer':     [CAMERA],
+    'media.video.video':         [CAMERA],
     'examples/tankLevel/pump.rb':   [Need('program', 'ruby', 'ruby', 'running the Ruby pump',
                                           names=(('winget', 'RubyInstallerTeam.Ruby.3.3'),),
                                           url='https://www.ruby-lang.org')],

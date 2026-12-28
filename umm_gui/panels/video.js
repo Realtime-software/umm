@@ -3,6 +3,7 @@
    tab, or its web page).  Fields are named by the meta words in
    media/video/video.conf. */
 (() => {
+  const num = (value, otherwise) => value == null ? otherwise : value;
   const META = {index: 4, state: 1112, file: 1131, position: 1209, length: 1210};
   const WIDTHS = [320, 640, 960, 1280, 1920];
   const clock = ms => { const s = Math.max(0, Math.floor(ms / 1000)), h = Math.floor(s / 3600);
@@ -74,10 +75,10 @@
         + `Int[index] ${f('#vn').value} Bool[loop] ${f('#vl').value}`;
       const keep = () => { f('.keep').textContent = `[startup.video]\n${line()}`; };
       function fill() {
-        const w = String(settings.width ?? 1280);
+        const w = String(num(settings.width, 1280));
         if (![...f('#vw').options].some(o => o.value === w)) f('#vw').append(new Option(w, w));
-        f('#vw').value = w; f('#vb').value = settings.bitrate ?? 2500;
-        f('#vn').value = settings.index ?? 1; f('#vl').value = String(!!settings.loop); keep();
+        f('#vw').value = w; f('#vb').value = num(settings.bitrate, 2500);
+        f('#vn').value = num(settings.index, 1); f('#vl').value = String(!!settings.loop); keep();
       }
       set.addEventListener('input', keep); set.addEventListener('change', keep);
       f('.save').onclick = async () => ctx.result(f('.res'), await ctx.send(line()));

@@ -34,6 +34,8 @@ from umm.cli import standard_parser, parse_standard, apply_permanent
 from media.camera.common import MT_REC_VIEWER
 from media.camera.recordings import Recordings, NotThere, PAGE
 
+COMPAT = Path(__file__).resolve().parents[2] / 'umm_gui' / 'compat.js'
+
 
 def handler(rec: Recordings):
     """What answers a browser, from these recordings."""
@@ -74,8 +76,10 @@ def handler(rec: Recordings):
             try:
                 if url.path == '/':
                     self.reply(PAGE.encode(), 'text/html; charset=utf-8')
+                elif url.path == '/compat.js':       # for older browsers
+                    self.reply(COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
                 elif url.path == '/recordings.json':
-                    self.reply(json.dumps(rec.list()).encode(), 'application/json')
+                    self.reply(json.dumps(rec.list(known='known' in query)).encode(), 'application/json')
                 elif url.path == '/recording.json':
                     self.reply(json.dumps(rec.info(key)).encode(), 'application/json')
                 elif url.path == '/recording/init':

@@ -70,6 +70,7 @@ from pathlib import Path
 from typing import Dict, List, Optional
 
 from . import ed25519
+from .kdf import scrypt
 
 # Meta words on the Raw TLVs that carry the exchange
 META_CHALLENGE = 0x55430001          # 'UC' 1: in INIT, from umm_link
@@ -372,9 +373,7 @@ def password_seed(password: str, salt: bytes, name: str) -> bytes:
     """The Ed25519 seed for a password identity (scrypt; ~0.1-0.3 s)."""
     import unicodedata
     pw = unicodedata.normalize('NFC', password).encode('utf-8')
-    return hashlib.scrypt(pw, salt=b'UMM-PW\x00' + salt + name.encode('utf-8'),
-                          n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, maxmem=64 * 1024 * 1024,
-                          dklen=32)
+    return scrypt(pw, b'UMM-PW\x00' + salt + name.encode('utf-8'), SCRYPT_N, SCRYPT_R, SCRYPT_P)
 
 
 def password_identity(path, name: str, password: str, tier: str = 'authenticated',

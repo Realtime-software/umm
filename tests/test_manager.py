@@ -937,7 +937,7 @@ foreground = true
         code, r = self.req('POST', '/api/console-password', {'password': 'a good long one'})
         self.assertEqual(r['code'], 0, r)
         text = self.local().read_text()
-        self.assertIn('console_password = scrypt:', text)
+        self.assertRegex(text, 'console_password = (scrypt|pbkdf2):')
         self.assertNotIn('a good long one', text)
         self.assertNotIn('a good long one', ' '.join(r['lines']))
         st = self.req('GET', '/api/status')[1]
@@ -1129,6 +1129,27 @@ foreground = true
             self.assertEqual(self.req('POST', '/api/window-offer', {'answer': 'no'})[0], 200)
             self.assertFalse(rn.manager_info()['offer_window'])
         umm_manager.save_prefs(window_offer=None)
+
+    def test_opened_again_while_in_the_browser(self):
+        rn = mock.Mock(folder=Path(__file__).resolve().parent)
+        for ready, chosen, window in ((True, False, True), (False, False, False), (True, True, False)):
+            with mock.patch.object(umm_manager, 'venv_python', return_value=Path(sys.executable)), \
+                    mock.patch.object(umm_manager, 'window_ready', return_value=ready), \
+                    mock.patch.dict(umm_manager.BROWSER_CHOSEN, {'yes': chosen}), \
+                    mock.patch.object(umm_manager, 'reopen_in_window') as move, \
+                    mock.patch.object(umm_manager, 'open_in_browser') as page:
+                umm_manager.opened_again(rn, 'http://x', 'surveillance')
+            self.assertEqual((move.called, page.called), (window, not window))
+            if window:
+                move.assert_called_with(rn, 'surveillance')
+
+    def test_ready_made_window_packages(self):
+        mac = umm_manager.window_packages('darwin')
+        self.assertEqual(mac[-1], 'pywebview')
+        self.assertIn('pyobjc-core', mac[0].split('=')[1].split(','))
+        self.assertTrue(mac[0].startswith('--only-binary='))
+        for other in ('linux', 'win32'):
+            self.assertEqual(umm_manager.window_packages(other), ['pywebview'])
 
     def test_linux_window_needs_webkit(self):
         from unittest import mock

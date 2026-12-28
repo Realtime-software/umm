@@ -924,7 +924,11 @@ class Config:
                         out.append(f"WARN   [agent.{a.name}] open_bridges = no: the bridge starts "
                                    f"only with --identity-b NAME (a Restricted far router)")
         if self.console_password:
-            from umm.core.console_password import valid
+            from umm.core.console_password import valid, checkable
+            if valid(self.console_password) and not checkable(self.console_password):
+                out.append("WARN   console_password was set by another Python, and this one cannot "
+                           "check it, so nobody can unlock the console from another machine: "
+                           "set it again with 'runumm console-password'")
             if not valid(self.console_password):
                 out.append("ERROR  console_password in [settings] is not a console password "
                            "hash: set it with 'runumm console-password'")
@@ -3734,7 +3738,7 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     choose: which agents this machine has, on or off.
     record: when a camera is recorded: itself (when something happens on it),
     with CAMERA (when something happens on that one), always or never; then
-    watched, to have the Observer watch it all the same, and also CAMERA ...
+    after SECONDS, how long it goes on once it is quiet; watched, to have the Observer watch it all the same, and also CAMERA ...
     (or none), those recorded with it.
     forget: a camera that is no longer there.  controls: a CameraControl for
     each camera that has none, and those there are are remembered.  watch: for the UMM
@@ -3968,7 +3972,7 @@ def _remember_cameras(cfg: Config, rep: dict) -> bool:
 
 def _surveillance_record(cfg: Config, words: List[str]) -> int:
     """runumm surveillance record CAMERA itself | with CAMERA | always | never
-    [watched] [also CAMERA ... | also none]."""
+    [after SECONDS] [watched] [also CAMERA ... | also none]."""
     low = [w.lower() for w in words]
     also = None
     if 'also' in low:
@@ -3977,13 +3981,18 @@ def _surveillance_record(cfg: Config, words: List[str]) -> int:
         also = [] if also == ['none'] else also or ['?']
     watch = low[-1:] == ['watched']
     low = low[:-1] if watch else low
+    after = None                              # not said: as it is
+    if 'after' in low:
+        i = low.index('after')
+        after, low = ' '.join(low[i + 1:]), low[:i]
     number, how = low[:1], low[1:2]
     with_ = low[2:]
     if not (number and number[0].isdigit() and how and how[0] in ('itself', 'with', 'always', 'never')
             and (len(with_) == 1 and with_[0].isdigit() if how == ['with'] else not with_)
+            and (after is None or after.isdigit() and int(after) <= 86400 and how[0] in ('itself', 'with'))
             and (also is None or all(w.isdigit() for w in also))):
         err("runumm surveillance record CAMERA itself, with CAMERA, always or never "
-            "[watched] [also CAMERA ... or none]")
+            "[after SECONDS] [watched] [also CAMERA ... or none]")
         return 2
     n, how = int(number[0]), how[0]
     source = int(with_[0]) if with_ else None
@@ -4039,8 +4048,8 @@ def _surveillance_record(cfg: Config, words: List[str]) -> int:
             new['cause'] = {'always': 'always', 'never': 'off'}[mode]
         elif now.get('cause') in ('always', 'off'):
             new['cause'] = 'both'
-        if new['with'] != now.get('with'):
-            new['area'] = ''                      # that was another camera's
+        if x == n and after is not None:
+            new['after'] = str(int(after))
         if new != now:
             messages.append(f"{a.agent_type},105 " + ' '.join(quoted(k, new[k]) for k in new if new[k] != now.get(k)))
         drop, others = set(), []
@@ -4060,6 +4069,8 @@ def _surveillance_record(cfg: Config, words: List[str]) -> int:
     text = _with_setting(text, 'unwatched', ' '.join(map(str, sorted(out))) or None, SURVEILLANCE)
     said = {'itself': 'when something happens on it', 'with': f'when something happens on camera {source}',
             'always': 'always', 'never': 'never'}[how]
+    if after is not None:
+        said += f', and for {int(after)} seconds more'
     if _write_local_checked(cfg, text, f"Camera {n} is recorded {said}"
                             + (f"; camera{'s' * (len(followers) > 1)} {' and '.join(map(str, sorted(followers)))} with it" if followers else '')):
         return 1
@@ -5321,6 +5332,99 @@ def _older_python_package(version) -> Optional[str]:
     return None
 
 
+def _can_import(python: str, *modules: str) -> bool:
+    """Really import them: one made for a newer system or processor is found,
+    and fails only then."""
+    try:
+        return subprocess.run([python, '-c', 'import ' + ', '.join(modules)],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                              timeout=120).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _setup_camera(cfg: Config, yes: bool, check: bool) -> int:
+    """runumm setup camera (and setup all): PyAV and numpy, for the camera,
+    observer, microphone and video agents, in the Python that Whisper uses
+    too.  pip picks the newest that is ready-made for this system: on macOS
+    10.13 that is PyAV 13.  0 done, 1 failed, WHISPER_DECLINED."""
+    head("Cameras, microphones and video")
+    agent = cfg.agents.get(CAMERA_AGENT)
+    current = (agent.python if agent and agent.python else cfg.python) or sys.executable
+    venv, vpy = _whisper_home(), _whisper_venv_python()
+    for python in (current, str(vpy)):
+        if (os.sep not in python or Path(python).exists()) and _can_import(python, 'av', 'numpy'):
+            ok(f"PyAV and numpy are installed ({python})")
+            return 0
+    print("  PyAV and numpy are not installed: about 100 MB.")
+    print(f"  They go in {venv}, outside the project, so new releases use them too.")
+    if check:
+        return 1
+    if vpy.exists():
+        path = str(vpy)
+    else:
+        # one Whisper can use as well, if there is one: it lags the newest
+        lo, hi = WHISPER_PYTHON
+        names = [current, sys.executable] + [f"python{hi[0]}.{m}" for m in range(hi[1], lo[1] - 1, -1)]
+        if sys.platform == 'darwin':
+            names += _apple_python()
+        found = []
+        for n in names:
+            p = n if os.sep in n else _which(n)
+            v = _python_version(p) if p else None
+            if v and tuple(v[:2]) >= lo:
+                found.append((p, tuple(v[:2])))
+        path = next((p for p, v in found if v <= hi), found[0][0] if found else None)
+        if path is None:
+            err(f"They need Python {lo[0]}.{lo[1]} or newer: install one, then run this again")
+            return 1
+    if not _ask("Install PyAV and numpy there?", True, yes):
+        return WHISPER_DECLINED
+    if not _make_whisper_venv(path, venv, vpy):
+        return 1
+    # ready-made ones only: building PyAV needs FFmpeg and a compiler, and
+    # pip would rather build the newest than take an older one that is ready
+    r = subprocess.run([str(vpy), '-m', 'pip', 'install', '--only-binary=av,numpy', 'av', 'numpy'])
+    if r.returncode != 0 or not _can_import(str(vpy), 'av', 'numpy'):
+        v = '.'.join(map(str, (_python_version(str(vpy)) or ())[:2]))
+        err(f"PyAV or numpy is not ready-made for Python {v} on this system")
+        info(f"Try another Python (3.13 has them for macOS 10.13 and later): install it, "
+             f"delete {venv}, then run this again")
+        return 1
+    ok(f"The camera, observer, microphone and video agents will run with {vpy}")
+    return 0
+
+
+def _apple_python() -> List[str]:
+    """The Python in Xcode or its command line tools, when one is installed:
+    an old one from python.org may come before it on the PATH.  Asked for as
+    /usr/bin/python3 it would offer to install them if they are not there."""
+    try:
+        r = subprocess.run(['xcode-select', '-p'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    path = Path((r.stdout or b'').decode('utf-8', 'replace').strip() or '/nowhere') / 'usr/bin/python3'
+    return [str(path)] if path.exists() else []
+
+
+def _make_whisper_venv(path: str, venv: Path, vpy: Path) -> bool:
+    """The virtual environment, if it is not there yet."""
+    fresh = not vpy.exists()
+    if fresh or not _has_module(str(vpy), 'pip'):
+        if not _venv_support(path, sys.stdin.isatty()):
+            return False
+        venv.parent.mkdir(parents=True, exist_ok=True)
+        r = subprocess.run([path, '-m', 'venv', str(venv)])
+        if r.returncode != 0 or not vpy.exists() or not _has_module(str(vpy), 'pip'):
+            err("Could not make the virtual environment")
+            if fresh:
+                shutil.rmtree(venv, ignore_errors=True)
+            if sys.platform.startswith('linux'):
+                info("Install venv support with:  sudo apt-get install python3-venv")
+            return False
+    return True
+
+
 def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     """runumm setup whisper (and setup all): faster-whisper for the radio
     transcriber, in a virtual environment of its own outside the project,
@@ -5347,6 +5451,11 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     print(f"  150 MB) is downloaded the first time the transcriber starts.")
     print(f"  It goes in {venv}, outside the project, so new releases use it too.")
     if check:
+        return 1
+    there = _python_version(str(vpy)) if vpy.exists() else None     # setup camera made it
+    if there and not lo <= tuple(there[:2]) <= hi:
+        err(f"{venv} has Python {'.'.join(map(str, there))}, which faster-whisper is not made for: "
+            f"delete it, install Python {hi[0]}.{hi[1]}, then run setup camera and this again")
         return 1
     # a Python it can be installed for: the transcriber's own, or one on the PATH
     names = [current, sys.executable] + [f"python{hi[0]}.{m}" for m in range(hi[1], lo[1] - 1, -1)]
@@ -5385,19 +5494,8 @@ def _setup_whisper(cfg: Config, yes: bool, check: bool) -> int:
     if not _ask(f"Make {venv} with Python {'.'.join(map(str, v))} and install "
                 f"faster-whisper into it (about 100 MB)?", True, yes):
         return WHISPER_DECLINED
-    fresh = not vpy.exists()
-    if fresh or not _has_module(str(vpy), 'pip'):
-        if not _venv_support(path, sys.stdin.isatty()):
-            return 1
-        venv.parent.mkdir(parents=True, exist_ok=True)
-        r = subprocess.run([path, '-m', 'venv', str(venv)])
-        if r.returncode != 0 or not vpy.exists() or not _has_module(str(vpy), 'pip'):
-            err("Could not make the virtual environment")
-            if fresh:
-                shutil.rmtree(venv, ignore_errors=True)
-            if sys.platform.startswith('linux'):
-                info("Install venv support with:  sudo apt-get install python3-venv")
-            return 1
+    if not _make_whisper_venv(path, venv, vpy):
+        return 1
     r = subprocess.run([str(vpy), '-m', 'pip', 'install', 'faster-whisper'])
     if r.returncode != 0 or not _has_module(str(vpy), 'faster_whisper'):
         err("pip could not install faster-whisper")
@@ -5433,7 +5531,8 @@ def _find_gaps(cfg: Config, agents: List[AgentDef]) -> list:
             else:                                   # setup whisper
                 python, k = '', (n.key(), '')
                 if k not in checked:
-                    checked[k] = _has_module(a.python or _whisper_python(cfg), 'faster_whisper')
+                    checked[k] = _has_module(a.python or cfg.python, 'av') if n.name == 'camera' else \
+                        _has_module(a.python or _whisper_python(cfg), 'faster_whisper')
             if not checked[k]:
                 gaps.setdefault(k, Gap(n, python)).agents.append(a.name)
     return list(gaps.values())
@@ -5501,10 +5600,14 @@ def _install_gaps(cfg: Config, gaps: list, ask: bool) -> bool:
     for n in manual:
         warn(hand(n))
         done = False
-    # Whisper, by setup whisper
-    if any(g.need.kind == 'setup' for g in gaps):
-        if _setup_whisper(cfg, True, False) != 0:
+    # PyAV by setup camera, Whisper by setup whisper
+    for name in sorted({g.need.name for g in gaps if g.need.kind == 'setup'}):
+        if (_setup_camera if name == 'camera' else _setup_whisper)(cfg, True, False) != 0:
             done = False
+        for g in gaps:                            # the ones about to start use it
+            if g.need.name == name and _whisper_venv_python().exists():
+                for a in g.agents:
+                    cfg.agents[a].python = cfg.agents[a].python or str(_whisper_venv_python())
     return done
 
 
@@ -5630,8 +5733,8 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     # (install what is missing, build what is not built, rebuild nothing):
     # for the UMM Manager, which has no terminal to ask in
     defaults = '--defaults' in extra and not yes
-    if target == 'whisper':
-        r = _setup_whisper(cfg, yes, '--check' in extra)
+    if target in ('whisper', 'camera'):
+        r = (_setup_whisper if target == 'whisper' else _setup_camera)(cfg, yes, '--check' in extra)
         return 0 if r == WHISPER_DECLINED else r
     every = target == 'all'
     if check:
@@ -5754,10 +5857,17 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
     if not every:
         print("  (runumm setup all installs the optional ones too)")
     if every:
+        if _setup_camera(cfg, all_yes, check) == 1 and not check:
+            problems += 1
         # Whisper is in setup all too: its own section, as it has its own Python
         if _setup_whisper(cfg, all_yes, check) == 1 and not check:
             problems += 1
     else:
+        agent = cfg.agents.get(CAMERA_AGENT)
+        camera = _has_module((agent.python if agent else None) or cfg.python, 'av')
+        print(f"  {'av (PyAV)':<24} {GREEN if camera else ''}"
+              f"{'installed' if camera else 'not installed':<14}{RESET}  for cameras, microphones and video"
+              + ('' if camera else ': runumm setup all, or setup camera'))
         whisper = _has_module(_whisper_python(cfg), 'faster_whisper')
         print(f"  {'faster-whisper':<24} {GREEN if whisper else ''}"
               f"{'installed' if whisper else 'not installed':<14}{RESET}  for the radio transcriber"
@@ -6451,7 +6561,7 @@ def cmd_console_password(cfg: Config, target: Optional[str], extra: Optional[Lis
             err(f"Give at least {MIN_LENGTH} characters: nothing changed")
             return 1
         local = _set_local_setting(cfg, 'console_password', make_hash(pw))
-        ok(f"Console password set (a scrypt hash in {local.name})")
+        ok(f"Console password set (only its hash is kept, in {local.name})")
     if cfg.mode != 'open':
         info("It is used in Open mode only; Restricted mode uses the console login")
     router = next((a for a in cfg.agents.values() if a.is_router), None)
@@ -6791,6 +6901,8 @@ Commands:
                       without asking; check = report only.  On Linux the
                       system packages it needs go in one install (one sudo);
                       --window adds the UMM Manager's own window
+  setup camera        What cameras, microphones and video need (PyAV, numpy), in
+                      a Python of its own; for an older Mac or PC too
   setup whisper       Whisper for the radio transcriber, in a Python of its own
                       (setup all installs it too)
   needs [target]      What the agents need (Python packages, programs such as

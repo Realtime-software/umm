@@ -53,7 +53,7 @@
   /* scanline overlay — the house texture */
   body::before {
     content: '';
-    position: fixed; inset: 0;
+    position: fixed; top:0;right:0;bottom:0;left:0;
     background: repeating-linear-gradient(
       0deg, transparent, transparent 2px,
       rgba(0,0,0,.15) 2px, rgba(0,0,0,.15) 4px
@@ -243,8 +243,8 @@ function onMsg(d) {
     const text = getTlv(d, T.CHAR);
     const n    = getTlv(d, T.INT, META.COUNT);
     log(`<span class="name">${esc(d.mtype_name)},${esc(d.subtype_name)}</span> ` +
-        `#${esc(n ?? '?')} from ${esc(d.origin)} — ` +
-        `<span class="tlv">${esc(text ?? '')}</span>`);
+        `#${esc(n == null ? '?' : n)} from ${esc(d.origin)} — ` +
+        `<span class="tlv">${esc(text == null ? '' : text)}</span>`);
   }
   /* else if (d.mtype === ...) { ... }  — one branch per message      */
 }
