@@ -210,10 +210,35 @@ UMM Manager Guide, section 1.4, has the details.
   both, and again when it is back: the new camera-down (mtype 5521), part of
   surveillance and off until you choose. It waits 30 seconds first, and says
   nothing about a camera you stopped.
+- A camera that has hung is said to be: "the camera is not answering, after 3
+  tries. Unplug it, wait a few seconds and plug it in again". It only said that
+  it was starting.
+- Two surveillance computers, each with cameras of its own, can each keep the
+  other's recordings, so if one stops or is stolen the other has them: A second
+  computer in UMM Surveillance, or runumm surveillance other ADDRESS, on both.
+  Each can tell you, or sound an alarm, when the other stops answering (the
+  new OtherDown, mtype 5524, off until you choose).
+- A bridge says when its connection to the far router goes, and when it is
+  back: LinkLost (11,109) and LinkBack (11,110), which any agent can act on.
 - New: runumm setup camera installs just what cameras, microphones and video
   need (PyAV and numpy), without Whisper, and starting one of them offers to.
   It takes the newest that is ready-made for the system, so an older Mac can
   be used: Intel, macOS 10.13 or later, with Python 3.13.
+- The first time you turn surveillance on in UMM Surveillance, it offers to
+  install what the cameras need, then turns it on: nothing to set up first.
+  The same in a terminal: runumm surveillance setup.
+- Phone messages, email and feeds work with the Python from python.org on a
+  Mac, which comes without the certificates secure connections need.
+- A new guide in the manuals: Turn an Old Computer into a Security Camera,
+  for a Mac, a Raspberry Pi or a Linux PC.
+- On Linux, that first install asks for the password once, in a terminal,
+  and then turns surveillance on by itself. Start by itself says so when the
+  camera could not be used with nobody logged in, and what to type.
+- On Ubuntu and Debian, UMM's own window could not play a camera's H.264
+  video. That first install now adds what it needs (gstreamer1.0-libav and
+  gstreamer1.0-plugins-bad), and the viewer says so if it is missing.
+- runumm setup clears macOS's download mark from UMM Surveillance as well,
+  and no longer makes a Mac without Apple's developer tools offer them.
 - Surveillance can start by itself when the computer does, so it comes back
   after a power cut: tick it in UMM Surveillance, or runumm surveillance
   autostart on. On a Mac and Windows that is after login, on Linux at boot.

@@ -372,6 +372,8 @@ def main(argv=None) -> None:
                    help='the settings file: recipients, mail account, service keys '
                         '(default notify.local.conf)')
     args = parse_standard(p, argv)
+    from umm.tools.certs import use_certificates
+    use_certificates()
     settings = Settings(Path(args.config))
     for problem in settings.problems:
         print(f"[NOTIFY] {problem}", flush=True)

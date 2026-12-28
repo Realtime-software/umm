@@ -105,6 +105,67 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(self.command('', ['choose'])[0], 2)
         self.assertEqual(self.command('', ['choose', 'telescope'])[0], 2)
 
+    def test_another_computer(self):
+        on = '[surveillance]\non = yes\n'
+        two = {'surveillance-bridge', 'other-down'}
+        cfg = self.read(on + 'other = 192.0.2.9\n')
+        self.assertEqual(self.ours(cfg), GROUP | two)
+        self.assertLessEqual(two, {a.name for a in cfg.get_auto()})
+        for needs in (True, False):
+            with mock.patch.object(umm_ctl, '_lan_needs_terminal', lambda: needs):
+                cfg = self.read(on + 'other = 192.0.2.9\n')
+                self.assertEqual(cfg.agents['surveillance-bridge'].start_from, 'terminal' if needs else '')
+        self.assertEqual(umm_ctl._bridge_target(cfg, cfg.agents['surveillance-bridge']), '192.0.2.9:5300')
+        self.assertFalse([i for i in cfg.validate() if i.startswith('ERROR')])
+        self.assertEqual(self.ours(self.read(on + 'agents = camera\nother = attic.local:5310\n')), {'camera'} | two)
+        # not on one that is joined to another, nor with an address that is none
+        self.assertEqual(self.ours(self.read('[settings]\nrouter = 192.0.2.7\n' + on + 'other = 192.0.2.9\n')), {'camera'})
+        for bad in ('-x', 'a b', 'mini:0', 'mini:99999', 'http://mini'):
+            cfg = self.read(on + f'other = {bad}\n')
+            self.assertEqual(self.ours(cfg), GROUP, bad)
+            self.assertTrue(any('other' in i for i in cfg.validate() if i.startswith('ERROR')), bad)
+
+    def test_set_up_another_computer(self):
+        on = '[surveillance]\non = yes\n'
+        two = {'surveillance-bridge', 'other-down'}
+        with mock.patch.object(umm_ctl, '_other_cameras', lambda cfg: {'cameras': [5], 'name': 'attic', 'itself': False}):
+            code, text, cfg, stopped, started = self.command(on, ['other', '192.0.2.9'])
+            self.assertEqual((code, stopped, started), (0, [], two))
+            self.assertEqual(cfg.surveillance_other, '192.0.2.9')
+            code, _, cfg, stopped, started = self.command(text, ['other', '192.0.2.10'])
+            self.assertEqual((code, stopped, started), (0, ['surveillance-bridge'], two))
+            code, last, cfg, stopped, started = self.command(text, ['other', 'off'])
+            self.assertEqual((code, set(stopped), started, self.ours(cfg)), (0, two, set(), GROUP))
+            self.assertNotIn('other', last)
+            self.assertEqual(self.command('', ['other', '192.0.2.9'])[4], set())      # it is off: only said
+            self.assertEqual(self.command('', ['other', 'a b'])[0], 2)
+            self.assertEqual(self.command('[settings]\nrouter = 192.0.2.7\n', ['other', '192.0.2.9'])[0], 1)
+        with mock.patch.object(umm_ctl, '_other_cameras', lambda cfg: {'cameras': [], 'name': '', 'itself': True}):
+            self.assertEqual(self.command(on, ['other', '192.0.2.9'])[:2], (1, on))
+
+    def test_the_report_on_another_computer(self):
+        cfg = self.read('[surveillance]\non = yes\nother = attic\n')
+
+        def report(link, there=(5, 6)):
+            rep = {'ok': True, 'router': True, 'problems': [], 'recordings': None,
+                   'cameras': [{'camera': 1, 'problems': [], 'notes': [], 'name': 'C', 'node': '', 'mode': 'itself',
+                                'for': [], 'with': None, 'sound': False, 'recording': False}]}
+            umm_ctl._other_seen.update(of=None)
+            with mock.patch.object(umm_ctl, '_other_cameras', lambda c: {'cameras': list(there), 'name': 'attic'}):
+                umm_ctl._other_report(cfg, rep, link)
+            return rep
+        up = {'sides': {'B': {'connected': True}}, 'down_since': None}
+        rep = report(up)
+        self.assertEqual((rep['ok'], rep['other']['cameras'], rep['problems']), (True, [5, 6], []))
+        self.assertIn(('ok', 'The other computer (attic) answers, and its recordings are kept here too: cameras 5, 6'),
+                      S.lines(rep))
+        rep = report(up, (1, 5))
+        self.assertFalse(rep['ok'])
+        self.assertIn('has camera 1 too', rep['problems'][0])
+        rep = report({'sides': {'B': {'connected': False, 'error': 'No route to host'}}, 'down_since': 1798000000})
+        self.assertRegex(rep['problems'][0], r'has not answered since \d\d:\d\d: No route to host\. This one goes on')
+        self.assertIn('SurveillanceBridge does not answer', report(None)['problems'][0])
+
     def test_a_control_for_each_camera(self):
         on = '[surveillance]\non = yes\n'
         rep = {'mtypes': [5526], 'cameras': [
@@ -210,6 +271,63 @@ class SettingsTest(unittest.TestCase):
             self.assertEqual(sent.call_args[0][1], ['Observer,Expect Int[index] 3 Bool[on] false'])
             self.assertEqual(cfg.cameras_expected, [1])
         self.assertTrue(any('camera numbers' in i for i in self.read('[surveillance]\ncameras = one\n').validate()))
+
+    def test_what_has_to_be_installed(self):
+        said = []
+        cfg = self.read('[settings]\npython = python3\n')
+        gap = mock.Mock()
+        gap.need.purpose = 'cameras (runumm setup camera)'
+        gap.need.kind = 'setup'
+        for web, gaps, missing in ((True, [], []), (False, [gap], ['the web console and the camera viewer', 'cameras']),
+                                   (True, [gap], ['cameras'])):
+            with mock.patch.object(umm_ctl, '_has_module', return_value=web), \
+                    mock.patch.object(umm_ctl, '_find_gaps', return_value=gaps), \
+                    mock.patch.object(umm_ctl, 'print_json', said.append):
+                code = umm_ctl._surveillance_setup(cfg, ['check'], True)
+            self.assertEqual((code, said[-1]['missing']), (1 if missing else 0, missing))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(umm_ctl._surveillance_setup(cfg, ['wrong']), 2)
+
+    def test_linux_system_packages(self):
+        cfg = self.read('[settings]\npython = python3\n')
+        camera, speech = mock.Mock(), mock.Mock()
+        camera.need.kind, camera.need.name = 'setup', 'camera'
+        speech.need.kind, speech.need.package_for = 'program', lambda inst: 'espeak-ng'
+        from umm.tools import needs
+        import umm_manager
+        apt = mock.Mock(sudo=True)
+        apt.name = 'apt'
+
+        def go(gaps, web, window, venv=False, webkit=False, system='linux', video=True):
+            with mock.patch.object(umm_ctl.sys, 'platform', system), \
+                    mock.patch.object(needs, 'installer', return_value=apt), \
+                    mock.patch.object(umm_ctl, 'UMM_ROOT', Path('/nowhere')), \
+                    mock.patch.object(umm_ctl, '_whisper_venv_python', return_value=Path('/nowhere/python')), \
+                    mock.patch.object(umm_ctl, '_needs_venv_support', return_value=not venv), \
+                    mock.patch.object(umm_manager, 'has_display', return_value=True), \
+                    mock.patch.object(umm_manager, 'load_prefs', return_value={}), \
+                    mock.patch.object(needs, 'has_window_video', return_value=video), \
+                    mock.patch.object(umm_manager, 'has_webkit', return_value=webkit):
+                return umm_ctl._surveillance_packages(cfg, gaps, web, window)
+        self.assertEqual(go([camera, speech], True, False), ['python3-venv', 'espeak-ng'])
+        self.assertEqual(go([camera, speech], True, True, venv=True)[0], 'espeak-ng')
+        self.assertIn('gir1.2-webkit2-4.1', go([], False, True, venv=True))
+        self.assertEqual(go([camera], True, True, venv=True, webkit=True), [])
+        self.assertEqual(go([camera, speech], True, True, system='darwin'), [])
+        # Ubuntu: a window, that plays no H.264
+        self.assertEqual(go([], False, False, venv=True, webkit=True, video=False),
+                         ['gstreamer1.0-libav', 'gstreamer1.0-plugins-bad'])
+        self.assertEqual(go([], False, False, venv=True, video=False), [])         # only a browser
+
+    def test_whether_the_window_plays_video(self):
+        from umm.tools.needs import has_window_video
+        with tempfile.TemporaryDirectory() as d:
+            lib = Path(d, 'usr/lib/aarch64-linux-gnu/gstreamer-1.0')
+            lib.mkdir(parents=True)
+            (lib / 'libgstvideoparsersbad.so').touch()
+            self.assertFalse(has_window_video(d))
+            (lib / 'libgstlibav.so').touch()
+            self.assertTrue(has_window_video(d))
 
     def test_a_name_that_is_no_agent(self):
         cfg = self.read('[surveillance]\nagents = camera telescope\non = yes\n')

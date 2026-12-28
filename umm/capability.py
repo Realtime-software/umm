@@ -910,6 +910,12 @@ BRIDGE_CAPABILITY = make_capability(
                                 'have started to cross the bridge.'),
         SubtypeSpec(subtype=107, name='RouterGone', direction='out',
                     description='Int(site) Int(node) — none of its messages for 60s.'),
+        SubtypeSpec(subtype=109, name='LinkLost', direction='out',
+                    description='UTime[start] Char[text] — the connection to the far router '
+                                'has gone: since when, and why. Again each minute until '
+                                'LinkBack.'),
+        SubtypeSpec(subtype=110, name='LinkBack', direction='out',
+                    description='UTime[start] — the far router answers again.'),
     ],
     author = 'Philip Braham',
 )

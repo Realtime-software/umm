@@ -57,6 +57,8 @@ summary{cursor:pointer;font-weight:600}
 .agent input{margin-top:4px;width:16px;height:16px;accent-color:var(--accent)}.agent small{display:block;color:var(--text2);font-size:13px}
 #auto{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 16px}#auto label{display:flex;gap:10px;align-items:flex-start}
 #auto input{margin:4px 0 0;flex:none;width:16px;height:16px;accent-color:var(--accent)}#auto small,#autoSay p{display:block;color:var(--text2);font-size:13px}#autoSay p{margin:6px 0 0 26px}
+#twoAt{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:3px 9px;width:15em;max-width:100%}#twoForm{flex-wrap:wrap;gap:8px}
+#autoSay .note{margin:10px 0 0 26px}#autoSay .note p{margin:0 0 4px;color:var(--text)}#autoSay code{-webkit-user-select:all;user-select:all;align-self:center;font-size:13px;overflow-wrap:anywhere}
 .agent em{font-style:normal;font-size:13px;color:var(--text2);white-space:nowrap}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 'SF Mono',Consolas,monospace;margin:8px 0 0;max-height:220px;overflow:auto;color:var(--text)}
 dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:var(--surface);color:var(--text)}
@@ -86,6 +88,7 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <div class="note ask" id="sure" hidden><p><b>Turn surveillance off on this computer?</b></p>
     <p>Its cameras stop, and nothing is recorded until you turn it on again.</p>
     <div class="row"><button class="btn p" id="yesOff">Turn it off</button><button class="btn" id="noOff">Leave it on</button></div></div>
+  <div class="note ask" id="need" hidden></div>
   <div class="note" id="trouble" hidden></div>
   <section id="rsec"><h2><label for="recs">Recordings</label></h2><select id="recs" hidden></select><button class="btn" id="playRec" hidden>Play</button>
     <p class="empty" id="norecs">Looking&hellip;</p><button class="btn" id="allRecs" hidden>All recordings</button></section>
@@ -93,6 +96,9 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <section><details id="which"><summary>What runs on this computer</summary>
     <p class="empty" style="margin-top:8px" id="whichSay"></p><div id="agents"></div>
     <div class="head" style="margin:12px 0 0"><button class="btn p" id="saveAgents" disabled>Save</button><span class="empty" id="savedSay" role="status"></span></div></details></section>
+  <section id="two" hidden><details id="twoMore"><summary>A second computer <span class="empty" id="twoSay"></span></summary>
+    <p class="empty" style="margin-top:8px">Another computer, with cameras of its own, can keep a copy of everything recorded here, and this one a copy of what is recorded there. If one stops or is stolen, the other goes on, and has what both recorded until then. Number the cameras differently on the two, and do this on both, each with the other&rsquo;s address.</p>
+    <form class="head" style="margin:10px 0 0" id="twoForm"><label for="twoAt">Its address</label><input id="twoAt" placeholder="192.168.1.50" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn p" id="twoSave">Connect</button><button class="btn" type="button" id="twoOff" hidden>Disconnect</button><button class="btn" type="button" id="twoWarn" hidden>If it stops answering&hellip;</button></form></details></section>
   <section id="auto" hidden><label><input type="checkbox" id="autoOn"><span><b>Start by itself when this computer starts</b><small>So surveillance comes back after a power cut. While it is on, the computer doesn&rsquo;t go to sleep.</small></span></label><div id="autoSay"></div></section>
   <footer><span id="closeSay">Closing this window doesn&rsquo;t stop surveillance.</span><button class="btn" id="manager">Open the UMM Manager</button></footer>
 </main>
@@ -126,7 +132,43 @@ async function act(d) {
   try { job = (await api('/api/surveillance', d)).job; shownJob = job.id; } catch (e) { failed = {why: e.message, lines: []}; }
   draw();
 }
-$('power').onclick = () => { if (rep && rep.on) { $('sure').hidden = false; $('noOff').focus(); } else act({do: 'on'}); };
+$('power').onclick = () => { if (rep && rep.on) { $('sure').hidden = false; $('noOff').focus(); } else turnOn(); };
+// the first time, what the cameras need is installed first
+let checking = false, setUp = null;       // setUp: turned on after that, and moved to a window of its own
+async function turnOn() {
+  const box = $('need'); box.hidden = true; failed = null; checking = true; draw();
+  let n = null; try { n = await api('/api/surveillance-needs'); } catch { /* as before: what is wrong is said later */ }
+  checking = false;
+  if (!n || !n.missing.length) return act({do: 'on'});
+  const hand = n.by_hand.length > 0, sudo = n.sudo && !hand;
+  box.innerHTML = `<p><b>${hand ? 'Something has to be installed first' : 'Install what the cameras need?'}</b></p>
+    <p>${hand ? `UMM can\u2019t install this here: ${n.by_hand.map(esc).join(', ')}. Install it, then turn surveillance on again.`
+      : `This is done once. It downloads ${sudo ? 'up to 200' : 'about 100'} MB and can take a few minutes. Then surveillance is turned on.`}${sudo ? ' It opens a terminal window: type this computer\u2019s password there. Nothing shows as you type it.' : ''}</p>
+    <div class="row">${hand ? '' : '<button class="btn p" id="needGo">Install and turn on</button>'}<button class="btn" id="needNo">${hand ? 'Close' : 'Not now'}</button></div>`;
+  box.hidden = false; draw();
+  $('needNo').onclick = () => { box.hidden = true; $('power').focus(); };
+  if (hand) return $('needNo').focus();
+  $('needGo').onclick = () => { if (sudo) return inTerminal(n.missing.some(m => m.includes('own window'))); box.hidden = true; setUp = {window: n.window}; act({do: 'setup', window: n.window}); };
+  $('needGo').focus();
+}
+// a password is needed: installed in a terminal, and turned on when that has finished
+async function inTerminal(video) {
+  const box = $('need'); let r, going = true;
+  try { r = await api('/api/terminal', {surveillance: true}); } catch (e) { r = {opened: false, why: e.message, command: './runumm surveillance setup window'}; }
+  box.innerHTML = `<p><b>${r.opened ? 'Type the password in the terminal window' : 'Type this in a terminal, in the UMM folder'}</b></p>
+    <p>${r.opened ? 'Surveillance is turned on when it has finished. If it says something went wrong, press Stop waiting and try again.' : `<code>${esc(r.command)}</code></p><p>Surveillance is turned on when it has finished.`}</p>
+    <div class="row"><button class="btn" id="needNo">Stop waiting</button></div>`;
+  $('needNo').onclick = () => { going = false; box.hidden = true; $('power').focus(); };
+  $('needNo').focus();
+  let n = null;
+  while (going) {
+    await new Promise(f => setTimeout(f, 5000));
+    try { n = await api('/api/surveillance-needs'); } catch { continue; }
+    if (going && !n.missing.length) { box.hidden = true; setUp = {window: n.can_move}; await act({do: 'on'});
+      if (video && !n.can_move) { box.innerHTML = '<p><b>Now close this window and open UMM Surveillance again</b></p><p>Then it can play the cameras\u2019 video. Closing it doesn\u2019t stop surveillance.</p>'; box.hidden = false; }
+      return; }
+  }
+}
 $('yesOff').onclick = () => act({do: 'off'});
 $('noOff').onclick = () => { $('sure').hidden = true; $('power').focus(); };
 $('manager').onclick = async () => { try { await api('/api/open-manager', {}); } catch (e) { failed = {why: e.message, lines: []}; draw(); } };
@@ -135,10 +177,13 @@ $('manager').onclick = async () => { try { await api('/api/open-manager', {}); }
 function headline() {
   let lamp = '', a = 'Looking…', b = '';
   const cams = rep ? rep.cameras : [], doing = busy() ? job.action : '';
-  if (doing === 'surveillance-on') { lamp = 'wait'; a = 'Turning on…'; b = 'This can take half a minute.'; }
+  if (checking) { lamp = 'wait'; a = 'Checking what is needed…'; }
+  else if (doing === 'surveillance-setup') { lamp = 'wait'; a = 'Installing what the cameras need…'; b = (job.lines.filter(l => l.trim()).pop() || 'This can take a few minutes.').trim().slice(0, 110); }
+  else if (doing === 'surveillance-on') { lamp = 'wait'; a = 'Turning on…'; b = 'This can take half a minute.'; }
   else if (doing === 'surveillance-off') { lamp = 'wait'; a = 'Turning off…'; b = 'A recording that is going on is finished first.'; }
   else if (doing === 'surveillance-record' || doing === 'surveillance-forget') { lamp = 'wait'; a = 'Changing the cameras…'; }
   else if (doing === 'surveillance-controls') { lamp = 'wait'; a = 'Setting up another camera…'; }
+  else if (doing === 'surveillance-other') { lamp = 'wait'; a = 'Setting up the second computer…'; }
   else if (doing === 'surveillance-autostart') { lamp = 'wait'; a = 'Changing how it starts…'; }
   else if (doing) { lamp = 'wait'; a = 'Changing what runs here…'; }
   else if (rep && rep.on && rep.resuming && !rep.ok) { lamp = 'wait'; a = 'Starting…'; b = rep.resuming === 'waiting' ? 'Waiting for your main computer to answer.' : 'This computer has just started. It can take a minute.'; }
@@ -154,7 +199,7 @@ function headline() {
   }
   $('lamp').className = 'lamp ' + lamp; $('s1').textContent = a; if ($('s2').textContent !== b) $('s2').textContent = b;
   const p = $('power'), on = doing === 'surveillance-on' || (doing !== 'surveillance-off' && !!(rep && rep.on));
-  p.setAttribute('aria-checked', on); p.disabled = !rep || busy();
+  p.setAttribute('aria-checked', on); p.disabled = !rep || busy() || checking;
 }
 
 // ── what is wrong that is no one camera's ───────────────────────────────────
@@ -191,13 +236,13 @@ function cameras() {
     if (src && !has) { const f = document.createElement('iframe'); f.title = `Camera ${c.camera}, live`; f.allow = 'autoplay'; f.src = src; pic.prepend(f); }
     if (!src && has) has.remove();
     p.hidden = !!src;
-    const gone = c.state === 'missing';
+    const gone = c.state === 'missing', hung = c.state === 'starting' && c.problems.some(x => x.startsWith('It is not on:'));     // it was tried before
     t.querySelector('.forget').hidden = !gone; t.querySelector('.forget').disabled = busy(); t.querySelector('.set').hidden = gone;
-    p.textContent = gone ? 'This camera is missing. If you have taken it away for good, press Forget it.' : c.state === 'starting' ? 'The camera is starting…' : c.state !== 'on' ? 'The camera is off.'
+    p.textContent = gone ? 'This camera is missing. If you have taken it away for good, press Forget it.' : hung ? 'The camera is not answering.' : c.state === 'starting' ? 'The camera is starting…' : c.state !== 'on' ? 'The camera is off.'
       : 'The live picture is shown on the computer the camera viewer runs on.';
     pic.querySelector('.rec').hidden = !c.recording;
     const bad = c.problems.length > 0, soon = bad && busy() && job.action !== 'surveillance-off';     // give it time
-    t.querySelector('.what .lamp').className = 'lamp ' + (old ? '' : c.state === 'starting' || soon ? 'wait' : bad ? 'bad' : 'ok');
+    t.querySelector('.what .lamp').className = 'lamp ' + (old ? '' : (c.state === 'starting' && !hung) || soon ? 'wait' : bad ? 'bad' : 'ok');
     t.querySelector('.what b').textContent = `Camera ${c.camera}${c.node ? ' on ' + c.node : ''}`;
     const lines = (soon ? '<small>Starting…</small>' : bad ? c.problems.map(x => `<small class="bad">${esc(x)}</small>`).join('')
       : `<small>${doingWhat(c)}${c.sound ? ', with sound' : ''}</small>`) + c.notes.map(x => `<small>Note: ${esc(x)}.</small>`).join('');
@@ -363,19 +408,47 @@ $('agents').onclick = e => { const b = e.target.closest('button'), a = b && rep.
 $('agents').onchange = () => { edited = true; $('savedSay').textContent = picked().length ? '' : 'Choose at least one.'; agents(); };
 $('saveAgents').onclick = async () => { const a = picked(); $('savedSay').textContent = 'Saving…'; await act({do: 'choose', agents: a}); edited = false; };
 
+// ── a second computer ───────────────────────────────────────────────────────
+function two() {
+  const o = rep && rep.other;
+  $('two').hidden = !rep || !rep.router_here; if ($('two').hidden) return;
+  $('twoSay').textContent = !o ? '' : !rep.on ? `(${o.address})` : o.connected
+    ? `(${o.name || o.address} answers${o.cameras.length ? ', with ' + cameras_(o.cameras) : ''})` : `(${o.address} does not answer)`;
+  const at = o ? o.address : '';
+  if ($('twoAt').dataset.of !== at) { $('twoAt').dataset.of = at; $('twoAt').value = at; }
+  $('twoOff').hidden = !o; $('twoWarn').hidden = !o || !rep.on;
+  $('twoSave').disabled = busy() || !$('twoAt').value.trim() || $('twoAt').value.trim() === at; $('twoOff').disabled = busy();
+}
+$('twoAt').oninput = two;
+$('twoForm').onsubmit = e => { e.preventDefault(); if (!$('twoSave').disabled) act({do: 'other', address: $('twoAt').value.trim()}); };
+$('twoOff').onclick = () => act({do: 'other', address: ''});
+$('twoWarn').onclick = () => { const a = rep.agents.find(x => x.name === 'other-down'); if (a) openAgent(a); };
+
 // ── starting by itself ──────────────────────────────────────────────────────
+// what would stop it coming back stands out, with any command on a line of its own
+function autoLine(x, i) {
+  const a = rep.autostart, cmd = /^(.*?): (sudo .+)$/.exec(x);
+  if (!a.on || a.other || i >= a.obstacles.length) return `<p>${esc(x)}</p>`;
+  return `<div class="note ask"><p><b>One more thing to do, or it won\u2019t come back properly</b></p><p>${esc(cmd ? cmd[1] + ':' : x)}</p>`
+    + (cmd ? `<div class="row"><code>${esc(cmd[2])}</code><button class="btn" data-copy>Copy</button></div>` : '') + '</div>';
+}
+$('autoSay').onclick = e => {
+  const b = e.target.closest('[data-copy]'); if (!b) return;
+  getSelection().selectAllChildren(b.previousElementSibling);
+  try { if (document.execCommand('copy')) b.textContent = 'Copied'; } catch (err) { /* it is selected: copy it by hand */ }
+};
 function auto() {
   const a = rep && rep.autostart, say = $('autoSay');
   $('auto').hidden = !a; if (!a) return;
   if (!(busy() && job.action === 'surveillance-autostart')) $('autoOn').checked = a.on;
   $('autoOn').disabled = busy();
   const html = (a.other ? [`Another UMM folder starts by itself now: ${a.other}. Tick this to have this one do so instead.`] : a.obstacles)
-    .concat(a.on ? ['Restart the computer once while you are there, to see that it comes back.'] : []).map(x => `<p>${esc(x)}</p>`).join('');
+    .concat(a.on ? ['Restart the computer once while you are there, to see that it comes back.'] : []).map(autoLine).join('');
   if (say.dataset.html !== html) { say.dataset.html = html; say.innerHTML = html; }
 }
 $('autoOn').onchange = () => act({do: 'autostart', yes: $('autoOn').checked});
 
-function draw() { headline(); trouble(); cameras(); agents(); auto(); }
+function draw() { headline(); trouble(); cameras(); agents(); two(); auto(); }
 
 async function tick() {
   try {
@@ -394,6 +467,15 @@ async function tick() {
       }
       const bad = job.lines.filter(l => /\[ERR|\[ERROR|Not saved|Missing|cannot/i.test(l));
       if (job.code && (bad.length || job.action !== 'surveillance-on')) failed = {why: (bad[0] || 'It did not work').replace(/^\s*\[\w+\]\s*/, ''), lines: job.lines};
+    }
+    if (was && job && !job.running && job.id === shownJob && setUp) {
+      if (job.action === 'surveillance-setup' && !job.code) await act({do: 'on'});
+      else if (job.action === 'surveillance-on' && setUp.window) {
+        setUp = null;
+        try { await api('/api/reopen', {surveillance: true});
+          document.querySelector('main').innerHTML = '<p><b>UMM Surveillance is opening in a window of its own.</b></p><p>You can close this page.</p>';
+          $('s1').textContent = 'Moved to its own window'; $('s2').textContent = ''; $('power').hidden = true; return; } catch { /* it stays here */ }
+      } else setUp = null;
     }
     // a camera with nothing to record it gets a CameraControl, once
     const need = rep && rep.on && !busy() ? rep.cameras.filter(c => (c.no_control || c.new) && !asked.has(c.camera)) : [];

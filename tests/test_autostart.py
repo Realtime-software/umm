@@ -216,5 +216,22 @@ class KeeperTest(unittest.TestCase):
         umm_ctl._keeper_lock(cfg, wait=0).close()
 
 
+@unittest.skipIf(sys.platform == 'win32', 'no groups there')
+class CameraGroupsTest(unittest.TestCase):
+    def test_who_may_use_the_camera_with_nobody_logged_in(self):
+        from umm.tools import autostart
+        members = {'video': ['ann'], 'audio': []}
+
+        def group(name):
+            return mock.Mock(gr_mem=members[name], gr_gid=1)
+        with mock.patch('grp.getgrnam', group), mock.patch('pwd.getpwnam', return_value=mock.Mock(pw_gid=1000)):
+            with mock.patch.object(Path, 'glob', return_value=iter(['/dev/video0'])):
+                self.assertEqual(autostart._camera_groups('ann'), ['audio'])
+            with mock.patch.object(Path, 'glob', return_value=iter(['/dev/video0'])):
+                self.assertEqual(autostart._camera_groups('bob'), ['video', 'audio'])
+            with mock.patch.object(Path, 'glob', return_value=iter([])):
+                self.assertEqual(autostart._camera_groups('bob'), [])
+
+
 if __name__ == '__main__':
     unittest.main()

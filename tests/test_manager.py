@@ -1292,10 +1292,14 @@ foreground = true
     def test_reopen_in_the_window(self):
         called = threading.Event()
         was = umm_manager.REOPEN['do']
-        umm_manager.REOPEN['do'] = lambda rn: called.set()
+        names = []
+        umm_manager.REOPEN['do'] = lambda rn, *name: (names.append(name), called.set())
         try:
-            self.assertEqual(self.req('POST', '/api/reopen', {})[0], 200)
-            self.assertTrue(called.wait(5))
+            for body, name in (({}, ()), ({'surveillance': True}, ('surveillance',))):
+                called.clear()
+                self.assertEqual(self.req('POST', '/api/reopen', body)[0], 200)
+                self.assertTrue(called.wait(5))
+                self.assertEqual(names[-1], name)
         finally:
             umm_manager.REOPEN['do'] = was
 

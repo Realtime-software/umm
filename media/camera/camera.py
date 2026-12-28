@@ -622,6 +622,7 @@ class Camera:
         self.sending = False           # Start asked for frames
         self.again_at = 0.0            # it failed, though it is to be on: when to try again
         self.fails = 0                 # how many times running
+        self.silent = 0                # and how many with no picture at all
         self.source, self.token = None, None
         self.last_source = None        # the camera closed last, maybe still letting go
         self.leaving = []              # (camera closed, when it must have let go)
@@ -645,6 +646,17 @@ class Camera:
         self.outbox.send(mtype=self.mtype, subtype=subtype, tlvs=tlvs, channel=channel)
 
     # ── opening and closing ───────────────────────────────────────────────────
+
+    def silence(self) -> str:
+        """The note on a camera that opens, or is stuck opening, but sends no
+        picture.  It stays through a Start or Settings, which the supervisor
+        sends again when this agent starts itself afresh, until it does."""
+        if not self.silent:
+            return ''
+        said = (f'the camera sent no picture in {OPEN_WAIT:.0f} s' if self.silent == 1 else
+                f'the camera is not answering, after {self.silent} tries')
+        return (f'{said}. Unplug it, wait a few seconds and plug it in again, and check no '
+                'other app is using it')
 
     def want_open(self) -> bool:
         return self.sending or bool(self.snaps)
@@ -689,7 +701,9 @@ class Camera:
         with self.lock:
             if self.mic is None or self.video is None:
                 return
-            first, self.mic_heard, self.mic_at = not self.mic_heard, True, time.time()
+            # its first sound, or its first after a silence that was complained of
+            first = not self.mic_heard or bool(self.mic_note)
+            self.mic_heard, self.mic_at = True, time.time()
             if first:
                 self.mic_note = ''
             self.levels.append((t, level))
@@ -772,6 +786,7 @@ class Camera:
         with self.lock:
             if self.source is None or (token is not None and token is not self.token):
                 return
+            self.silent = 0
             if self.state == 'starting':
                 self.state = 'on' if self.sending else 'starting'
                 if self.sending:
@@ -863,8 +878,10 @@ class Camera:
         with self.lock:
             reopen = self.source is not None and any(
                 new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
+            if new.get('device', self.settings['device']) != self.settings['device']:
+                self.silent = 0
             self.settings.update(new)
-            self.note, self.again_at, self.fails = '', 0.0, 0
+            self.note, self.again_at, self.fails = self.silence(), 0.0, 0
             if reopen:
                 self.close()
             self.mic_note = ''
@@ -889,7 +906,7 @@ class Camera:
 
     def stop(self) -> None:
         with self.lock:
-            self.sending, self.note, self.again_at, self.fails = False, '', 0.0, 0
+            self.sending, self.note, self.again_at, self.fails, self.silent = False, '', 0.0, 0, 0
             self.settle()
             self.say(f"off after {self.seq} frames")
         self.send_state()
@@ -902,8 +919,10 @@ class Camera:
             differs = [k for k in DEFAULTS if new.get(k, self.settings[k]) != self.settings[k]]
             if 'mic' in differs or 'sound' in differs:
                 self.mic_note = ''          # try the new one at once
+            if 'device' in differs:
+                self.silent = 0
             self.settings.update(new)
-            self.note = ''
+            self.note = self.silence()
             if self.source is not None and any(k in REOPEN for k in differs):
                 self.close()
                 self.settle()
@@ -936,8 +955,8 @@ class Camera:
             src = self.source if stuck else None
         if stuck:
             src.stop()
-            self.ended(src, f'the camera sent no picture in {OPEN_WAIT:.0f} s. Unplug it and '
-                            'plug it in again, and check no other app is using it')
+            self.silent += 1
+            self.ended(src, self.silence())
             with self.lock:
                 self.leaving.append((src, time.time() + STUCK_WAIT))
         with self.lock:
@@ -974,7 +993,8 @@ class Camera:
     def to_resume(self) -> dict:
         with self.lock:
             return {'settings': self.settings, 'sending': self.sending, 'note': self.note,
-                    'again_at': self.again_at, 'fails': self.fails, 'seq': self.seq}
+                    'again_at': self.again_at, 'fails': self.fails, 'seq': self.seq,
+                    'silent': self.silent}
 
     def resume(self, was: dict) -> None:
         """Carry on where the process before this one was."""
@@ -982,6 +1002,7 @@ class Camera:
             self.settings.update(was['settings'])
             self.note, self.fails, self.seq = was['note'], was['fails'], was['seq']
             self.again_at, self.sending = was['again_at'], was['sending']
+            self.silent = was['silent']
             self.settle()
         self.send_state()
 

@@ -62,6 +62,7 @@ class SetupAllTest(unittest.TestCase):
                 mock.patch.object(umm_ctl, '_setup_whisper', whisper), \
                 mock.patch.object(umm_ctl, '_setup_camera', camera), \
                 mock.patch.object(umm_ctl, '_which', return_value='/usr/bin/tool'), \
+                mock.patch.object(umm_ctl, '_apple_tools', return_value=True), \
                 mock.patch.object(umm_ctl.subprocess, 'run', run), \
                 mock.patch.object(Path, 'exists', lambda p: built if '/build' in str(p) or '/target' in str(p)
                                   else real_exists(p)), \

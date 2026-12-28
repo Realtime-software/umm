@@ -1,0 +1,42 @@
+# other_down.fsm - tells someone, or sounds an alarm, when the other
+# surveillance computer stops answering, and again when it is back.  The bridge
+# to it (SurveillanceBridge) says so, LinkLost and LinkBack: that computer is off,
+# UMM has stopped there, or the network between the two has.  A camera that
+# stops working there is for that computer to tell (CameraDown).
+#
+# Change these on its tab, or by message:
+#   OtherDown,Set Char[name] "tell" Char[value] "both"
+# A [startup.other-down] in umm.local.conf keeps them.
+
+SET tell off message alarm both   # If the other computer stops answering
+SET wait 120                      # Seconds it must be silent first (a restart takes a minute or two)
+SET who "me"                      # Who to tell (a name in notify.local.conf)
+SET alarm speech sound both       # What the alarm is
+SET sound "alarm.wav"             # The sound: a file in the sounds folder, or its full path
+SET times 3                       # How many times to play it, 1 to 20
+
+# UP: as far as is known it is there.
+STATE UP
+    NEXT_STATE WAITING
+        RCV_MSG SurveillanceBridge,LinkLost  WHEN $tell message alarm both
+        SND_MSG Timer,Request Char[name] "surveillance-bridge/down" UTime $wait Int 1 Msg{OtherDown,TimeUp Char[text] "{UTime[start]}" Char[why] "{Char[text]}"}
+
+# WAITING: it may only be restarting.
+STATE WAITING
+    ON_STOP
+        SND_MSG Timer,Cancel Char[name] "surveillance-bridge/down"
+    NEXT_STATE UP
+        RCV_MSG SurveillanceBridge,LinkBack
+        SND_MSG Timer,Cancel Char[name] "surveillance-bridge/down"
+    NEXT_STATE DOWN
+        RCV_MSG OtherDown,TimeUp  WHEN $tell message alarm both
+        SND_MSG Notify,Notify Char[to] $who Char[subject] "The other surveillance computer has stopped answering" Char[text] "Nothing has been heard from it since {Char[text]}: {Char[why]}. Its cameras may not be recording."  WHEN $tell message both
+        SND_MSG Speaker,Play Char[filename] $sound Int[count] $times  WHEN $tell alarm both  WHEN $alarm sound both
+        SND_MSG Speaker,Say Char[text] "The other surveillance computer has stopped answering"  WHEN $tell alarm both  WHEN $alarm speech both
+
+# DOWN: it has been said once.
+STATE DOWN
+    NEXT_STATE UP
+        RCV_MSG SurveillanceBridge,LinkBack  WHEN $tell message alarm both
+        SND_MSG Notify,Notify Char[to] $who Char[subject] "The other surveillance computer is back" Char[text] "The other surveillance computer is answering again, since {UTime[start]}"  WHEN $tell message both
+        SND_MSG Speaker,Say Char[text] "The other surveillance computer is answering again"  WHEN $tell alarm both  WHEN $alarm speech both

@@ -7,6 +7,7 @@ fed frames by hand (no camera, no encoder); and the viewer's feeds.
 
 from __future__ import annotations
 
+import json
 import sys
 import time
 import unittest
@@ -281,6 +282,34 @@ class StuckTest(unittest.TestCase):
         src.thread = SimpleNamespace(is_alive=lambda: False)
         cam.tick()
         self.assertEqual((len(renewed), cam.leaving), (1, []))
+
+    def test_it_says_to_unplug_it_until_there_is_a_picture(self):
+        def new():
+            return K.Camera(FakeAgent(), C.MT_CAMERA, quiet=True, make_source=FakeSource, make_encoder=FakeJpeg)
+
+        def silent(cam):
+            cam.opened_at -= K.OPEN_WAIT + 1
+            cam.tick()
+        cam = new()
+        cam.start({'device': 'cam', 'fps': 5})
+        silent(cam)
+        self.assertIn('no picture in 20 s. Unplug it', cam.note)
+        for tries in (2, 3):
+            was, cam = json.loads(json.dumps(cam.to_resume())), new()
+            cam.resume(was)
+            cam.change({'fps': 5})                      # the supervisor's, on attaching
+            cam.start({})
+            self.assertEqual(cam.state, 'starting')
+            self.assertIn('Unplug it', cam.note)
+            silent(cam)
+            self.assertIn(f'not answering, after {tries} tries. Unplug it', cam.note)
+        cam.start({})
+        FakeSource.made[-1].on_frame(FRAME, 100.0)      # plugged in again
+        self.assertEqual((cam.state, cam.note, cam.silent), ('on', '', 0))
+        for forget in (lambda: cam.change({'device': 'test'}), lambda: (cam.stop(), cam.start({}))):
+            cam.silent = 2
+            forget()
+            self.assertEqual((cam.silent, cam.note), (0, ''))
 
     @unittest.skipIf(sys.platform == 'win32', 'there it would be another process')
     def test_the_real_agent_carries_on(self):
@@ -599,6 +628,16 @@ class SoundTest(H264ModeTest):
         self.cam.mic_at -= K.MIC_QUIET + 1
         self.cam.tick()
         self.assertIn('nothing has come', self.cam.sound_state()['why'])
+
+    def test_a_microphone_heard_again_after_a_silence(self):
+        self.on()
+        mic = FakeMic.made[-1]
+        mic.on_sound(b'', 50.0, 1000.0)
+        self.cam.mic_at -= K.MIC_QUIET + 1
+        self.cam.tick()
+        self.assertEqual(self.cam.sound_state()['state'], 'failed')
+        mic.on_sound(b'', 50.0, 1010.0)
+        self.assertEqual(self.cam.sound_state()['state'], 'on')
 
 
 class LinuxMicrophoneTest(unittest.TestCase):

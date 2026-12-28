@@ -58,6 +58,10 @@ Liveness: TCP keepalive on both connections (``--keepalive`` seconds), so
 a vanished router or network is noticed without any messages on the bus;
 the connection is then re-made and the forwards re-established.
 
+When the connection to router B goes it says so on router A, LinkLost, and
+again every minute until LinkBack, so an agent that starts later hears of it
+too.  (RouterGone is only that no forwarded message has come for a while.)
+
 Running standalone::
 
     python -m umm.modules.bridge --router-a localhost:5300 \\
@@ -98,10 +102,14 @@ ST_STATUS_REPLY   = 104
 ST_ROUTER_SEEN    = 106   # out: Int(site) Int(node) Char(side)
 ST_ROUTER_GONE    = 107   # out: Int(site) Int(node)
 ST_FORWARD_CANCEL = 108   # in:  Int(mtype) Int(subtype)
+ST_LINK_LOST      = 109   # out: UTime[start] Char[text] - no connection to the far router
+ST_LINK_BACK      = 110   # out: UTime[start]
 
 SEEN_TTL        = 60.0    # seconds before a quiet source router is reported gone
 KEEPALIVE       = 10.0    # TCP keepalive idle seconds
 RECONNECT_DELAY = 5.0
+LINK_FIRST      = 30.0    # seconds the far router has to answer at all, at the start
+LINK_AGAIN      = 60.0    # seconds between saying that it still does not
 
 BRIDGE_CH = int(Channel.BRIDGE)
 APP_CH    = int(Channel.APP)
@@ -118,6 +126,17 @@ def _router_tuple(router_id: int) -> Tuple[int, int]:
 
 def _int_tlv(v: int) -> TLV:
     return TLV(type_id=TLV_INT, value=struct.pack('!i', v))
+
+
+def _utime_start(t: float) -> TLV:
+    from ..core.meta import UTIME_META_START
+    from ..types.builtin import UTimeType
+    return UTimeType().make_tlv(t, meta=UTIME_META_START)
+
+
+def _text_tlv(text: str) -> TLV:
+    from ..core.meta import CHAR_META_TEXT
+    return TLV(type_id=TLV_STRING, value=text.encode() + b'\x00', meta=CHAR_META_TEXT)
 
 
 def _outgoing(msg: UMMMsg) -> bool:
@@ -411,6 +430,9 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                                                       'B': collections.deque(maxlen=256)}
         self._running = False
         self._ready: set = set()
+        self._linked = False                           # router B, as last announced or seen
+        self._down_since: Optional[float] = None       # wall clock, while there is no link
+        self._lost_said = 0.0                          # monotonic, when LinkLost last went
 
     @staticmethod
     def _other(label: str) -> str:
@@ -457,6 +479,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         side = self._sides[label]
         if label not in self._ready:
             self._ready.add(label)
+            self._linked = self._linked or label == 'B'
             self._register_handlers(side)
         # forwards whose messages come from this side can now subscribe here
         with self._lock:
@@ -630,10 +653,31 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         for side in self._sides.values():
             side.send_async(side.mtype, subtype, tlvs, APP_CH)
 
+    def _watch_link(self, now: float) -> None:
+        """Say on router A when the connection to router B goes or returns."""
+        a, b = self._sides['A'], self._sides['B']
+        if b.connected:
+            if self._lost_said:
+                a.send_async(a.mtype, ST_LINK_BACK, [_utime_start(time.time())], APP_CH)
+            self._linked, self._down_since, self._lost_said = True, None, 0.0
+            return
+        if self._down_since is None:
+            self._down_since, self._down_at = time.time(), now
+        if self._lost_said:
+            due = now - self._lost_said >= LINK_AGAIN
+        else:
+            due = self._linked or now - self._down_at >= LINK_FIRST
+        if due and a.connected:
+            self._lost_said = now
+            why = (f"the connection to {b.host}:{b.port} was lost" if self._linked else
+                   f"{b.host}:{b.port} does not answer" + (f" ({b.error})" if b.error else ''))
+            a.send_async(a.mtype, ST_LINK_LOST, [_utime_start(self._down_since), _text_tlv(why)], APP_CH)
+
     def _housekeeping(self) -> None:
         while self._running:
             time.sleep(1.0)
             now = time.monotonic()
+            self._watch_link(now)
             with self._lock:
                 expired = [f for f in self._forwards.values()
                            if f.expires is not None and f.expires <= now]
@@ -664,6 +708,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             seen = {'%d.%d' % r: {'via': v, 'age': round(time.monotonic() - t, 1)}
                     for r, (t, v) in self._seen.items()}
         return {'sides': sides, 'forwards': forwards, 'seen_routers': seen,
+                'down_since': self._down_since,
                 'keepalive': self._sides['A'].keepalive}
 
     def _on_status(self, msg: UMMMsg, side: RouterSide) -> None:

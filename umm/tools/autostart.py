@@ -180,6 +180,25 @@ def _said(*argv: str) -> Optional[str]:
     return r.stdout.decode('utf-8', 'replace').strip() if r.returncode == 0 else None
 
 
+def _camera_groups(me: str) -> List[str]:
+    """Linux: the groups that may use a camera and a microphone with nobody
+    logged in, and that ME is not in (Raspberry Pi OS adds its user, Ubuntu
+    doesn't).  None without a camera here."""
+    if not list(Path('/dev').glob('video*')):
+        return []
+    import grp
+    import pwd
+    out = []
+    for name in ('video', 'audio'):
+        try:
+            g = grp.getgrnam(name)
+            if me not in g.gr_mem and pwd.getpwnam(me).pw_gid != g.gr_gid:
+                out.append(name)
+        except KeyError:
+            pass
+    return out
+
+
 def obstacles() -> List[str]:
     """What on this computer would keep it from starting with nobody there."""
     out = []
@@ -208,6 +227,11 @@ def obstacles() -> List[str]:
                 and not Path(f'/var/lib/systemd/linger/{me}').exists():
             out.append('Surveillance starts only when you log in. To start it when the computer does, '
                        f'type this once in a terminal: sudo loginctl enable-linger {me}')
+        groups = _camera_groups(me)
+        if groups:
+            out.append('This computer lets you use the camera only while you are logged in, so it would be refused '
+                       'after a restart. To change that, type this once in a terminal, then restart: '
+                       f'sudo usermod -aG {",".join(groups)} {me}')
     return out
 
 

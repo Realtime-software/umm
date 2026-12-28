@@ -176,7 +176,7 @@ async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.
  let info; try{info=await (await get('/recording.json?key='+x.key)).json();}catch(e){return fail(e.message);}
  if(g!==gen)return;
  const type='video/mp4; codecs="'+info.mime+'"';
- if(!MS||!MS.isTypeSupported(type))return fail('This browser cannot play it: use Save, and open the file.');
+ if(!MS||!MS.isTypeSupported(type))return fail('This browser cannot play it: use Save, and open the file.'+(/Linux/.test(navigator.userAgent)&&!/Chrome|Firefox/.test(navigator.userAgent)?' On Ubuntu and Debian: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad, then close this window and open it again. Or use Firefox.':''));
  const v=document.createElement('video'), ms=new MS(), q='key='+x.key, total=info.length/1000; v.controls=v.playsInline=true; v.disableRemotePlayback=true;
  el.querySelector('video').replaceWith(v); v.src=URL.createObjectURL(ms);
  ms.addEventListener('sourceopen',async()=>{

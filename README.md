@@ -97,6 +97,7 @@ The manuals are a separate download, **Manuals.zip**, on the same page, as PDFs:
 - **Volume 2 - The UMM System (Reference)** (`UMM_Vol2_Reference.pdf`) - architecture, wire format, type system, matching rules, router behaviour, services, configuration and message reference.
 - **Volume 3 - Building UMM Agents (Developer Guide)** (`UMM_Vol3_Developer_Guide.pdf`) - writing agents, capabilities, custom types, FSMs, the C library, receiving messages across a bridge.
 - **Worked Examples** (`UMM_Worked_Examples.pdf`) - step by step, from starting one agent to several machines.
+- **Turn an Old Computer into a Security Camera** (`UMM_Old_Computer_Camera.pdf`) - a Mac, a Raspberry Pi or a Linux PC, from the very beginning, for someone new to UMM.
 - **Security Guide** (`UMM_Security_Guide.pdf`) - identities, permissions, sealed fields and the Open and Restricted modes: how to use them, and how they work.
 - **UMM in the Classroom - Eight Graded Projects** (`UMM_Teaching_Projects.pdf`) - a project ladder for teaching programming and system design with UMM.
 

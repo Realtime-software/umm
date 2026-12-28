@@ -72,6 +72,46 @@ def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5) -> dict:
         return json.loads(json.dumps(got))
 
 
+def cameras(agent, wait: float = 1.0) -> list:
+    """The cameras on AGENT's router: 'number', 'state', 'node' and so on."""
+    got, lock = {}, threading.Lock()
+
+    def on(msg):
+        f = fields(msg)
+        try:
+            doc = json.loads(f.get(('JSON', 0)) or '{}')
+        except ValueError:
+            doc = {}
+        with lock:
+            got[str(msg.origin)] = {**doc, 'number': f.get(('Int', INT_META_INDEX)), 'state': f.get(('Char', META_STATE))}
+    agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=on)
+    time.sleep(0.2)
+    agent.send(MT_CAMERA, CAMERA_STATUS, [])
+    time.sleep(wait)
+    with lock:
+        return list(got.values())
+
+
+def bridge(agent, mtype: int, wait: float = 1.0) -> Optional[dict]:
+    """What a bridge (umm/modules/bridge.py) says of itself, or None."""
+    from umm.core.tlv import decode_all
+    heard, got = threading.Event(), {}
+
+    def on(msg):
+        try:
+            got.update(json.loads(decode_all(msg.tdata.value)[0].value.rstrip(b'\x00')))
+            heard.set()
+        except Exception:
+            pass
+    reg = agent.register(mtype=mtype, subtype=104, callback=on)
+    try:
+        agent.send(mtype, 103, [])
+        heard.wait(wait)
+    finally:
+        agent.unregister(reg)
+    return got or None
+
+
 def running(agent, wait: float = 2.0) -> list:
     """Every agent on the router: (name, mtype or None)."""
     from umm.core.messages import Channel, MType, UMMSubType
@@ -149,7 +189,8 @@ def _camera(number, c: dict, obs: Optional[dict], rec: Optional[dict], controls:
     sound = bool(s.get('sound')) and h264
     if state != 'on':
         note = str(c.get('note') or '').strip().rstrip('.')
-        why.append(('It is off' if state == 'off' else f'It is not running yet ({state})')
+        why.append(('It is off' if state == 'off' else 'It is not on' if note
+                    else f'It is not running yet ({state})')
                    + (f': {note}.' if note else '.')
                    + (' It is being tried again by itself.' if c.get('again') else ''))
     if not h264:
@@ -234,6 +275,11 @@ def lines(rep: dict) -> List[tuple]:
                         + (' (recording now)' if c['recording'] else '')))
         out += [('info', f'{what}: {n}') for n in c['notes']]
     out += [('bad', p) for p in rep['problems']]
+    o = rep.get('other')
+    if o and o['connected']:
+        n = o['cameras']
+        out.append(('ok', f"The other computer ({o['name'] or o['address']}) answers, and its recordings are kept here too"
+                          + (f": camera{'s' if len(n) > 1 else ''} {', '.join(map(str, n))}" if n else '')))
     r = rep.get('recordings')
     if r:
         out.append(('info', f"{r.get('recordings', 0)} recordings kept in {r.get('settings', {}).get('folder', '')} "

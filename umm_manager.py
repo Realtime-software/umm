@@ -50,6 +50,7 @@ SURVEILLANCE_PAGE = HERE / 'umm_manager' / 'surveillance.html'
 COMPAT = HERE / 'umm_gui' / 'compat.js'         # for older browsers
 ACTIONS = ('start', 'stop', 'restart')
 AGENT_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,62}')
+OTHER_ADDRESS = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?')
 WATCH_FOR = 30.0           # seconds surveillance is still watched after a page last asked
 RECENT = 50                # recordings in the Surveillance page's list
 NODES_EVERY = 10.0         # seconds between asking the router which nodes answer
@@ -765,15 +766,21 @@ class Runumm:
 
     def surveillance_do(self, do: str, agents=None, more=None) -> dict:
         """on, off, choose (agents), controls, record or forget (more: camera,
-        and for record how, with, after, watched and also), as a job."""
+        and for record how, with, after, watched and also), other (more:
+        address, or '' for none), as a job."""
         def number(v):
             if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v < 1 << 31:
                 raise ValueError('a camera is a number')
             return str(v)
         more = more or {}
-        words = {'on': ['start'], 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
+        words = {'on': ['start'], 'setup': ['setup'] + (['window'] if (more or {}).get('window') is True else []), 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
                  'record': ['record'], 'forget': ['forget'], 'resume': ['resume'],
                  'autostart': ['autostart', 'on' if (more or {}).get('yes') is True else 'off']}.get(do)
+        if do == 'other':
+            address = str(more.get('address') or '').strip()
+            if address and not OTHER_ADDRESS.fullmatch(address):
+                raise ValueError('an address is like 192.168.1.50, or a name like attic.local')
+            words = ['other', address or 'off']
         if words is None:
             raise ValueError(f"unknown action '{do}'")
         if do == 'choose':
@@ -800,6 +807,21 @@ class Runumm:
         threading.Thread(target=self._run_job, args=(job, self.command('surveillance', *words)),
                          daemon=True).start()
         return self.job_view(job)
+
+    def surveillance_needs(self) -> dict:
+        """What has to be installed before it can be turned on; and whether to
+        install the app's own window with it."""
+        r = subprocess.run(self.command('--json', 'surveillance', 'setup', 'check'), cwd=str(self.folder),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                           timeout=120, env=self.env(), **NO_WINDOW)
+        said = r.stdout.decode('utf-8', errors='replace')
+        try:
+            info = self.manager_info()
+            return {**json.loads(said), 'window': bool(info['offer_window']),
+                    # its window is installed, and this one is in the browser
+                    'can_move': bool(info['webview'] and not info['window'] and not info['browser_chosen'])}
+        except ValueError:
+            raise ValueError(said.strip()[-500:] or 'it could not be checked')
 
     def resume_at_login(self, wait: float = 900) -> None:
         """UMM Surveillance has been opened: if that is because the computer
@@ -943,7 +965,7 @@ class Runumm:
     def terminal(self, target: str, system: Optional[str] = None,
                  launch=subprocess.Popen, install: bool = False,
                  window: bool = False, options: str = '',
-                 setup: Optional[str] = None) -> dict:
+                 setup: Optional[str] = None, surveillance: bool = False) -> dict:
         """Open a terminal window running ``runumm start TARGET``, for the
         agents that need one (the parser, the send tool).
 
@@ -964,6 +986,12 @@ class Runumm:
             script = self.terminal_script('window', system, argv=[*run, '--install-window'])
             typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + 'manager --install-window'
             target = 'window'
+        elif surveillance:
+            # what the cameras need, where sudo can ask for the password
+            args = ['surveillance', 'setup', 'window']
+            script = self.terminal_script('surveillance-setup', system, args=args)
+            typed = ('./runumm ' if system != 'win32' else 'runumm.cmd ') + ' '.join(args)
+            target = 'Surveillance'
         elif setup:
             # Set up (everything) again, where sudo can ask for the password
             # that the job had nobody to type
@@ -2107,6 +2135,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
             elif url.path == '/api/surveillance':
                 self._json(200, self.runumm.surveillance())
+            elif url.path == '/api/surveillance-needs':
+                self._json(200, self.runumm.surveillance_needs())
             elif url.path == '/api/recordings':
                 self._json(200, {'recordings': self.runumm.recordings()})
             elif url.path == '/api/status':
@@ -2193,7 +2223,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(400, {'error': 'already in its own window'})
                 return
             self._json(200, {'reopening': True})
-            threading.Thread(target=REOPEN['do'], args=(self.runumm,), daemon=True).start()
+            which = ('surveillance',) if body.get('surveillance') is True else ()
+            threading.Thread(target=REOPEN['do'], args=(self.runumm, *which), daemon=True).start()
             return
         if url.path == '/api/terminal':
             try:
@@ -2203,7 +2234,8 @@ class Handler(BaseHTTPRequestHandler):
                                                      install=install,
                                                      window=bool(body.get('window')),
                                                      options=str(body.get('options') or ''),
-                                                     setup=body.get('setup') or None))
+                                                     setup=body.get('setup') or None,
+                                                     surveillance=body.get('surveillance') is True))
             except ValueError as exc:
                 self._json(400, {'error': str(exc)})
             return

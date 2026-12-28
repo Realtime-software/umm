@@ -615,5 +615,36 @@ class DownTest(Machine, unittest.TestCase):
         self.assertEqual(self.got[2:], ['say Camera 3 is working again'])
 
 
+class OtherDownTest(Machine, unittest.TestCase):
+    """media/camera/other_down.fsm, with the test as the bridge, notify agent and speaker."""
+    FILE, ME, NAME = ROOT / 'media/camera/other_down.fsm', 5524, 'OtherDown'
+    ready = DownTest.ready
+    T1, T2 = DownTest.T1, DownTest.T2
+    LOST = 'SurveillanceBridge,LinkLost UTime[start] 1798000000 Char[text] "the connection to mini:5300 was lost"'
+    BACK = 'SurveillanceBridge,LinkBack UTime[start] 1798000600'
+
+    def test_a_message_and_another_when_it_is_back(self):
+        self.send(self.LOST)                              # off until it is chosen
+        self.assertEqual((self.state(), self.got), ('UP', []))
+        self.set('tell', 'message')
+        self.send(self.LOST)
+        self.assertEqual((self.state(), self.got), ('WAITING', []))
+        self.send(self.LOST)                              # the bridge says it again and again
+        self.assertTrue(wait_until(lambda: self.got, 3))
+        self.send(self.LOST)
+        self.assertEqual((self.state(), len(self.got)), ('DOWN', 1))
+        self.assertIn(f'since {self.T1}: the connection to mini:5300 was lost.', self.got[0])
+        self.send(self.BACK)
+        self.assertEqual((self.state(), len(self.got)), ('UP', 2))
+        self.assertIn(f'answering again, since {self.T2}', self.got[1])
+
+    def test_a_restart_says_nothing(self):
+        self.set('tell', 'both')
+        self.send(self.LOST)
+        self.send(self.BACK)
+        time.sleep(0.8)
+        self.assertEqual((self.state(), self.got), ('UP', []))
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -109,7 +109,7 @@ function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; c
   if(share){const i=view.querySelector('img'), next=ms=>setTimeout(()=>{if(g===gen)i.src='/frame.jpg?camera='+encodeURIComponent(camera)+'&t='+Date.now();},ms);
    i.onload=()=>next(150); i.onerror=()=>next(1500);}}
  else if(!MS||!MS.isTypeSupported('video/mp4; codecs="'+mime+'"')){
-  view.innerHTML='<span>This browser cannot play the H.264 video from this camera ('+mime+').</span>';}
+  view.innerHTML='<span>This browser cannot play the H.264 video from this camera ('+mime+').'+(/Linux/.test(navigator.userAgent)&&!/Chrome|Firefox/.test(navigator.userAgent)?' On Ubuntu and Debian: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad, then close this window and open it again. Or use Firefox.':'')+'</span>';}
  else{let v=view.querySelector('video');           // the same one again keeps its sound
   if(!v){view.innerHTML='<video muted playsinline></video>'; v=view.querySelector('video');}
   const video=isVideo(), has=mime.includes('mp4a'), ms=new MS(); v.disableRemotePlayback=true;

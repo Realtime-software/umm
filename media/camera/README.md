@@ -19,6 +19,8 @@ save them, look for movement, or send one on when something happens.
 | camera_alarm.fsm (umm/modules/fsm.py) | 5519 CameraAlarm | Sounds an alarm or speaks, from what the observer says (groups camera-alarm and surveillance; off until you choose) |
 | camera_notify.fsm (umm/modules/fsm.py) | 5520 CameraNotify | Tells someone by email, phone notification, text or call (groups camera-notify and surveillance; off until you choose) |
 | camera_down.fsm (umm/modules/fsm.py) | 5521 CameraDown | Tells someone, or sounds an alarm, when a camera stops working (group surveillance; off until you choose) |
+| (umm/modules/bridge.py) | 5522 SurveillanceBridge | The bridge to a second surveillance computer: forwards its recordings here (only once it is set up) |
+| other_down.fsm (umm/modules/fsm.py) | 5524 OtherDown | Tells someone, or sounds an alarm, when that computer stops answering (off until you choose) |
 | camera_control.fsm (umm/modules/fsm.py) | 5516 CameraControl | Tells the recorder when, from what the observer says (group surveillance) |
 | viewer.py | 5511 CameraViewer | Shows every camera's pictures, and the video agent's videos, on a web page |
 | recording_viewer.py | 5518 RecordingViewer | Goes back through the recordings and plays them, on a web page of its own (group recording) |
@@ -152,8 +154,10 @@ If a camera sends no picture within 20 seconds of Start (it is stuck, or
 another app has it), the camera agent gives up, says so in CameraState's
 note, and goes back to off.  A stuck camera can't be let go from inside a
 program, so on a Mac or Linux the agent then starts itself afresh, with its
-settings, and tries again.  If it goes on, unplug the camera and plug it in
-again, and check that no other app has it; on Windows, restart the agent.
+settings, and tries again.  The note, with how many tries there have been,
+stays until a picture comes.  Unplug the camera, wait a few seconds and plug
+it in again, and check that no other app has it: it then comes on by itself.
+On Windows, restart the agent.
 
 On a Mac, macOS lets the camera agent use the camera only if the app that
 started UMM may (System Settings, Privacy & Security, Camera): start the
@@ -459,7 +463,34 @@ nothing to do with the alarm above, so its waits cannot hold this up.
     ./runumm start send -- 'CameraDown,Set Char[name] "tell" Char[value] "both"'
 
 A message needs the internet and the alarm does not, so both is safest.  If
-the computer with the router goes down, nothing here can say so.
+the computer with the router goes down, only a second one can say so: see next.
+
+## Two surveillance computers
+
+Two computers, each with a router and cameras of its own, can each keep the
+other's recordings.  On each, with the other's address:
+
+    ./runumm surveillance other 192.168.1.50
+
+or A second computer in UMM Surveillance.  Number the cameras differently on
+the two.  This starts SurveillanceBridge, an ordinary bridge that asks the other
+router for the recorder's Recording, Segment and Recorded (5514: 106 to 108)
+and delivers them on channel 1, where RecordingFiles hears them as it does its
+own recorder's.  Each file is the same on both, byte for byte, and each
+Segment is there about a second after it was filmed, so if a computer is lost
+the other has its recordings up to then.  Neither needs the other to go on.
+
+- What is recorded while the two are not connected is not copied afterwards.
+- RecordingFiles' limits are for both computers' recordings together.
+- The other's cameras are not shown live here, nor do they set off alarms here.
+- What crosses the network is not encrypted: use a private one, or a VPN.
+
+When the connection goes the bridge sends LinkLost, and LinkBack when it
+returns.  OtherDown (other_down.fsm) turns those into a message, an alarm or
+both, after two minutes, as a restart takes that long; it is off until you
+choose, on its tab.  Set it on both, so each watches the other.  It says that
+the computer, its UMM or the network has gone.  A camera that stops there is
+for that computer's own CameraDown.
 
 ## Messages
 

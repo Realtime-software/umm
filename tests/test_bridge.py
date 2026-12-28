@@ -22,6 +22,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -315,6 +316,22 @@ class BridgeTests(_BridgeFixture):
         pub.send(500, 1, [_i(1)])
         self.assertTrue(_wait_until(lambda: got, SETTLE),
                         "forwarding did not resume after router B restart")
+
+    def test_says_when_the_link_goes_and_returns(self) -> None:
+        br = self.bridge(mtype_a=5522)
+        lost, back = (self.watch(self.ra, 5522, st, channel=1) for st in (109, 110))
+        with mock.patch('umm.modules.bridge.LINK_AGAIN', 1.5):
+            port = self.rb.port
+            self.rb.stop()
+            self.assertTrue(_wait_until(lambda: len(lost) > 1, 8.0), "not said, and said again")
+        self.assertEqual(back, [])
+        self.assertEqual(lost[0].tdata.value, lost[1].tdata.value)       # since when, and why
+        self.assertIn(b'was lost', lost[0].tdata.value)
+        self.assertTrue(br.status()['down_since'])
+        self.rb = self._router('B', B_ID, port=port)
+        self.assertTrue(_wait_until(lambda: back, 8.0))
+        time.sleep(1.2)
+        self.assertEqual((len(back), br.status()['down_since']), (1, None))
 
     def test_keepalive_is_set(self) -> None:
         br = self.bridge(keepalive=4)

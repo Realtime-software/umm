@@ -820,6 +820,8 @@ def _main() -> None:
     p.add_argument('--config', default='feed.conf',
                    help='Config file (default: feed.conf)')
     args = parse_standard(p)
+    from umm.tools.certs import use_certificates
+    use_certificates()
 
     if args.version:
         print(f"UMM Feed agent {FEED_CAPABILITY.version}  (UMM {UMM_VERSION_STR})")

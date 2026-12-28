@@ -159,6 +159,23 @@ WINDOW_PACKAGES = {'apt': ['python3-gi', 'gir1.2-webkit2-4.1'],
                    'dnf': ['python3-gobject', 'webkit2gtk4.1'],
                    'pacman': ['python-gobject', 'webkit2gtk-4.1'],
                    'zypper': ['python3-gobject', 'typelib-1_0-WebKit2-4_1']}
+# ... and for that window to play a camera's H.264 video: Ubuntu and Debian
+# leave it out, Raspberry Pi OS doesn't.  Firefox and Chromium have their own
+VIDEO_PACKAGES = {'apt': ['gstreamer1.0-libav', 'gstreamer1.0-plugins-bad'],
+                  'dnf': ['gstreamer1-plugin-openh264', 'gstreamer1-plugin-libav', 'gstreamer1-plugins-bad-free'],
+                  'pacman': ['gst-libav', 'gst-plugins-bad'],
+                  'zypper': ['gstreamer-plugins-libav', 'gstreamer-plugins-bad']}
+
+
+def has_window_video(root: str = '/') -> bool:
+    """Linux: whether GTK's WebKit can play H.264, by GStreamer's plugins: one
+    that decodes it and one that reads its frames."""
+    from pathlib import Path
+    found = set()
+    for lib in ('usr/lib', 'usr/lib64'):
+        for pattern in ('gstreamer-1.0/*.so', '*/gstreamer-1.0/*.so'):
+            found |= {p.name for p in Path(root, lib).glob(pattern)}
+    return 'libgstvideoparsersbad.so' in found and bool(found & {'libgstlibav.so', 'libgstopenh264.so'})
 
 
 def system_command(packages: List[str], inst: Optional[Installer] = None,

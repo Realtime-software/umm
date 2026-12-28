@@ -654,6 +654,7 @@ class Config:
     # [surveillance], written by runumm surveillance
     surveillance_on:   bool      = False      # its agents start with UMM, its cameras turned on
     surveillance_issues: List[str] = field(default_factory=list)
+    surveillance_other: str      = ''         # the other surveillance computer, HOST[:PORT]
     cameras_expected:  List[int] = field(default_factory=list)   # there should be these
     cameras_unwatched: List[int] = field(default_factory=list)   # the Observer leaves these out
     agents:        Dict[str, AgentDef] = field(default_factory=dict)
@@ -1494,6 +1495,9 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
 CAMERA_MODULE = 'media.camera.camera'
 OBSERVER_MODULE = 'media.camera.observer'
 SURVEILLANCE = 'surveillance'               # the group, the section and the command
+OTHER, OTHER_DOWN = 'surveillance-bridge', 'other-down'      # with a second surveillance computer
+OTHER_LINK = 5522                           # the bridge's mtype here
+_ADDRESS = re.compile(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::(\d{1,5}))?')
 
 
 def _surveillance_agents(cfg: Config, only: List[str], without: List[str]) -> tuple:
@@ -1510,18 +1514,45 @@ def _surveillance_agents(cfg: Config, only: List[str], without: List[str]) -> tu
         chosen = cfg.get_group(SURVEILLANCE)
         if not router_here(cfg):
             chosen = [a for a in chosen if a.module == CAMERA_MODULE]
+    if cfg.surveillance_other and router_here(cfg):
+        chosen = chosen + [cfg.agents[n] for n in (OTHER, OTHER_DOWN)
+                           if n in cfg.agents and cfg.agents[n] not in chosen]
     leave = {known[n.lower()].name for n in without if n.lower() in known}
     return [a for a in chosen if a.name not in leave], unknown
 
 
+def _lan_needs_terminal(system: str = sys.platform) -> bool:
+    """Whether macOS keeps an app's agents from the local network (Local
+    Network privacy, macOS 15 on), so that a bridge is started by way of
+    Terminal."""
+    if system != 'darwin':
+        return False
+    import platform
+    return int((platform.mac_ver()[0] or '0').split('.')[0] or 0) >= 15
+
+
+def _is_address(text: str) -> bool:
+    m = _ADDRESS.fullmatch(text)
+    return bool(m) and (m.group(2) is None or 0 < int(m.group(2)) < 65536)
+
+
 def _apply_surveillance(cfg: Config, s) -> None:
-    """The [surveillance] section: agents, without, on, cameras, unwatched.
+    """The [surveillance] section: agents, without, on, cameras, unwatched, other.
     When it is on, its agents start with UMM (so after a power failure too),
     and its cameras are turned on each time they attach, sending H.264 unless
     set otherwise.  The Observer is told which cameras there should be, and
     which to leave out."""
     def names(key):
         return (s.get(key, '') or '').replace(',', ' ').split()
+    other = (s.get('other', '') or '').strip()
+    if other and not _is_address(other):
+        cfg.surveillance_issues.append(f"ERROR  [surveillance] other: HOST or HOST:PORT, not '{other}'")
+    elif other:
+        cfg.surveillance_other = other
+        if OTHER in cfg.agents:
+            cfg.agents[OTHER].options += ['--router-b', other]
+            if _lan_needs_terminal():
+                cfg.agents[OTHER].start_from = 'terminal'
     chosen, unknown = _surveillance_agents(cfg, names('agents'), names('without'))
     cfg.surveillance_on = (s.get('on', '') or '').strip().lower() in ('yes', 'true', 'on', '1')
     for key, into in (('cameras', cfg.cameras_expected), ('unwatched', cfg.cameras_unwatched)):
@@ -3023,7 +3054,8 @@ def cmd_status(cfg: Config, target: Optional[str]) -> None:
 
     # Bridge summary
     bridge_agents = [a for a in cfg.agents.values()
-                     if a.module == 'umm.modules.bridge']
+                     if a.module == 'umm.modules.bridge'
+                     and (a.name != OTHER or cfg.surveillance_other)]
     if bridge_agents:
         for b in bridge_agents:
             bst  = b.status()
@@ -3715,7 +3747,7 @@ def _python_version(python: str) -> Optional[tuple]:
 
 def _has_module(python: str, module: str) -> bool:
     try:
-        return subprocess.run([python, '-c', f'import {module}'],
+        return subprocess.run([python, '-c', f'import {module}'], cwd=str(UMM_ROOT),
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               timeout=60).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
@@ -3731,8 +3763,8 @@ def _project_venv_python(root: Path) -> str:
 def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
                      debug: bool = False) -> int:
     """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status
-    | choose AGENT ... | record CAMERA HOW | forget CAMERA | autostart [on | off]
-    | controls | watch | resume | keep].
+    | choose AGENT ... | record CAMERA HOW | forget CAMERA | other [ADDRESS | off] | autostart [on | off]
+    | setup [check] | controls | watch | resume | keep].
     start: UMM if it is not running, this machine's surveillance agents, the
     cameras turned on; then whether it is all working.  It stays on: UMM
     starts it again with everything else, until surveillance stop.
@@ -3744,16 +3776,18 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     forget: a camera that is no longer there.  controls: a CameraControl for
     each camera that has none, and those there are are remembered.  watch: for the UMM
     Surveillance page, the report as a line of JSON again and again.
+    other: a second surveillance computer, with cameras of its own, whose
+    recordings are kept here too; set up the same on both.
     autostart: whether it starts when the computer does.  resume: what then
     runs, which leaves keep running in the background."""
     what = (words[0] if words else 'start').lower()
     rest = [w for w in words[1:] for w in w.replace(',', ' ').split()]
     if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget',
-                    'autostart', 'resume', 'keep') \
-            or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep')) \
+                    'autostart', 'resume', 'keep', 'setup', 'other') \
+            or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep', 'setup', 'other')) \
             or (what in ('choose', 'record', 'forget') and not rest):
         err("runumm surveillance start [AGENT ...] [without AGENT ...], choose AGENT ..., "
-            "record CAMERA HOW, forget CAMERA, autostart on or off, stop, status or open")
+            "record CAMERA HOW, forget CAMERA, other ADDRESS or off, autostart on or off, stop, status or open")
         return 2
     if cfg.mode_error:
         err(cfg.mode_error)
@@ -3764,6 +3798,10 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
         return _surveillance_watch(cfg)
     if what == 'autostart':
         return _surveillance_autostart(cfg, rest, as_json)
+    if what == 'setup':
+        return _surveillance_setup(cfg, rest, as_json)
+    if what == 'other':
+        return _surveillance_other(cfg, rest, debug)
     if what == 'keep':
         return _surveillance_keep(cfg, resume=rest == ['resume'])
     if what == 'resume':
@@ -3854,6 +3892,128 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
         return 1
     _keeper_start(cfg)
     return _surveillance_report(cfg, as_json, wait=40, controls=True)
+
+
+def _other_cameras(cfg: Config, wait: float = 1.0) -> dict:
+    """What a look at the other surveillance computer finds: {'cameras':
+    their numbers there, 'name': its node, 'itself': it is this one}, or
+    {'why': why it cannot be reached}."""
+    from media.camera import surveillance as S
+    from umm.agent import UMMAgent
+    host, _, port = cfg.surveillance_other.partition(':')
+    port = int(port or 5300)
+    try:
+        import socket
+        socket.create_connection((host, port), timeout=2).close()
+    except OSError as exc:
+        return {'why': exc.strerror or str(exc) or 'no answer'}
+    ids, agent = [], None
+    for where in ((cfg.router, cfg.port), (host, port)):
+        if where[0] == cfg.router and not _port_open(*where):
+            ids.append(None)
+            continue
+        agent = UMMAgent(host=where[0], port=where[1], process_name='umm_ctl-surveillance')
+        if not agent.connect():
+            return {'why': 'its router refused the connection'}
+        ids.append(agent.router_id)
+        if len(ids) < 2:
+            agent.disconnect()
+    try:
+        cams = S.cameras(agent, wait)
+    finally:
+        agent.disconnect()
+    return {'cameras': sorted({c['number'] for c in cams if c.get('number') is not None}),
+            'name': next((c['node'] for c in cams if c.get('node')), ''), 'itself': ids[0] == ids[1]}
+
+
+def _surveillance_other(cfg: Config, words: List[str], debug: bool = False) -> int:
+    """runumm surveillance other [ADDRESS | off]: a second computer, whose
+    recordings this one keeps too."""
+    if not words:
+        info(f"The other surveillance computer: {cfg.surveillance_other or 'none'}")
+        return 0
+    new = '' if words[0].lower() in ('off', 'none') else words[0]
+    if len(words) > 1 or (new and not _is_address(new)):
+        err("runumm surveillance other ADDRESS (as 192.168.1.50, or with its port, :5300), or off")
+        return 2
+    if new and not router_here(cfg):
+        err(f"This computer is joined to the one at {cfg.router}: set it up there")
+        return 1
+    look = None
+    if new:
+        import copy
+        there = copy.copy(cfg)
+        there.surveillance_other = new
+        look = _other_cameras(there)
+        if look.get('itself'):
+            err(f"{new} is this computer: give the other one's address")
+            return 1
+    local = _local_path(cfg)
+    text = local.read_text(encoding='utf-8') if local.exists() else ''
+    if _write_local_checked(cfg, _with_setting(text, 'other', new or None, SURVEILLANCE),
+                            f"The other surveillance computer: {new or 'none'}"):
+        return 1
+    before = cfg
+    cfg = _read_again(cfg)
+    if cfg.surveillance_on:
+        pm = ProcessManager(before, debug=debug)
+        ours = {OTHER, OTHER_DOWN}
+        if before.surveillance_other and cfg.surveillance_other != before.surveillance_other:
+            _surveillance_stop(pm, before, [before.agents[n] for n in ours if n in before.agents
+                                            and (n == OTHER or not new)])
+        _reload_settings(cfg)
+        pm = ProcessManager(cfg, debug=debug)
+        if new and pm.check_router():
+            cmd_start(cfg, None, pm, missing=True, only=ours & {a.name for a in cfg.agents.values() if a.surveillance})
+    if look is None:
+        return 0
+    if look.get('why'):
+        warn(f"{new} does not answer yet: {look['why']}")
+        if 'route' in look['why'].lower() and _lan_needs_terminal():
+            info("macOS may only be keeping this app from it: the recordings come by way of Terminal, which can reach it")
+    else:
+        ok(f"It answers{', with ' + _cameras_said(look['cameras']) if look['cameras'] else ', with no camera on it yet'}")
+    info("Do the same on that computer, with this one's address, for it to keep this one's recordings")
+    return 0
+
+
+def _cameras_said(numbers) -> str:
+    return f"camera{'s' if len(numbers) > 1 else ''} {', '.join(map(str, numbers))}"
+
+
+_other_seen = {'at': 0.0, 'of': None, 'look': {}}
+
+
+def _other_report(cfg: Config, rep: dict, link: Optional[dict]) -> None:
+    """The other computer, in the report REP: 'other', and what is wrong."""
+    rep['other'] = None
+    if not cfg.surveillance_other or not router_here(cfg):
+        return
+    side = ((link or {}).get('sides') or {}).get('B') or {}
+    there = {'address': cfg.surveillance_other, 'connected': bool(side.get('connected')),
+             'since': (link or {}).get('down_since'), 'cameras': [], 'name': ''}
+    rep['other'] = there
+    if not cfg.surveillance_on or not rep.get('router'):
+        return
+    if link is None:
+        rep['problems'].append('SurveillanceBridge does not answer: no recordings come from the other computer.')
+    elif not there['connected']:
+        since = time.strftime('%H:%M', time.localtime(there['since'])) if there['since'] else ''
+        rep['problems'].append(f"The other computer ({there['address']}) {'has not answered since ' + since if since else 'does not answer'}"
+                               + (f": {side['error']}" if side.get('error') else '')
+                               + '. This one goes on by itself.')
+    else:
+        # its cameras: asked now and then, as numbers can be changed
+        if _other_seen['of'] != there['address'] or time.monotonic() - _other_seen['at'] > 60:
+            _other_seen.update(of=there['address'], look=_other_cameras(cfg), at=time.monotonic())
+        there['cameras'] = _other_seen['look'].get('cameras', [])
+        there['name'] = _other_seen['look'].get('name', '')
+        both = sorted(set(there['cameras']) & {c['camera'] for c in rep['cameras']})
+        if both:
+            rep['problems'].append(f"The other computer has {_cameras_said(both)} too, so their recordings are mixed "
+                                   'up: give each camera a number of its own, on its tab.')
+    if rep['problems']:
+        rep['ok'] = False
 
 
 def _read_again(cfg: Config) -> Config:
@@ -4154,6 +4314,7 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
                 c['new'] = sets and c['state'] == 'on' and isinstance(c['camera'], int) \
                     and c['camera'] not in cfg.cameras_expected
             rep['router'] = bool(names)
+            _other_report(cfg, rep, S.bridge(agent, OTHER_LINK) if cfg.surveillance_other else None)
             rep['mtypes'] = sorted({mt for _, mt in names if mt})
         finally:
             if own is not None:
@@ -4353,6 +4514,101 @@ def _tell_back(cfg: Config, off_since: float, say, waits=(0, 60, 120, 300, 600, 
         say(f'telling that it is on again: {type(exc).__name__}: {exc}')
     finally:
         agent.disconnect()
+
+
+def _video_missing(cfg: Config, window: bool = False) -> bool:
+    """Linux: whether the app's own window is there, or wanted, and could
+    not play the cameras' video.  Not when the browser was chosen for good."""
+    if not sys.platform.startswith('linux'):
+        return False
+    from umm.tools.needs import has_window_video
+    import umm_manager as mgr
+    if has_window_video() or not mgr.has_display() or mgr.load_prefs().get('window_offer') == 'no':
+        return False
+    vpy = UMM_ROOT / '.venv' / 'bin' / 'python3'
+    return window or mgr.has_webkit(str(vpy) if vpy.exists() else cfg.python)
+
+
+def _surveillance_packages(cfg: Config, gaps: list, web: bool, window: bool) -> List[str]:
+    """Linux: the system packages surveillance needs and this machine lacks,
+    which only an administrator can install.  Those of the app's window are
+    there only when it is asked for: the browser does as well."""
+    if not sys.platform.startswith('linux'):
+        return []
+    from umm.tools.needs import installer, VIDEO_PACKAGES, WINDOW_PACKAGES
+    inst = installer()
+    if inst is None or not inst.sudo:
+        return []
+    vpy = UMM_ROOT / '.venv' / 'bin' / 'python3'
+    venv_ok = vpy.exists() and _has_module(str(vpy), 'pip')
+    camera = any(g.need.name == 'camera' for g in gaps) and not _whisper_venv_python().exists()
+    pkgs: List[str] = []
+    if (((web or window) and not venv_ok) or camera) and _needs_venv_support(cfg.python):
+        pkgs += _venv_packages()
+    for g in gaps:
+        pkg = g.need.package_for(inst.name) if g.need.kind == 'program' else None
+        if pkg and pkg not in pkgs:
+            pkgs.append(pkg)
+    if _video_missing(cfg, window):
+        pkgs += [p for p in VIDEO_PACKAGES.get(inst.name, []) if p not in pkgs]
+    if window:
+        import umm_manager as mgr
+        if mgr.has_display() and not mgr.has_webkit(str(vpy) if venv_ok else cfg.python):
+            pkgs += [p for p in WINDOW_PACKAGES.get(inst.name, []) if p not in pkgs]
+    return pkgs
+
+
+WINDOW_VIDEO = "playing the cameras' video in its own window"
+
+
+def _surveillance_setup(cfg: Config, words: List[str], as_json: bool = False) -> int:
+    """runumm surveillance setup [check] [window]: installs what this
+    machine's surveillance agents need and lack, without asking: for the
+    switch in UMM Surveillance.  window: the app's own window too.  check:
+    only says what is missing."""
+    if set(words) - {'check', 'window'}:
+        err('runumm surveillance setup, or setup check')
+        return 2
+    gaps = _find_gaps(cfg, [a for a in cfg.agents.values() if a.surveillance])
+    web = not _has_module(cfg.python, 'websockets')
+    pkgs = _surveillance_packages(cfg, gaps, web, 'window' in words)
+    if 'check' in words:
+        what = (['the web console and the camera viewer'] if web else []) \
+            + [re.sub(r' \(runumm setup.*\)$', '', g.need.purpose) for g in gaps] \
+            + ([WINDOW_VIDEO] if pkgs and _video_missing(cfg) else [])
+        cmds, manual = _gap_commands(gaps, True)
+        doc = {'missing': what, 'sudo': bool(pkgs) or any(c[:1] == ['sudo'] for c in cmds),
+               'by_hand': [n.label for n in manual]}
+        if as_json:
+            print_json(doc)
+        elif what:
+            info(f"To be installed, for {', '.join(what)}: runumm surveillance setup")
+        else:
+            ok('Everything surveillance needs is installed')
+        return 1 if what else 0
+    me, bad = [sys.executable, str(Path(__file__).resolve()), '--config', str(cfg.config_files[0].resolve())], 0
+    if pkgs:                                      # all of them at once: one password
+        if not _system_install(pkgs, 'System packages are missing', sys.stdin.isatty()):
+            return 1
+        gaps = _find_gaps(cfg, [a for a in cfg.agents.values() if a.surveillance])
+    if web:                                       # it may make the .venv, which is then used
+        bad += subprocess.call([*me, 'setup', '--defaults'], cwd=str(UMM_ROOT), stdin=subprocess.DEVNULL) != 0
+        cfg = _read_again(cfg)
+        web = not _has_module(cfg.python, 'websockets')
+        gaps = _find_gaps(cfg, [a for a in cfg.agents.values() if a.surveillance])
+    if gaps and not _install_gaps(cfg, gaps, ask=False):
+        bad += 1
+        err('Not everything the cameras need could be installed')
+    if web:
+        err('The packages UMM needs could not be installed: the UMM Manager\'s Setup page says more')
+        return 1
+    if 'window' in words:                         # it works in the browser too, so it is no failure
+        subprocess.call([sys.executable, str(UMM_ROOT / 'umm_manager.py'), '--install-window',
+                         '--folder', str(UMM_ROOT)], stdin=subprocess.DEVNULL)
+    if gaps and _find_gaps(_read_again(cfg), [a for a in cfg.agents.values() if a.surveillance]):
+        return 1
+    ok('Everything surveillance needs is installed')
+    return 0
 
 
 def _surveillance_autostart(cfg: Config, words: List[str], as_json: bool = False) -> int:
@@ -5573,7 +5829,8 @@ def _can_import(python: str, *modules: str) -> bool:
     """Really import them: one made for a newer system or processor is found,
     and fails only then."""
     try:
-        return subprocess.run([python, '-c', 'import ' + ', '.join(modules)],
+        # from UMM's folder: -c looks in the current one first, whatever is in it
+        return subprocess.run([python, '-c', 'import ' + ', '.join(modules)], cwd=str(UMM_ROOT),
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                               timeout=120).returncode == 0
     except (OSError, subprocess.SubprocessError):
@@ -5630,6 +5887,15 @@ def _setup_camera(cfg: Config, yes: bool, check: bool) -> int:
         return 1
     ok(f"The camera, observer, microphone and video agents will run with {vpy}")
     return 0
+
+
+def _apple_tools() -> bool:
+    """macOS: whether Xcode or its command line tools are installed."""
+    try:
+        r = subprocess.run(['xcode-select', '-p'], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return r.returncode == 0 and Path((r.stdout or b'').decode('utf-8', 'replace').strip() or '/nowhere').exists()
 
 
 def _apple_python() -> List[str]:
@@ -6045,19 +6311,18 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         # macOS runs a downloaded app from a hidden copy (App Translocation),
         # where UMM Manager for Mac.app cannot find its folder, until the quarantine
         # mark the download left is cleared
-        app = UMM_ROOT / 'UMM Manager for Mac.app'
-        if sys.platform == 'darwin' and app.exists():
+        for app in sorted(UMM_ROOT.glob('UMM * for Mac.app')) if sys.platform == 'darwin' else ():
             marked = subprocess.run(['xattr', '-p', 'com.apple.quarantine', str(app)],
                                     capture_output=True).returncode == 0
             if not marked:
-                ok("UMM Manager for Mac.app is ready to open")
+                ok(f"{app.name} is ready to open")
             elif check:
-                warn("UMM Manager for Mac.app still has the download's quarantine mark: runumm setup clears it")
+                warn(f"{app.name} still has the download's quarantine mark: runumm setup clears it")
             elif subprocess.run(['xattr', '-dr', 'com.apple.quarantine', str(app)],
                                 capture_output=True).returncode == 0:
-                ok("Cleared the download's quarantine mark from UMM Manager for Mac.app")
+                ok(f"Cleared the download's quarantine mark from {app.name}")
             else:
-                warn("Could not clear the quarantine mark from UMM Manager for Mac.app")
+                warn(f"Could not clear the quarantine mark from {app.name}")
 
     # 2b  System packages (Linux): all that needs sudo, so one password does
     # it: venv support where Python packages have to go into a .venv, the
@@ -6166,7 +6431,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
 
     # 5  Compiled parts
     head("Compiled parts")
-    cc = _which('cc', 'gcc', 'clang')
+    # without Apple's developer tools, /usr/bin/make and cc only offer to install them
+    tools = sys.platform != 'darwin' or _apple_tools()
+    cc = tools and _which('cc', 'gcc', 'clang')
     parts = [
         ('C router and library', ['make', '-C', 'umm-c'], UMM_ROOT,
          UMM_ROOT / 'umm-c' / 'build' / 'umm_router_bin',
@@ -7233,7 +7500,8 @@ Commands:
                       the UMM Surveillance window.  choose AGENT ...: which
                       agents, without turning it on.  controls: a CameraControl
                       for each camera that has none (start does this too).
-                      autostart on (or off): it starts when the computer does
+                      autostart on (or off): it starts when the computer does.
+                      setup: installs what these agents need
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
