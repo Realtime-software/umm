@@ -3731,7 +3731,8 @@ def _project_venv_python(root: Path) -> str:
 def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
                      debug: bool = False) -> int:
     """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status
-    | choose AGENT ... | record CAMERA HOW | forget CAMERA | controls | watch].
+    | choose AGENT ... | record CAMERA HOW | forget CAMERA | autostart [on | off]
+    | controls | watch | resume | keep].
     start: UMM if it is not running, this machine's surveillance agents, the
     cameras turned on; then whether it is all working.  It stays on: UMM
     starts it again with everything else, until surveillance stop.
@@ -3742,14 +3743,17 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     (or none), those recorded with it.
     forget: a camera that is no longer there.  controls: a CameraControl for
     each camera that has none, and those there are are remembered.  watch: for the UMM
-    Surveillance page, the report as a line of JSON again and again."""
+    Surveillance page, the report as a line of JSON again and again.
+    autostart: whether it starts when the computer does.  resume: what then
+    runs, which leaves keep running in the background."""
     what = (words[0] if words else 'start').lower()
     rest = [w for w in words[1:] for w in w.replace(',', ' ').split()]
-    if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget') \
-            or (rest and what not in ('start', 'choose', 'record', 'forget')) \
+    if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget',
+                    'autostart', 'resume', 'keep') \
+            or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep')) \
             or (what in ('choose', 'record', 'forget') and not rest):
         err("runumm surveillance start [AGENT ...] [without AGENT ...], choose AGENT ..., "
-            "record CAMERA HOW, forget CAMERA, stop, status or open")
+            "record CAMERA HOW, forget CAMERA, autostart on or off, stop, status or open")
         return 2
     if cfg.mode_error:
         err(cfg.mode_error)
@@ -3758,6 +3762,17 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
         return _surveillance_report(cfg, as_json)
     if what == 'watch':
         return _surveillance_watch(cfg)
+    if what == 'autostart':
+        return _surveillance_autostart(cfg, rest, as_json)
+    if what == 'keep':
+        return _surveillance_keep(cfg, resume=rest == ['resume'])
+    if what == 'resume':
+        if cfg.surveillance_on:
+            _keeper_start(cfg, resume=True)
+            ok('Surveillance is starting, in the background')
+        else:
+            info('Surveillance is off, so nothing was started')
+        return 0
 
     if what == 'record':
         return _surveillance_record(cfg, rest)
@@ -3837,6 +3852,7 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     if not pm.check_router():
         err(f"No router answers at {cfg.router}:{cfg.port}, so surveillance has not started")
         return 1
+    _keeper_start(cfg)
     return _surveillance_report(cfg, as_json, wait=40, controls=True)
 
 
@@ -4147,12 +4163,233 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
                sets_recording=_starts_recordings(cfg), console=_console_page(cfg),
                live=_web_page(cfg, 'media.camera.viewer', 8910),
                replay=_web_page(cfg, 'media.camera.recording_viewer', 8911))
+    from umm.tools import autostart
+    note = _keeper_note(cfg)
+    rep['autostart'] = autostart.state(UMM_ROOT)
+    rep['resuming'] = note.get('state') if note.get('state') in ('starting', 'waiting') \
+        and time.time() - note['at'] < 150 else None
     if not cfg.surveillance_on and len(down) == len(ours) and not rep['cameras']:
         rep['problems'] = []                      # off, which is no fault
     if cfg.surveillance_on and down:
         rep['ok'] = False
         rep['problems'].append(f"Not running on this machine: {', '.join(down)}.")
     return rep
+
+
+# ── staying on: awake, and back after a power cut ────────────────────────────
+
+KEEPER = 'surveillance-keep'                  # its note, lock and log in .pids
+
+
+def _keeper_note(cfg: Config) -> dict:
+    """What the keeper last said: {'state': starting, waiting or on, 'at'}."""
+    try:
+        d = json.loads((cfg.pid_dir / f'{KEEPER}.json').read_text(encoding='utf-8'))
+        return d if isinstance(d, dict) and isinstance(d.get('at'), (int, float)) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _keeper_say(cfg: Config, state: Optional[str]) -> None:
+    path = cfg.pid_dir / f'{KEEPER}.json'
+    try:
+        if state is None:
+            path.unlink()
+            return
+        part = path.with_suffix('.part')
+        part.write_text(json.dumps({'state': state, 'at': time.time()}), encoding='utf-8')
+        os.replace(str(part), str(path))
+    except OSError:
+        pass
+
+
+def _keeper_lock(cfg: Config, wait: float = 45):
+    """One keeper for each UMM folder: the lock, held while the file is open,
+    or None.  One that is just ending is waited for."""
+    f = open(cfg.pid_dir / f'{KEEPER}.lock', 'a+')
+    until = time.monotonic() + wait
+    while True:
+        try:
+            if sys.platform == 'win32':
+                import msvcrt
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return f
+        except OSError:
+            if time.monotonic() >= until:
+                f.close()
+                return None
+            time.sleep(1)
+
+
+def _keeper_start(cfg: Config, resume: bool = False) -> None:
+    """Leave the keeper running in the background, if surveillance is on."""
+    if not cfg.surveillance_on or os.environ.get('UMM_KEEPER'):
+        return                                    # or it is the keeper that starts UMM
+    if not resume and not any(a.surveillance and a.status() == 'running' for a in cfg.agents.values()):
+        return
+    cfg.pid_dir.mkdir(parents=True, exist_ok=True)
+    kw = {'creationflags': subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW} \
+        if sys.platform == 'win32' else {'start_new_session': True}
+    export_mode(cfg)
+    with open(cfg.pid_dir / f'{KEEPER}.log', 'ab') as out:
+        subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--config',
+                          str(cfg.config_files[0].resolve()), 'surveillance', 'keep']
+                         + (['resume'] if resume else []), cwd=str(UMM_ROOT), stdin=subprocess.DEVNULL,
+                         stdout=out, stderr=subprocess.STDOUT, **kw)
+
+
+def _surveillance_keep(cfg: Config, resume: bool = False, every: float = 10) -> int:
+    """In the background while surveillance is on and its agents run here: the
+    computer is kept awake.  RESUME: it has just started, so UMM is started
+    first, once the main computer answers if this one joins another's."""
+    from umm.tools import autostart
+    say = lambda text: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {text}", flush=True)   # noqa: E731
+    lock = _keeper_lock(cfg)
+    if lock is None:
+        return 0
+    before, awake = _keeper_note(cfg), autostart.Awake()
+    conf = str(cfg.config_files[0].resolve())
+    ours = lambda: [a for a in cfg.agents.values() if a.surveillance]                       # noqa: E731
+    # some disks (HFS+) keep the time to the second only
+    stamp = lambda: [(p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else 0           # noqa: E731
+                     for p in (cfg.config_files[0], _local_path(cfg))]
+    try:
+        held = awake.hold()
+        say(f"keeping this computer awake ({', '.join(held)})" if held
+            else 'this system has no way to be kept awake')
+        if resume:
+            env, tries = {**os.environ, 'UMM_KEEPER': '1'}, 0
+            while cfg.surveillance_on:
+                if router_here(cfg) or _port_open(cfg.router, cfg.port):
+                    tries += 1
+                    _keeper_say(cfg, 'starting')
+                    say(f'starting surveillance (try {tries})')
+                    subprocess.call([sys.executable, str(Path(__file__).resolve()), '--config', conf,
+                                     'surveillance', 'start'], cwd=str(UMM_ROOT), env=env,
+                                    stdin=subprocess.DEVNULL)
+                    cfg = _read_again(cfg)
+                    if any(a.status() == 'running' for a in ours()):
+                        break
+                else:
+                    if not tries:
+                        say(f'waiting for the main computer, {cfg.router}:{cfg.port}')
+                    tries = tries or 1
+                    _keeper_say(cfg, 'waiting')
+                time.sleep(min(60, 5 * tries))
+                cfg = _read_again(cfg)
+            if cfg.surveillance_on and before and router_here(cfg):
+                threading.Thread(target=_tell_back, args=(cfg, before['at'], say), daemon=True).start()
+        else:
+            try:
+                autostart.keep_right(UMM_ROOT, conf, cfg.mode.upper())
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                say(f'starting by itself: {exc}')
+        read, idle, said = stamp(), 0, 0.0
+        while cfg.surveillance_on and idle < 4:
+            if time.monotonic() - said > 60 or not said:
+                said = time.monotonic()
+                _keeper_say(cfg, 'on')            # also when it was last on, after a power cut
+            time.sleep(every)
+            if stamp() != read:
+                try:
+                    read, cfg = stamp(), _read_again(cfg)
+                except Exception as exc:          # half written
+                    say(f'settings not read: {exc}')
+                    read = None
+            idle = 0 if any(a.status() == 'running' for a in ours()) else idle + 1
+        say('surveillance is off' if not cfg.surveillance_on else 'UMM was stopped')
+        _keeper_say(cfg, None)
+        return 0
+    finally:
+        awake.release()
+        lock.close()
+
+
+def _tell_back(cfg: Config, off_since: float, say, waits=(0, 60, 120, 300, 600, 900, 1800)) -> None:
+    """Surveillance is back after the computer went off: told as CameraDown is
+    set to tell of a camera, if by message.  The internet may take longer to
+    come back than UMM, so it is tried again for an hour."""
+    from media.camera import surveillance as S
+    from umm.agent import UMMAgent
+    from umm.core.meta import CHAR_META_TO, CHAR_META_SUBJECT, CHAR_META_TEXT
+    from media.camera.common import fields, CHAR
+    down = next((a for a in cfg.agents.values() if any('camera_down.fsm' in o for o in a.options)), None)
+    if down is None or not down.agent_type:
+        return
+    agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+    try:
+        if not agent.connect():
+            return
+        doc = S.ask(agent, (down.agent_type,)).get('controls', {}).get(str(down.agent_type)) or {}
+        if S._setting(doc, 'tell') not in ('message', 'both'):
+            return
+        who, sent = S._setting(doc, 'who') or 'me', threading.Event()
+
+        def result(msg):
+            f = fields(msg)
+            if f.get(('Char', CHAR_META_TO)) == who and any(v for (kind, _), v in f.items() if kind == 'Bool'):
+                sent.set()
+        agent.register(mtype=22, subtype=102, callback=result)
+        when = lambda t: time.strftime('%H:%M' if time.time() - t < 72000 else '%H:%M on %d %B',  # noqa: E731
+                                       time.localtime(t))
+        back = when(time.time())
+        for wait in waits:
+            time.sleep(wait)
+            agent.send(22, 101, [
+                CHAR.make_tlv(who, meta=CHAR_META_TO),
+                CHAR.make_tlv('Surveillance is on again', meta=CHAR_META_SUBJECT),
+                CHAR.make_tlv(f'Surveillance on {node_name(cfg)} is on again, since {back}. '
+                              f'It had stopped at about {when(off_since)}, when the computer went off or restarted.',
+                              meta=CHAR_META_TEXT)])
+            if sent.wait(45):
+                say(f'told {who} that it is on again')
+                return
+        say(f'could not tell {who} that it is on again')
+    except Exception as exc:
+        say(f'telling that it is on again: {type(exc).__name__}: {exc}')
+    finally:
+        agent.disconnect()
+
+
+def _surveillance_autostart(cfg: Config, words: List[str], as_json: bool = False) -> int:
+    """runumm surveillance autostart [on | off]: whether it starts when the
+    computer does."""
+    from umm.tools import autostart
+    want = words[0].lower() if words else ''
+    if len(words) > 1 or want not in ('', 'on', 'off'):
+        err('runumm surveillance autostart, autostart on or autostart off')
+        return 2
+    try:
+        if want == 'on':
+            autostart.turn_on(UMM_ROOT, str(cfg.config_files[0].resolve()), cfg.mode.upper())
+        elif want == 'off':
+            if autostart.state(UMM_ROOT)['other']:
+                info('It is another UMM folder that starts by itself: left as it is')
+            else:
+                autostart.turn_off()
+    except (OSError, ValueError, subprocess.SubprocessError) as exc:
+        err(f'It cannot be made to start by itself: {exc}')
+        return 1
+    st = autostart.state(UMM_ROOT)
+    if as_json:
+        print_json(st)
+        return 0
+    if st['on']:
+        ok('Surveillance starts by itself when this computer starts'
+           + ('' if cfg.surveillance_on else ', once it is on: runumm surveillance'))
+        for text in st['obstacles']:
+            warn(text)
+        if want == 'on':
+            info('Restart the computer once while you are there, to see that it comes back')
+    else:
+        info('Surveillance does not start by itself'
+             + (f": {st['other']} does" if st['other'] else ' when this computer starts')
+             + ('' if want == 'off' else '. To have it do so: runumm surveillance autostart on'))
+    return 0
 
 
 def _surveillance_watch(cfg: Config, every: float = 2.0) -> int:
@@ -6995,7 +7232,8 @@ Commands:
                       the usual ones).  status --json: the same as JSON.  open:
                       the UMM Surveillance window.  choose AGENT ...: which
                       agents, without turning it on.  controls: a CameraControl
-                      for each camera that has none (start does this too)
+                      for each camera that has none (start does this too).
+                      autostart on (or off): it starts when the computer does
   help [name]         Show this help; help COMMAND explains a command (help start
                       lists the groups and agents it can start); help AGENT or
                       GROUP shows the --help of an agent or a group's programs
@@ -7209,6 +7447,8 @@ This machine's own settings (router_id, a bridge address, ...):
         cmd_killall(cfg, everything=(args.target == 'all'))
     elif args.command == 'cleanstart':
         cmd_cleanstart(cfg, args.target, pm, extra_args=extra_args or None)
+    if args.command in ('start', 'restart', 'cleanstart'):
+        _keeper_start(cfg)                       # awake, if surveillance started with it
 
 
 if __name__ == '__main__':

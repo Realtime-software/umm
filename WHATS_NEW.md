@@ -214,6 +214,12 @@ UMM Manager Guide, section 1.4, has the details.
   need (PyAV and numpy), without Whisper, and starting one of them offers to.
   It takes the newest that is ready-made for the system, so an older Mac can
   be used: Intel, macOS 10.13 or later, with Python 3.13.
+- Surveillance can start by itself when the computer does, so it comes back
+  after a power cut: tick it in UMM Surveillance, or runumm surveillance
+  autostart on. On a Mac and Windows that is after login, on Linux at boot.
+  A computer that joins another waits until that one answers. If CameraDown
+  is set to send you a message, you get one when surveillance is back.
+- While surveillance is on, the computer does not go to sleep.
 - The UMM Manager, UMM Surveillance and the console work in older browsers and
   on older Macs: Safari 11, and the apps' own windows from macOS 10.13.
 - A camera that got stuck is started afresh on Python 3.9 too; it stopped there.

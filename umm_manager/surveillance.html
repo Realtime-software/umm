@@ -55,6 +55,8 @@ details{background:var(--surface);border:1px solid var(--border);border-radius:1
 summary{cursor:pointer;font-weight:600}
 .agent{display:flex;gap:12px;padding:8px 0;border-top:1px solid var(--border);align-items:center}.agent label{display:flex;gap:10px;align-items:flex-start;flex:1;min-width:0}.agent:first-of-type{margin-top:10px}
 .agent input{margin-top:4px;width:16px;height:16px;accent-color:var(--accent)}.agent small{display:block;color:var(--text2);font-size:13px}
+#auto{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 16px}#auto label{display:flex;gap:10px;align-items:flex-start}
+#auto input{margin:4px 0 0;flex:none;width:16px;height:16px;accent-color:var(--accent)}#auto small,#autoSay p{display:block;color:var(--text2);font-size:13px}#autoSay p{margin:6px 0 0 26px}
 .agent em{font-style:normal;font-size:13px;color:var(--text2);white-space:nowrap}
 pre{white-space:pre-wrap;overflow-wrap:anywhere;font:12px/1.45 'SF Mono',Consolas,monospace;margin:8px 0 0;max-height:220px;overflow:auto;color:var(--text)}
 dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:var(--surface);color:var(--text)}
@@ -91,6 +93,7 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <section><details id="which"><summary>What runs on this computer</summary>
     <p class="empty" style="margin-top:8px" id="whichSay"></p><div id="agents"></div>
     <div class="head" style="margin:12px 0 0"><button class="btn p" id="saveAgents" disabled>Save</button><span class="empty" id="savedSay" role="status"></span></div></details></section>
+  <section id="auto" hidden><label><input type="checkbox" id="autoOn"><span><b>Start by itself when this computer starts</b><small>So surveillance comes back after a power cut. While it is on, the computer doesn&rsquo;t go to sleep.</small></span></label><div id="autoSay"></div></section>
   <footer><span id="closeSay">Closing this window doesn&rsquo;t stop surveillance.</span><button class="btn" id="manager">Open the UMM Manager</button></footer>
 </main>
 <dialog id="setup" aria-label="Settings"><div class="head"><h2 id="stitle">Settings</h2><button class="btn" id="sclose">Close</button></div>
@@ -136,7 +139,9 @@ function headline() {
   else if (doing === 'surveillance-off') { lamp = 'wait'; a = 'Turning off…'; b = 'A recording that is going on is finished first.'; }
   else if (doing === 'surveillance-record' || doing === 'surveillance-forget') { lamp = 'wait'; a = 'Changing the cameras…'; }
   else if (doing === 'surveillance-controls') { lamp = 'wait'; a = 'Setting up another camera…'; }
+  else if (doing === 'surveillance-autostart') { lamp = 'wait'; a = 'Changing how it starts…'; }
   else if (doing) { lamp = 'wait'; a = 'Changing what runs here…'; }
+  else if (rep && rep.on && rep.resuming && !rep.ok) { lamp = 'wait'; a = 'Starting…'; b = rep.resuming === 'waiting' ? 'Waiting for your main computer to answer.' : 'This computer has just started. It can take a minute.'; }
   else if (rep && old) { lamp = 'bad'; a = 'Not up to date'; b = `Nothing new has been heard for a while${why0 ? ` (${why0})` : ''}: what is shown may no longer be so.`; }
   else if (rep) {
     const wrong = cams.filter(c => c.problems.length).length + rep.problems.length, now = cams.filter(c => c.recording && c.mode !== 'always'), always = cams.some(c => c.mode === 'always'),
@@ -156,7 +161,7 @@ function headline() {
 function trouble() {
   const out = [];
   if (failed) out.push(`<p><b>${esc(failed.why)}</b></p>` + (failed.lines.length ? `<details><summary>What it said</summary><pre>${esc(failed.lines.join('\n'))}</pre></details>` : ''));
-  if (rep && !busy()) out.push(...rep.problems.map(p => `<p>${esc(p)}</p>`));
+  if (rep && !busy() && !rep.resuming) out.push(...rep.problems.map(p => `<p>${esc(p)}</p>`));
   const html = out.join('');
   if ($('trouble').dataset.html !== html) { $('trouble').dataset.html = html; $('trouble').innerHTML = html; }
   $('trouble').hidden = !html;
@@ -358,7 +363,19 @@ $('agents').onclick = e => { const b = e.target.closest('button'), a = b && rep.
 $('agents').onchange = () => { edited = true; $('savedSay').textContent = picked().length ? '' : 'Choose at least one.'; agents(); };
 $('saveAgents').onclick = async () => { const a = picked(); $('savedSay').textContent = 'Saving…'; await act({do: 'choose', agents: a}); edited = false; };
 
-function draw() { headline(); trouble(); cameras(); agents(); }
+// ── starting by itself ──────────────────────────────────────────────────────
+function auto() {
+  const a = rep && rep.autostart, say = $('autoSay');
+  $('auto').hidden = !a; if (!a) return;
+  if (!(busy() && job.action === 'surveillance-autostart')) $('autoOn').checked = a.on;
+  $('autoOn').disabled = busy();
+  const html = (a.other ? [`Another UMM folder starts by itself now: ${a.other}. Tick this to have this one do so instead.`] : a.obstacles)
+    .concat(a.on ? ['Restart the computer once while you are there, to see that it comes back.'] : []).map(x => `<p>${esc(x)}</p>`).join('');
+  if (say.dataset.html !== html) { say.dataset.html = html; say.innerHTML = html; }
+}
+$('autoOn').onchange = () => act({do: 'autostart', yes: $('autoOn').checked});
+
+function draw() { headline(); trouble(); cameras(); agents(); auto(); }
 
 async function tick() {
   try {

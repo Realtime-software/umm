@@ -772,7 +772,8 @@ class Runumm:
             return str(v)
         more = more or {}
         words = {'on': ['start'], 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
-                 'record': ['record'], 'forget': ['forget']}.get(do)
+                 'record': ['record'], 'forget': ['forget'], 'resume': ['resume'],
+                 'autostart': ['autostart', 'on' if (more or {}).get('yes') is True else 'off']}.get(do)
         if words is None:
             raise ValueError(f"unknown action '{do}'")
         if do == 'choose':
@@ -799,6 +800,22 @@ class Runumm:
         threading.Thread(target=self._run_job, args=(job, self.command('surveillance', *words)),
                          daemon=True).start()
         return self.job_view(job)
+
+    def resume_at_login(self, wait: float = 900) -> None:
+        """UMM Surveillance has been opened: if that is because the computer
+        has just started, surveillance starts too.  macOS may have opened the
+        app by itself first, so the mark login leaves is looked for a while."""
+        from umm.tools import autostart
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            note = autostart.take_mark(self.folder)
+            if note:
+                env = {**self.env(), MODE_VAR: str(note.get('mode') or 'RESTRICTED')}
+                print('Starting surveillance, as this computer has just started', flush=True)
+                subprocess.run(self.command('surveillance', 'resume'), cwd=str(self.folder), env=env,
+                               stdin=subprocess.DEVNULL, **NO_WINDOW)
+                return
+            time.sleep(3)
 
     def recordings(self) -> list:
         """The newest recordings, from the recording viewer on this machine."""
@@ -2416,6 +2433,8 @@ def main() -> None:
     print(f"{title} for {folder}")
     print(f"  {url}")
     print("  (only this machine can open it; closing it stops the Manager, not UMM)", flush=True)
+    if args.surveillance:
+        threading.Thread(target=srv.RequestHandlerClass.runumm.resume_at_login, daemon=True).start()
     try:
         if not args.no_browser and not args.browser:
             threading.Thread(target=srv.serve_forever, daemon=True).start()
