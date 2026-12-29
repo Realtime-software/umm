@@ -33,10 +33,12 @@ STATE START
 
 # RUNNING: the camera is on, and quiet.
 # The * sends on what the observer said: the camera, what, where and when.
-# One recorded with another camera says so instead.
+# One recorded with another camera says so instead.  A Level with Int[active] 1
+# is something that had started before this did, after a power cut, say.
 STATE RUNNING
     NEXT_STATE RECORDING
         RCV_MSG Observer,Started Int[index] $with  WHEN $cause both
+        RCV_MSG Observer,Level Int[index] $with Int[active] 1  WHEN $cause both
         SND_MSG *CameraRecorder,Record  WHEN $with $camera
         SND_MSG *CameraRecorder,Record Int[index] $camera Char[cause] "with camera $with" Char[area] ""  WHEN NOT $with $camera
     NEXT_STATE START

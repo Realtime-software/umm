@@ -248,6 +248,9 @@ UMM Manager Guide, section 1.4, has the details.
   autostart on. On a Mac and Windows that is after login, on Linux at boot.
   A computer that joins another waits until that one answers. If CameraDown
   is set to send you a message, you get one when surveillance is back.
+- Something that was already going on when surveillance started, or when
+  recording was turned on, is recorded: it used to be missed until it had
+  gone quiet and started again. The Observer's Level says when it is going on.
 - While surveillance is on, the computer does not go to sleep.
 - A camera that joins, on this computer or another, is set up to be recorded
   within a minute or two even if UMM Surveillance's window is closed.

@@ -237,7 +237,7 @@ and the sound of every camera; the tab writes the lines to keep yours.
 |---|---|
 | 112 Started | A level reached its trigger: Char[cause] movement or sound, Char[area], Int[level], UTime[start], Int[active] |
 | 113 Ended | It has stayed below the trigger for Int[countdown] seconds: also the highest Int[level], Int[duration-ms] and Char[why] |
-| 111 Level | The highest level of each second (Int[every] ms in Settings; 0 for none) |
+| 111 Level | The highest level of each second (Int[every] ms in Settings; 0 for none), with Int[active] 1 while it is going on |
 | 114 Lost, 115 Back | A camera failed, or nothing came from it for 10 seconds; and it is sending again.  A camera told to stop is not lost |
 
 116 Ignore, with Int[index], leaves a camera out whatever is watched, so it

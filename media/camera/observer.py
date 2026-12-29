@@ -40,7 +40,8 @@ Sends:
     108  Picture    Int[index] camera, JSON: a small grey picture, and which
                     parts of it have changed (for its tab, to choose areas on)
     111  Level      Int[index] camera, Char[cause] movement or sound, Char[area],
-                    Int[level], Int[trigger]: the highest since the last one
+                    Int[level], Int[trigger]: the highest since the last one.
+                    Int[active] 1 while it is going on, for one who missed Started
     112  Started    Int[index] camera, Char[cause], Char[area], Int[level],
                     Int[trigger], UTime[start], Int[active]
     113  Ended      Int[index] camera, Char[cause], Char[area], Int[level] the
@@ -496,7 +497,8 @@ class Observer:
                 if self.every and t - trig.since >= self.every / 1000 - INTERVAL / 2:
                     self.send(LEVEL, self.about(cam, cause, area) + [
                         INT.make_tlv(round(trig.peak), meta=META_LEVEL),
-                        INT.make_tlv(trig.watch['trigger'], meta=META_TRIGGER)])
+                        INT.make_tlv(trig.watch['trigger'], meta=META_TRIGGER)]
+                        + ([INT.make_tlv(1, meta=META_ACTIVE)] if trig.active else []))
                     trig.peak, trig.since = 0.0, None
 
     @staticmethod
@@ -781,7 +783,8 @@ def capability(mtype: int, name: str):
                         responds_to=VIEW, output_tlvs=[camera('The camera.', True), T(
                             18, 'JSON', 'The picture, and which parts have changed.')]),
             SubtypeSpec(LEVEL, 'Level', 'The highest level since the last one.', 'out',
-                        output_tlvs=about + [trigger]),
+                        output_tlvs=about + [trigger, T(2, 'Int', '1 while it is going on.',
+                                                        meta=META_ACTIVE)]),
             SubtypeSpec(STARTED, 'Started', 'Movement, or a sound, has started.', 'out',
                         output_tlvs=about + [trigger, start, active]),
             SubtypeSpec(ENDED, 'Ended', 'It has ended: below the trigger for the countdown. '

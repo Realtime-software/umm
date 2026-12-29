@@ -246,6 +246,23 @@ class ControlTest(Machine, unittest.TestCase):
         self.send('Observer,Back Int[index] 1')
         self.assertEqual(self.state(), 'RUNNING')
 
+    def test_it_had_started_already(self):
+        """This started, or was turned on, while something was going on."""
+        level = 'Observer,Level Int[index] 1 Char[cause] "sound" Char[area] "" Int[level] 80 Int[trigger] 60'
+        self.set('cause', 'off')
+        self.camera()
+        self.send(level + ' Int[active] 1')
+        self.assertEqual(self.got, [])
+        self.set('cause', 'both')
+        self.camera()
+        self.send(level)                                  # loud, but not going on
+        self.assertEqual((self.state(), self.got), ('RUNNING', []))
+        self.send(level + ' Int[active] 1')
+        self.assertEqual((self.state(), self.got), ('RECORDING', ['record 1']))
+        self.assertEqual(self.records[0][('Char', META_CAUSE)], 'sound')
+        self.ended()
+        self.assertEqual(self.state(), 'FINISHING')
+
     def test_what_starts_it(self):
         """Whatever the observer reports: what counts is set there."""
         for about in ({'area': 'picture'}, {'area': 'the door'}, {'cause': 'sound', 'area': ''}):

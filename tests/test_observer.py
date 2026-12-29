@@ -179,7 +179,9 @@ class MovementTest(Base):
         # a box of 8 % of the picture (and where it was, while the background follows)
         self.assertGreater(s[('Int', META_LEVEL)], 25)
         self.assertEqual(self.sent(C.ENDED), [])
+        self.assertEqual(self.sent(C.LEVEL)[-1][('Int', C.META_ACTIVE)], 1)     # Level says so too
         self.show(cam, *[self.scene()] * 60)
+        self.assertIsNone(self.sent(C.LEVEL)[-1].get(('Int', C.META_ACTIVE)))
         (e,) = self.sent(C.ENDED)
         self.assertEqual((e[('Char', META_WHY)], e[('Int', C.META_ACTIVE)]), ('quiet', 0))
         self.assertGreaterEqual(e[('Int', META_LEVEL)], s[('Int', META_LEVEL)])
