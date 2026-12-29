@@ -227,9 +227,9 @@ what to do about it is for whoever hears it.
     ./runumm start send -- 'Observer,Forget Int[index] 1 Char[area] "door"'
 
 An area is in percent of the picture, from its top left.  It is easier on the
-observer's tab: drag on the picture, name the area, press Set trigger, and see
-its level against the trigger.  Trigger on sets movement and sound together, or
-one of them; either sets it off.  With no Int[index] a watch is for every
+observer's tab: drag on the picture, name the area, press Watch this area, and
+see its level against the trigger.  Movement and Sound can each be unticked;
+either sets it off.  With no Int[index] a watch is for every
 camera that has none of its own.  umm.conf starts it with the whole picture
 and the sound of every camera; the tab writes the lines to keep yours.
 
@@ -479,6 +479,11 @@ and delivers them on channel 1, where RecordingFiles hears them as it does its
 own recorder's.  Each file is the same on both, byte for byte, and each
 Segment is there about a second after it was filmed, so if a computer is lost
 the other has its recordings up to then.  Neither needs the other to go on.
+
+Each bridge only fetches, so one bridge's forwards are half of it: the other
+direction is the other computer's bridge, which is attached to this router too
+(mtype 5523).  SurveillanceBridge's tab asks both, and Where the recordings go
+says whether each direction is on.
 
 - What is recorded while the two are not connected is not copied afterwards.
 - RecordingFiles' limits are for both computers' recordings together.

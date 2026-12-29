@@ -1,7 +1,72 @@
 /* The bridge's panel: its two sides, the forwards between them, the routers
    whose messages cross it, and adding or cancelling a forward.  The bridge
    attaches to both routers, as NAME-A and NAME-B: the tab is for the side
-   attached to this console's router, so "here" is that side. */
+   attached to this console's router, so "here" is that side.
+
+   SurveillanceBridge joins two surveillance computers.  Each computer's own
+   bridge fetches the other's recordings, so one bridge's forwards are only
+   half of it: its tab asks both bridges (both are attached here, 5522 this
+   computer's and 5523 the other's) and says what goes each way. */
+{
+// A side of a bridge, for a reader: its address, or its router's number when
+// the address is only what the bridge's own computer calls itself.
+const placeOf = (side, otherwise) => {
+  if (!side) return otherwise;
+  const host = String(side.address || '').replace(/:\d+$/, '');
+  if (host && !/^(localhost|127\.|::1|\[::1\])/.test(host)) return side.address.replace(/:5300$/, '');
+  return side.router_id ? `the far router (${side.router_id})` : otherwise;
+};
+const ago = s => s < 90 ? `${Math.round(s)} s ago` : s < 5400 ? `${Math.round(s / 60)} min ago` : `${Math.round(s / 3600)} h ago`;
+
+// SurveillanceBridge's card: which way the recordings go.  Returns what asks again.
+const recordingsCard = ctx => {
+  const {el, h, esc} = ctx;
+  const OURS = 5522, THEIRS = 5523, RECORDER = 5514;
+  const card = h(`<div class="cards"><div class="card wide"><h3>Where the recordings go</h3>
+    <table class="tbl"><thead><tr><th>Recorded on</th><th>Also kept on</th><th>Copying</th><th>Last sent</th></tr></thead>
+    <tbody><tr><td colspan="4" class="hint">Asking both computers…</td></tr></tbody></table>
+    <p class="hint" style="margin-top:8px">Each computer fetches the other's recordings as they are made, so each
+    row is the work of the bridge on the computer in the second column. Recordings made while the two are not
+    connected are not copied afterwards.</p></div></div>`);
+  el.appendChild(card);
+  const body = card.querySelector('tbody');
+  let ours = null, theirs = null, oursAt = 0, theirsAt = 0, since = Date.now();
+  const read = msg => { try { return JSON.parse(msg.get('Char') || '{}'); } catch { return null; } };
+  const row = (from, to, state, good, last) => h(`<tr><td style="white-space:nowrap">${esc(from)}</td><td style="white-space:nowrap">→ ${esc(to)}</td>
+    <td><span class="pill${good ? ' on' : ' warn'}">${esc(good ? 'on' : 'off')}</span>${state ? ` <span class="hint">${esc(state)}</span>` : ''}</td>
+    <td>${esc(good ? last : '')}</td></tr>`);
+  // what one bridge fetches to its own side A from the other computer, side B
+  const fetching = st => {
+    const b = (st.sides || {}).B || {};
+    const all = (st.forwards || []).filter(f => f.mtype === RECORDER && f.to === 'A');
+    const good = !!b.connected && [106, 107, 108].every(n => all.some(f => f.active && (f.subtype === n || f.subtype === 0)));
+    const seen = (st.seen_routers || {})[b.router_id];
+    return {good, last: seen ? ago(seen.age) : 'nothing in the last minute',
+            why: good ? '' : !b.connected ? `not connected${b.error ? `: ${b.error}` : ''}` : 'its forwards were cancelled: restart SurveillanceBridge'};
+  };
+  const draw = () => {
+    const now = Date.now(), a = ours && now - oursAt < 25000, b = theirs && now - theirsAt < 25000;
+    if (!a && !b && now - since < 4000) return;
+    const far = (ours && placeOf((ours.sides || {}).B, '')) || 'the other computer';
+    body.innerHTML = '';
+    if (b) { const f = fetching(theirs); body.appendChild(row('This computer', far, f.why, f.good, f.last)); }
+    else if (now - since < 4000) body.appendChild(h('<tr><td colspan="4" class="hint">Asking the other computer…</td></tr>'));
+    else body.appendChild(row('This computer', far, a && !((ours.sides || {}).B || {}).connected ? 'the other computer is not connected'
+      : 'the other computer\'s bridge is not connected here. There, open UMM Surveillance, A second computer, and give this computer\'s address', false, ''));
+    if (a) { const f = fetching(ours); body.appendChild(row(far, 'this computer', f.why, f.good, f.last)); }
+    else body.appendChild(row(far, 'this computer', 'this computer\'s bridge does not answer', false, ''));
+  };
+  ctx.subscribe(OURS, 104, [], m => { const s = read(m); if (s) { ours = s; oursAt = Date.now(); draw(); } });
+  ctx.subscribe(THEIRS, 104, [], m => { const s = read(m); if (s) { theirs = s; theirsAt = Date.now(); draw(); } });
+  const askBoth = () => {
+    // the panel asks its own bridge itself; here, the other of the two
+    ctx.send(`${ctx.agent.mtype === OURS ? THEIRS : OURS},103`);
+    setTimeout(draw, 1500);
+  };
+  setTimeout(draw, 4200);
+  return askBoth;
+};
+
 UMM.panel({
   name: 'bridge',
   what: ['Bridge'],
@@ -11,12 +76,20 @@ UMM.panel({
     const M = agent.mtype;
     const here = (agent.name.match(/-([AB])$/) || [])[1] || null;
     const far = here === 'A' ? 'B' : here === 'B' ? 'A' : null;
-    el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
+    const pair = /^SurveillanceBridge/.test(agent.name);
+    el.appendChild(h(pair ? `<div><h1>${esc(agent.name)}</h1>
+      <p class="sub">Keeps the recordings of two surveillance computers on both of them.</p></div>`
+      : `<div><h1>${esc(agent.name)}</h1>
       <p class="sub">Joins this router to another. It forwards only what it is asked to: a forward
       fetches the far router's messages of one mtype (and subtype) to this router, or sends this
       router's to the far one. Copies arrive on channel 7, with the router they came from added last.
       <br><code>mtype ${M}</code>${here ? ` · this router is side ${here}` : ''}</p></div>`));
-    const cards = h('<div class="cards"></div>'); el.appendChild(cards);
+    const askPair = pair ? recordingsCard(ctx) : () => {};
+    const cards = h('<div class="cards"></div>');
+    if (pair) {
+      const inner = h('<details class="raw"><summary>The bridge itself: its connections, and forwarding other messages</summary></details>');
+      inner.appendChild(cards); el.appendChild(inner);
+    } else el.appendChild(cards);
 
     const sides = h(`<div class="card wide"><h3>The two routers</h3>
       <table class="tbl"><thead><tr><th>Side</th><th>Address</th><th>Connected</th><th>Router</th><th>Identity</th></tr></thead>
@@ -76,10 +149,10 @@ UMM.panel({
       setTimeout(ask, 400);
     };
 
-    const list = h(`<div class="card"><h3>Forwards</h3>
-      <table class="tbl"><thead><tr><th>Messages</th><th>Direction</th><th>Arrive on</th><th>Made by</th><th>Left</th><th></th></tr></thead>
+    const list = h(`<div class="card wide"><h3>What this bridge forwards</h3>
+      <table class="tbl"><thead><tr><th>Messages</th><th>From</th><th>To</th><th>Arrive on</th><th>For</th><th></th></tr></thead>
       <tbody><tr><td colspan="6" class="hint">Asking…</td></tr></tbody></table></div>`);
-    cards.appendChild(list);
+    cards.insertBefore(list, add);
 
     const seen = h(`<div class="card wide"><h3>Routers whose messages cross the bridge</h3>
       <table class="tbl"><thead><tr><th>Router</th><th>Through side</th><th>Last message</th></tr></thead>
@@ -87,7 +160,7 @@ UMM.panel({
       <div class="br"><button class="btn sm">Ask again</button></div></div>`);
     cards.appendChild(seen);
 
-    const ask = () => ctx.send(`${M},103`);
+    const ask = () => { ctx.send(`${M},103`); askPair(); };
     seen.querySelector('button').onclick = ask;
     const pill = (ok, yes, no) => `<span class="pill${ok ? ' on' : ' warn'}">${ok ? yes : no}</span>`;
     ctx.subscribe(M, 104, [], msg => {
@@ -105,10 +178,12 @@ UMM.panel({
       if (!fws.length) fb.innerHTML = '<tr><td colspan="6" class="hint">None: nothing crosses the bridge.</td></tr>';
       for (const f of fws) {
         const out = here ? f.to !== here : false;
-        const dir = here ? (out ? 'from here, out' : 'to here, in') : `to side ${f.to}`;
-        const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td><td>${esc(dir)}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
-          <td>channel ${esc(f.channel == null ? 7 : f.channel)}</td><td>${esc(f.from)}</td><td>${f.seconds_left == null ? '' : esc(f.seconds_left + ' s')}</td>
-          <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : ''}</td></tr>`);
+        // a side by what a reader knows it as: "this router", or the far one's address
+        const where = label => label === here ? 'this router' : placeOf((st.sides || {})[label], `side ${label}`);
+        const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td>
+          <td>${esc(where(f.to === 'A' ? 'B' : 'A'))}</td><td>→ ${esc(where(f.to))}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
+          <td>channel ${esc(f.channel == null ? 7 : f.channel)}</td><td>${f.seconds_left == null ? 'until cancelled' : esc(f.seconds_left + ' s more')}</td>
+          <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : '<span class="hint">set in its options</span>'}</td></tr>`);
         const b = tr.querySelector('button');
         if (b) b.onclick = async () => {
           const r = await ctx.send(`${M},108 Int ${f.mtype} Int ${f.subtype}` + (out ? ' Bool[outgoing] true' : ''));
@@ -129,3 +204,4 @@ UMM.panel({
     el.appendChild(more); ctx.generic(more);
   },
 });
+}

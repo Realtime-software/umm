@@ -218,6 +218,10 @@ UMM Manager Guide, section 1.4, has the details.
   computer in UMM Surveillance, or runumm surveillance other ADDRESS, on both.
   Each can tell you, or sound an alarm, when the other stops answering (the
   new OtherDown, mtype 5524, off until you choose).
+  SurveillanceBridge's tab shows which way the recordings go, both ways, and
+  whether each is on.
+- A bridge's tab lists what it forwards as from one router to the other, by
+  address, and is wide enough to read.
 - A bridge says when its connection to the far router goes, and when it is
   back: LinkLost (11,109) and LinkBack (11,110), which any agent can act on.
 - New: runumm setup camera installs just what cameras, microphones and video
@@ -250,6 +254,9 @@ UMM Manager Guide, section 1.4, has the details.
 - On Fedora, setting up cameras also installs the real H.264 library: Fedora
   comes with a stand-in that plays nothing, so there was no live picture.
 - With no camera plugged in, UMM says so plainly.
+- What sets it off, on the Observer's tab, is simpler: tick Movement, Sound or
+  both, with each one's trigger beside it, for the camera shown. An area you
+  draw takes the place of the whole picture, which used to go on counting.
 - The UMM Manager, UMM Surveillance and the console work in older browsers and
   on older Macs: Safari 11, and the apps' own windows from macOS 10.13.
 - A camera that got stuck is started afresh on Python 3.9 too; it stopped there.
