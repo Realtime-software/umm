@@ -10,7 +10,13 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Next release
+## 1.9.0 - 29 December 2026
+
+The main thing in this release is UMM Surveillance. It turns a computer with
+a camera, an old one if you like, into a security camera that records when
+something moves or makes a sound, and keeps the recordings on your own
+computers. The manuals have a new guide to it: Turn an Old Computer into a
+Security Camera.
 
 - Video files as messages, with their sound (media/video): a new video agent
   (mtype 5512, group video) plays a file and the camera's viewer shows it,
