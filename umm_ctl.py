@@ -4403,9 +4403,26 @@ def _keeper_start(cfg: Config, resume: bool = False) -> None:
                          stdout=out, stderr=subprocess.STDOUT, **kw)
 
 
+def _new_cameras(cfg: Config, seen: set, asked: set) -> set:
+    """Cameras that are on and nothing here records yet, such as one on a
+    computer that has just joined: each is set up once, as UMM Surveillance's
+    window does, which may be closed.  SEEN: those of the last look, so that
+    an open window is first.  Returns this look's."""
+    if not _starts_recordings(cfg):
+        return set()
+    now = {c['camera'] for c in _surveillance_now(cfg).get('cameras', [])
+           if c.get('state') == 'on' and (c.get('no_control') or c.get('new'))} - asked
+    if now & seen:
+        asked |= now
+        subprocess.call([sys.executable, str(Path(__file__).resolve()), '--config',
+                         str(cfg.config_files[0].resolve()), 'surveillance', 'controls'],
+                        cwd=str(UMM_ROOT), stdin=subprocess.DEVNULL)
+    return now
+
+
 def _surveillance_keep(cfg: Config, resume: bool = False, every: float = 10) -> int:
     """In the background while surveillance is on and its agents run here: the
-    computer is kept awake.  RESUME: it has just started, so UMM is started
+    computer is kept awake, and a new camera set up to be recorded.  RESUME: it has just started, so UMM is started
     first, once the main computer answers if this one joins another's."""
     from umm.tools import autostart
     say = lambda text: print(f"{time.strftime('%Y-%m-%d %H:%M:%S')}  {text}", flush=True)   # noqa: E731
@@ -4449,7 +4466,7 @@ def _surveillance_keep(cfg: Config, resume: bool = False, every: float = 10) -> 
                 autostart.keep_right(UMM_ROOT, conf, cfg.mode.upper())
             except (OSError, ValueError, subprocess.SubprocessError) as exc:
                 say(f'starting by itself: {exc}')
-        read, idle, said = stamp(), 0, 0.0
+        read, idle, said, looked, seen, asked = stamp(), 0, 0.0, time.monotonic(), set(), set()
         while cfg.surveillance_on and idle < 4:
             if time.monotonic() - said > 60 or not said:
                 said = time.monotonic()
@@ -4462,6 +4479,12 @@ def _surveillance_keep(cfg: Config, resume: bool = False, every: float = 10) -> 
                     say(f'settings not read: {exc}')
                     read = None
             idle = 0 if any(a.status() == 'running' for a in ours()) else idle + 1
+            if not idle and cfg.surveillance_on and time.monotonic() - looked > 30:
+                try:
+                    seen = _new_cameras(cfg, seen, asked)
+                except Exception as exc:
+                    say(f'looking for new cameras: {type(exc).__name__}: {exc}')
+                looked = time.monotonic()
         say('surveillance is off' if not cfg.surveillance_on else 'UMM was stopped')
         _keeper_say(cfg, None)
         return 0
@@ -4518,12 +4541,16 @@ def _tell_back(cfg: Config, off_since: float, say, waits=(0, 60, 120, 300, 600, 
 
 def _video_missing(cfg: Config, window: bool = False) -> bool:
     """Linux: whether the app's own window is there, or wanted, and could
-    not play the cameras' video.  Not when the browser was chosen for good."""
+    not play the cameras' video, or nothing here could.  Not when the browser was chosen for good."""
     if not sys.platform.startswith('linux'):
         return False
-    from umm.tools.needs import has_window_video
+    from umm.tools.needs import h264_works, has_window_video
     import umm_manager as mgr
-    if has_window_video() or not mgr.has_display() or mgr.load_prefs().get('window_offer') == 'no':
+    if has_window_video() or not mgr.has_display():
+        return False
+    if h264_works() is False:                     # Fedora: Firefox uses the same library
+        return True
+    if mgr.load_prefs().get('window_offer') == 'no':
         return False
     vpy = UMM_ROOT / '.venv' / 'bin' / 'python3'
     return window or mgr.has_webkit(str(vpy) if vpy.exists() else cfg.python)
@@ -4558,7 +4585,7 @@ def _surveillance_packages(cfg: Config, gaps: list, web: bool, window: bool) -> 
     return pkgs
 
 
-WINDOW_VIDEO = "playing the cameras' video in its own window"
+WINDOW_VIDEO = "playing the cameras' video on this computer"
 
 
 def _surveillance_setup(cfg: Config, words: List[str], as_json: bool = False) -> int:

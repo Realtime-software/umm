@@ -259,6 +259,12 @@ class Source:
                    [(name, 'avfoundation', {'framerate': r}) for r in ('30', '15', '25', '24')]
         if sys.platform.startswith('linux'):
             name = '/dev/video0' if dev == 'default' else dev
+            if dev == 'default' and not os.path.exists(name):
+                # a Raspberry Pi's others, from video10 on, are no cameras
+                found = [n for n in list_cameras() if len(n) == len(name)]
+                if not found:
+                    raise SourceError('no camera was found. Plug one in')
+                name = found[0]
             return [(name, 'v4l2', {'input_format': 'mjpeg', 'video_size': size,
                                     'framerate': '30'}),
                     (name, 'v4l2', {'video_size': size}), (name, 'v4l2', {})]
@@ -267,7 +273,7 @@ class Source:
             if dev == 'default':
                 found = list_cameras()
                 if not found:
-                    raise SourceError('no camera found: give Char[device] the camera\'s name')
+                    raise SourceError('no camera was found. Plug one in, or give its name')
                 name = found[0]
             return [(f'video={name}', 'dshow', {'video_size': size, 'framerate': '30'}),
                     (f'video={name}', 'dshow', {})]

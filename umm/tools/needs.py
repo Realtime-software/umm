@@ -162,12 +162,41 @@ WINDOW_PACKAGES = {'apt': ['python3-gi', 'gir1.2-webkit2-4.1'],
 # ... and for that window to play a camera's H.264 video: Ubuntu and Debian
 # leave it out, Raspberry Pi OS doesn't.  Firefox and Chromium have their own
 VIDEO_PACKAGES = {'apt': ['gstreamer1.0-libav', 'gstreamer1.0-plugins-bad'],
-                  'dnf': ['gstreamer1-plugin-openh264', 'gstreamer1-plugin-libav', 'gstreamer1-plugins-bad-free'],
+                  # Fedora comes with a fake libopenh264; the real one takes its place
+                  'dnf': ['openh264', 'gstreamer1-plugin-openh264', 'gstreamer1-plugin-libav', 'gstreamer1-plugins-bad-free'],
                   'pacman': ['gst-libav', 'gst-plugins-bad'],
                   'zypper': ['gstreamer-plugins-libav', 'gstreamer-plugins-bad']}
 
 
-def has_window_video(root: str = '/') -> bool:
+def h264_works(find=None, load=None) -> Optional[bool]:
+    """Whether FFmpeg's or Cisco's library here really decodes H.264, or None
+    if neither can be asked.  Fedora has FFmpeg without it, and a fake
+    libopenh264 (noopenh264) that loads and then does nothing."""
+    import ctypes
+    import ctypes.util
+    find, load, said = find or ctypes.util.find_library, load or ctypes.CDLL, None
+    try:
+        name = find('openh264')
+        if name:
+            lib, it = load(name), ctypes.c_void_p()
+            said = lib.WelsCreateDecoder(ctypes.byref(it)) == 0
+            if said:
+                lib.WelsDestroyDecoder(it)
+                return True
+    except (OSError, AttributeError):
+        pass
+    try:
+        name = find('avcodec')
+        if name:
+            get = load(name).avcodec_find_decoder_by_name
+            get.restype, get.argtypes = ctypes.c_void_p, [ctypes.c_char_p]
+            said = bool(get(b'h264'))
+    except (OSError, AttributeError):
+        pass
+    return said
+
+
+def has_window_video(root: str = '/', works=h264_works) -> bool:
     """Linux: whether GTK's WebKit can play H.264, by GStreamer's plugins: one
     that decodes it and one that reads its frames."""
     from pathlib import Path
@@ -175,7 +204,8 @@ def has_window_video(root: str = '/') -> bool:
     for lib in ('usr/lib', 'usr/lib64'):
         for pattern in ('gstreamer-1.0/*.so', '*/gstreamer-1.0/*.so'):
             found |= {p.name for p in Path(root, lib).glob(pattern)}
-    return 'libgstvideoparsersbad.so' in found and bool(found & {'libgstlibav.so', 'libgstopenh264.so'})
+    return 'libgstvideoparsersbad.so' in found and bool(found & {'libgstlibav.so', 'libgstopenh264.so'}) \
+        and works() is not False
 
 
 def system_command(packages: List[str], inst: Optional[Installer] = None,

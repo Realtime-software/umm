@@ -254,6 +254,16 @@ class CameraTest(unittest.TestCase):
                  INT.make_tlv(2, meta=C.META_CAMERA)])
         self.assertEqual(K.settings_from(fields(m)), {'fps': 4, 'device': 'test', 'camera': 2})
 
+    def test_no_camera_on_linux_is_said_plainly(self):
+        from unittest import mock
+        src = K.Source('default', 10, 640, None, None)
+        with mock.patch.object(K.sys, 'platform', 'linux'), mock.patch.object(K.os.path, 'exists', return_value=False):
+            with mock.patch.object(K, 'list_cameras', return_value=['/dev/video10', '/dev/video11']), \
+                    self.assertRaisesRegex(K.SourceError, 'no camera was found. Plug one in'):
+                src.tries()
+            with mock.patch.object(K, 'list_cameras', return_value=['/dev/video10', '/dev/video2']):
+                self.assertEqual(src.tries()[0][0], '/dev/video2')
+
     def test_quality_scale(self):
         self.assertEqual(K.qscale(100), 2)
         self.assertEqual(K.qscale(1), 31)

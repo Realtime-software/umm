@@ -148,7 +148,7 @@ async function turnOn() {
   box.hidden = false; draw();
   $('needNo').onclick = () => { box.hidden = true; $('power').focus(); };
   if (hand) return $('needNo').focus();
-  $('needGo').onclick = () => { if (sudo) return inTerminal(n.missing.some(m => m.includes('own window'))); box.hidden = true; setUp = {window: n.window}; act({do: 'setup', window: n.window}); };
+  $('needGo').onclick = () => { if (sudo) return inTerminal(n.missing.some(m => m.includes("cameras' video"))); box.hidden = true; setUp = {window: n.window}; act({do: 'setup', window: n.window}); };
   $('needGo').focus();
 }
 // a password is needed: installed in a terminal, and turned on when that has finished

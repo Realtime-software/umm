@@ -245,6 +245,11 @@ UMM Manager Guide, section 1.4, has the details.
   A computer that joins another waits until that one answers. If CameraDown
   is set to send you a message, you get one when surveillance is back.
 - While surveillance is on, the computer does not go to sleep.
+- A camera that joins, on this computer or another, is set up to be recorded
+  within a minute or two even if UMM Surveillance's window is closed.
+- On Fedora, setting up cameras also installs the real H.264 library: Fedora
+  comes with a stand-in that plays nothing, so there was no live picture.
+- With no camera plugged in, UMM says so plainly.
 - The UMM Manager, UMM Surveillance and the console work in older browsers and
   on older Macs: Safari 11, and the apps' own windows from macOS 10.13.
 - A camera that got stuck is started afresh on Python 3.9 too; it stopped there.

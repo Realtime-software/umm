@@ -203,6 +203,24 @@ class KeeperTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.assertEqual(self.told, [])
 
+    def test_a_new_camera_is_set_up_once_if_no_window_does(self):
+        cfg, cams, asked = self.cfg('[surveillance]\non = yes\n'), [], set()
+        call = mock.Mock(return_value=0)
+        with mock.patch.object(umm_ctl, '_surveillance_now', lambda c: {'cameras': cams}), \
+                mock.patch.object(umm_ctl.subprocess, 'call', call):
+            cams[:] = [{'camera': 1, 'state': 'on', 'no_control': False, 'new': False},
+                       {'camera': 2, 'state': 'on', 'no_control': True, 'new': True},
+                       {'camera': 3, 'state': 'missing', 'no_control': True}]
+            seen = umm_ctl._new_cameras(cfg, set(), asked)
+            self.assertEqual((seen, call.call_count), ({2}, 0))          # the window may do it
+            seen = umm_ctl._new_cameras(cfg, seen, asked)
+            self.assertEqual(call.call_args[0][0][-2:], ['surveillance', 'controls'])
+            umm_ctl._new_cameras(cfg, umm_ctl._new_cameras(cfg, seen, asked), asked)
+            self.assertEqual(call.call_count, 1)                         # once
+            joined = self.cfg('[settings]\nrouter = 192.0.2.7\n[surveillance]\non = yes\nagents = camera\n')
+            self.assertEqual(umm_ctl._new_cameras(joined, {2}, set()), set())
+            self.assertEqual(call.call_count, 1)
+
     def test_off_nothing_is_started(self):
         self.keep(self.cfg('[surveillance]\non = no\n'), True)
         self.assertEqual(self.calls, [])

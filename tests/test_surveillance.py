@@ -5,6 +5,7 @@ import copy
 import io
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest import mock
 
@@ -298,7 +299,7 @@ class SettingsTest(unittest.TestCase):
         apt = mock.Mock(sudo=True)
         apt.name = 'apt'
 
-        def go(gaps, web, window, venv=False, webkit=False, system='linux', video=True):
+        def go(gaps, web, window, venv=False, webkit=False, system='linux', video=True, h264=None):
             with mock.patch.object(umm_ctl.sys, 'platform', system), \
                     mock.patch.object(needs, 'installer', return_value=apt), \
                     mock.patch.object(umm_ctl, 'UMM_ROOT', Path('/nowhere')), \
@@ -307,6 +308,7 @@ class SettingsTest(unittest.TestCase):
                     mock.patch.object(umm_manager, 'has_display', return_value=True), \
                     mock.patch.object(umm_manager, 'load_prefs', return_value={}), \
                     mock.patch.object(needs, 'has_window_video', return_value=video), \
+                    mock.patch.object(needs, 'h264_works', return_value=h264), \
                     mock.patch.object(umm_manager, 'has_webkit', return_value=webkit):
                 return umm_ctl._surveillance_packages(cfg, gaps, web, window)
         self.assertEqual(go([camera, speech], True, False), ['python3-venv', 'espeak-ng'])
@@ -318,6 +320,7 @@ class SettingsTest(unittest.TestCase):
         self.assertEqual(go([], False, False, venv=True, webkit=True, video=False),
                          ['gstreamer1.0-libav', 'gstreamer1.0-plugins-bad'])
         self.assertEqual(go([], False, False, venv=True, video=False), [])         # only a browser
+        self.assertEqual(len(go([], False, False, venv=True, video=False, h264=False)), 2)   # which could not either
 
     def test_whether_the_window_plays_video(self):
         from umm.tools.needs import has_window_video
@@ -325,9 +328,25 @@ class SettingsTest(unittest.TestCase):
             lib = Path(d, 'usr/lib/aarch64-linux-gnu/gstreamer-1.0')
             lib.mkdir(parents=True)
             (lib / 'libgstvideoparsersbad.so').touch()
-            self.assertFalse(has_window_video(d))
+            self.assertFalse(has_window_video(d, lambda: True))
             (lib / 'libgstlibav.so').touch()
-            self.assertTrue(has_window_video(d))
+            self.assertTrue(has_window_video(d, lambda: True))
+            self.assertTrue(has_window_video(d, lambda: None))           # neither could be asked
+            self.assertFalse(has_window_video(d, lambda: False))         # Fedora's fake library
+
+    def test_which_libraries_decode_h264(self):
+        from umm.tools.needs import h264_works
+
+        def works(cisco=None, ffmpeg=None):
+            libs = {}
+            if cisco is not None:
+                libs['openh264'] = SimpleNamespace(WelsCreateDecoder=lambda p: 0 if cisco else 3,
+                                                   WelsDestroyDecoder=lambda p: None)
+            if ffmpeg is not None:
+                libs['avcodec'] = SimpleNamespace(avcodec_find_decoder_by_name=mock.Mock(return_value=ffmpeg or None))
+            return h264_works(lambda n: n if n in libs else None, libs.__getitem__)
+        self.assertEqual([works(), works(cisco=False), works(cisco=False, ffmpeg=0), works(cisco=True, ffmpeg=0),
+                          works(cisco=False, ffmpeg=99), works(ffmpeg=99)], [None, False, False, True, True, True])
 
     def test_a_name_that_is_no_agent(self):
         cfg = self.read('[surveillance]\nagents = camera telescope\non = yes\n')
