@@ -795,6 +795,18 @@ foreground = true
         self.assertTrue(r['url'].startswith(f'http://127.0.0.1:{self.port}/surveillance#token='))
         self.assertEqual(self.req('POST', '/api/front', {})[1], {'window': False})
 
+    def test_turning_surveillance_off_asks_first(self):
+        rn = umm_manager.Runumm(ROOT, sys.executable, str(self.d / 'umm.conf'))
+
+        def answers(said):
+            with mock.patch.object(rn, 'command', lambda *w: [sys.executable, '-c', f'print("starting"); print({said!r})']), \
+                    mock.patch.object(rn, 'surveillance_do', return_value={'id': 1}) as do:
+                return rn.surveillance_off()['answer'], do.called
+        self.assertEqual(answers('{"answer": "off", "why": ""}'), ('off', True))
+        self.assertEqual(answers('{"answer": "on", "why": ""}'), ('on', False))
+        for said in ('{"answer": null, "why": "no screen"}', 'Traceback'):       # then the page asks
+            self.assertEqual(answers(said), (None, False))
+
     def test_surveillance_and_the_manager_can_both_be_open(self):
         f = self.d / 'both'
         f.mkdir(exist_ok=True)

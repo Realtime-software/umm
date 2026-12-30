@@ -454,7 +454,9 @@ too acts on every camera, or on the one you choose.  Without the recording:
 ## If a camera stops working
 
 CameraDown (camera_down.fsm, mtype 5521) hears the observer's Lost and Back.
-Its tab chooses a message, an alarm or both; it is off until you do.  It waits
+Its tab chooses a message, an alarm or both, and whether to show a window on the
+screen too (umm_dialog's, on the computer with the router; it stays until you
+close it); all are off until you choose.  It waits
 30 seconds, so a camera that is soon back says nothing, then "Camera 3 has not
 been working since 02:14 on 27 December", with the reason if it is known, and
 "Camera 3 is working again".  A camera you stop is not reported.  It has
@@ -492,7 +494,7 @@ says whether each direction is on.
 
 When the connection goes the bridge sends LinkLost, and LinkBack when it
 returns.  OtherDown (other_down.fsm) turns those into a message, an alarm or
-both, after two minutes, as a restart takes that long; it is off until you
+both, and a window if you like, after two minutes, as a restart takes that long; it is off until you
 choose, on its tab.  Set it on both, so each watches the other.  It says that
 the computer, its UMM or the network has gone.  A camera that stops there is
 for that computer's own CameraDown.

@@ -12,6 +12,7 @@
 SET camera ""                     # Which camera
 EACH camera Int[index]            # empty: every one, each with a state of its own
 SET tell off message alarm both   # If a camera goes down
+SET window off on                 # Show a window on the screen too
 SET wait 30                       # Seconds it must be down first
 SET who "me"                      # Who to tell (a name in notify.local.conf)
 SET alarm speech sound both       # What the alarm is
@@ -23,6 +24,9 @@ STATE UP
     NEXT_STATE WAITING
         RCV_MSG Observer,Lost Int[index] $camera  WHEN $tell message alarm both
         SND_MSG Timer,Request Char[name] "camera-$camera/down" UTime $wait Int 1 Msg{CameraDown,TimeUp Int[index] $camera Char[text] "{UTime[start]}" Char[why] "{Char[why]}"}
+    NEXT_STATE WAITING
+        RCV_MSG Observer,Lost Int[index] $camera  WHEN $tell off  WHEN $window on
+        SND_MSG Timer,Request Char[name] "camera-$camera/down" UTime $wait Int 1 Msg{CameraDown,TimeUp Int[index] $camera Char[text] "{UTime[start]}" Char[why] "{Char[why]}"}
 
 # WAITING: one that is back before the time is up is not worth waking anyone for.
 STATE WAITING
@@ -32,7 +36,8 @@ STATE WAITING
         RCV_MSG Observer,Back Int[index] $camera
         SND_MSG Timer,Cancel Char[name] "camera-$camera/down"
     NEXT_STATE DOWN
-        RCV_MSG CameraDown,TimeUp Int[index] $camera  WHEN $tell message alarm both
+        RCV_MSG CameraDown,TimeUp Int[index] $camera
+        SND_MSG Dialog,Alert Char[subject] "UMM Surveillance" Char[icon] "warning" Char[text] "Camera $camera has stopped working. It has not been working since {Char[text]}: {Char[why]}"  WHEN $window on
         SND_MSG Notify,Notify Char[to] $who Char[subject] "Camera $camera has stopped working" Char[text] "Camera $camera has not been working since {Char[text]}: {Char[why]}"  WHEN $tell message both
         SND_MSG Speaker,Play Char[filename] $sound Int[count] $times  WHEN $tell alarm both  WHEN $alarm sound both
         SND_MSG Speaker,Say Char[text] "Camera $camera has stopped working"  WHEN $tell alarm both  WHEN $alarm speech both
@@ -40,6 +45,6 @@ STATE WAITING
 # DOWN: it has been said once.
 STATE DOWN
     NEXT_STATE UP
-        RCV_MSG Observer,Back Int[index] $camera  WHEN $tell message alarm both
+        RCV_MSG Observer,Back Int[index] $camera
         SND_MSG Notify,Notify Char[to] $who Char[subject] "Camera $camera is working again" Char[text] "Camera $camera is working again, since {UTime[start]}"  WHEN $tell message both
         SND_MSG Speaker,Say Char[text] "Camera $camera is working again"  WHEN $tell alarm both  WHEN $alarm speech both

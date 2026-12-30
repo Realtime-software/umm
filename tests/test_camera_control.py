@@ -585,6 +585,8 @@ class DownTest(Machine, unittest.TestCase):
         self.agent.register(mtype=24, subtype=108, callback=lambda m: self.got.append('play'))
         self.agent.register(mtype=24, subtype=101, callback=lambda m: self.got.append(
             f"say {fields(m)[('Char', CHAR_META_TEXT)]}"))
+        self.agent.register(mtype=25, subtype=101, callback=lambda m: self.got.append(
+            f"window {fields(m)[('Char', CHAR_META_TEXT)]}"))
         self.set('wait', '0.4')
 
     def lost(self, n=3):
@@ -610,6 +612,23 @@ class DownTest(Machine, unittest.TestCase):
         self.assertEqual((self.state(), len(self.got)), ('UP', 2))
         self.assertEqual(self.got[1], 'tell phil | Camera 3 is working again | Camera 3 is working again, since '
                                       + self.T2)
+
+    def test_a_window(self):
+        self.set('window', 'on')                          # by itself
+        self.lost()
+        self.assertTrue(wait_until(lambda: self.got, 3))
+        said = f'window Camera 3 has stopped working. It has not been working since {self.T1}: it was unplugged'
+        self.assertEqual(self.got, [said])
+        self.back()                                       # and no window for that
+        self.assertEqual((self.state(), len(self.got)), ('UP', 1))
+        self.set('tell', 'message')                       # with a message
+        self.lost()
+        self.assertTrue(wait_until(lambda: len(self.got) == 3, 3))
+        self.assertEqual({g.split()[0] for g in self.got[1:]}, {'window', 'tell'})
+        self.set('tell', 'off')                           # all off while it is down
+        self.set('window', 'off')
+        self.back()
+        self.assertEqual((self.state(), len(self.got)), ('UP', 3))
 
     def test_back_in_time_says_nothing(self):
         self.set('tell', 'both')
@@ -654,6 +673,14 @@ class OtherDownTest(Machine, unittest.TestCase):
         self.send(self.BACK)
         self.assertEqual((self.state(), len(self.got)), ('UP', 2))
         self.assertIn(f'answering again, since {self.T2}', self.got[1])
+
+    def test_a_window(self):
+        self.set('window', 'on')
+        self.send(self.LOST)
+        self.assertTrue(wait_until(lambda: self.got, 3))
+        self.assertTrue(self.got[0].startswith('window The other surveillance computer has stopped answering.'))
+        self.send(self.BACK)
+        self.assertEqual((self.state(), len(self.got)), ('UP', 1))
 
     def test_a_restart_says_nothing(self):
         self.set('tell', 'both')

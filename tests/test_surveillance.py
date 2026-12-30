@@ -3,6 +3,7 @@ says is wrong (umm_ctl, media/camera/surveillance.py)."""
 import contextlib
 import copy
 import io
+import json
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -89,6 +90,49 @@ class SettingsTest(unittest.TestCase):
                 after = umm_ctl.parse_config(ROOT / 'umm.conf', local)
             return (code, local.read_text(), after, [a.name for a in stop.call_args[0][2]] if stop.called else [],
                     start.call_args[1]['only'] if start.called else set())
+
+    def ask(self, answer='', text='pressed', up=True, attached=True, router=''):
+        """runumm surveillance ask, with a pretend umm_dialog: what it says,
+        the Alerts it sent, and what it started."""
+        from umm.modules import dialog as D
+        sent = []
+
+        class Agent:
+            def __init__(self, **kw): self.on = None
+            def connect(self): return True
+            def disconnect(self): pass
+
+            def register(self, mtype, subtype, callback): self.on = callback
+
+            def send(self, mtype, subtype, tlvs):
+                sent.append((mtype, subtype, [D._plain(t) for t in tlvs if t.type_id == D.TLV_STRING]))
+                for b, w in (('Yes', 'pressed'), (answer, text)):      # another program's first
+                    data = b''.join(t.encode() for t in D.answer_tlvs(D.Result(b, '', 0, w)))
+                    self.on(mock.Mock(tdata=mock.Mock(value=data)))
+        out = io.StringIO()
+        with mock.patch.dict('os.environ', {'UMM_ROUTER': router}), mock.patch('umm.agent.UMMAgent', Agent), \
+                mock.patch.object(umm_ctl, '_port_open', lambda *a: up), \
+                mock.patch('media.camera.surveillance.running', lambda *a: [('umm_dialog', 25)] if attached else []), \
+                mock.patch.object(umm_ctl.AgentDef, 'state', lambda a: {'state': 'stopped'}), \
+                mock.patch.object(umm_ctl, 'DIALOG_WAIT', 0.1), \
+                mock.patch.object(umm_ctl, 'cmd_start') as start, contextlib.redirect_stdout(out):
+            cfg = umm_ctl.parse_config(ROOT / 'umm.conf', None)
+            self.assertEqual(umm_ctl.cmd_surveillance(cfg, ['ask']), 0)
+        return json.loads(out.getvalue().strip().splitlines()[-1]), sent, [c[0][1] for c in start.call_args_list]
+
+    def test_asked_before_it_is_turned_off(self):
+        said, sent, started = self.ask('Turn it off')
+        self.assertEqual((said['answer'], started), ('off', ['dialog']))
+        self.assertEqual(sent[0][:2], (25, 101))
+        self.assertEqual(sent[0][2][2:4], ['Leave it on', 'Turn it off'])      # Return leaves it on
+        self.assertEqual(self.ask('Leave it on')[0]['answer'], 'on')
+        self.assertEqual(self.ask('', 'timed out')[0]['answer'], 'on')
+        said = self.ask('', 'no screen here')[0]                  # the page asks instead
+        self.assertEqual(said, {'answer': None, 'why': 'no screen here'})
+        self.assertIsNone(self.ask('Turn it off', attached=False)[0]['answer'])
+        self.assertIsNone(self.ask('Turn it off', up=False)[0]['answer'])
+        said, sent, started = self.ask('Turn it off', router='192.0.2.1')     # joined to another's router
+        self.assertEqual((said['answer'], sent, started), (None, [], []))
 
     def test_choose(self):
         some = sorted(GROUP - {'camera-alarm', 'speaker'})

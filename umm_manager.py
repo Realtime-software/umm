@@ -248,6 +248,7 @@ class Runumm:
         self._watch: Optional[subprocess.Popen] = None
         self._watched: dict = {}                # what surveillance watch said last
         self._watch_asked = 0.0
+        self._asking = False                 # whether to turn surveillance off
         self.address = ''                       # this Manager's own, with its token
 
     def command(self, *args: str) -> List[str]:
@@ -807,6 +808,26 @@ class Runumm:
         threading.Thread(target=self._run_job, args=(job, self.command('surveillance', *words)),
                          daemon=True).start()
         return self.job_view(job)
+
+    def surveillance_off(self) -> dict:
+        """Ask first, in umm_dialog's window; then turn it off, if that was the
+        answer: here, so it is done even if the page has gone.  'answer' is
+        None if it could not be asked, for the page to ask instead."""
+        with self._lock:
+            if self._asking:
+                return {'answer': 'on', 'why': 'already asking', 'job': None}
+            self._asking = True
+        try:
+            r = subprocess.run(self.command('surveillance', 'ask'), cwd=str(self.folder), stdin=subprocess.DEVNULL,
+                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180, env=self.env(), **NO_WINDOW)
+            last = r.stdout.decode('utf-8', errors='replace').strip().splitlines()[-1:]
+            said = json.loads(last[0]) if last else {}
+            answer, why = said.get('answer'), str(said.get('why') or '')
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired) as exc:
+            answer, why = None, str(exc)
+        finally:
+            self._asking = False
+        return {'answer': answer, 'why': why, 'job': self.surveillance_do('off') if answer == 'off' else None}
 
     def surveillance_needs(self) -> dict:
         """What has to be installed before it can be turned on; and whether to
@@ -2378,6 +2399,7 @@ POST_NOW = {
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
     '/api/surveillance': lambda rn, body: {'job': rn.surveillance_do(str(body.get('do')), body.get('agents'), body)},
+    '/api/surveillance-off': lambda rn, body: rn.surveillance_off(),
     '/api/open-manager': lambda rn, body: open_app(rn.folder) or {'opening': True},
     '/api/front': lambda rn, body: come_forward(),
     '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),

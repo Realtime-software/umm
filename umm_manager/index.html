@@ -358,7 +358,7 @@ async function openTerminal(name) {
 }
 function confirmStop(a) {
   if (a.router || a.supervisor)
-    return confirm(`Stop ${a.name}? Everything else ${a.router ? 'talks through it' : 'it started stops with it'}.`);
+    return confirm(`Stop ${nameOf(a)}? Everything else ${a.router ? 'talks through it' : 'it started stops with it'}.`);
   return true;
 }
 async function pollJob() {
@@ -506,8 +506,8 @@ function home() {
     </div></div>
   ${nodesCard()}
   ${failed.length || failedElsewhere.length ? `<div class="card"><h2 style="color:var(--danger)">Failed</h2>${failed.map(a =>
-    `<div class="why"><a class="link" data-sel="${esc(a.name)}">${esc(a.name)}</a>: ${esc(exitText(a.exit))}</div>`).join('')}${failedElsewhere.map(([e, a]) =>
-    `<div class="why"><a class="link" data-sel="${esc(a.name)}" data-node="${esc(e.node)}">${esc(a.name)}</a> on ${esc(e.node)}${a.why ? ': ' + esc(a.why) : ''}</div>`).join('')}</div>` : ''}
+    `<div class="why"><a class="link" data-sel="${esc(a.name)}">${esc(nameOf(a))}</a>: ${esc(exitText(a.exit))}</div>`).join('')}${failedElsewhere.map(([e, a]) =>
+    `<div class="why"><a class="link" data-sel="${esc(a.name)}" data-node="${esc(e.node)}">${esc(nameOf(a))}</a> on ${esc(e.node)}${a.why ? ': ' + esc(a.why) : ''}</div>`).join('')}</div>` : ''}
   <div class="card"><h2>Web pages</h2>
     <p class="hint">${up ? 'The console, where you watch the messages. Each agent\'s own panel is on the <a class="link" data-go="agents">Agents</a> page: click the agent.' : 'Available once UMM is running.'}</p>
     <div class="row"><button class="btn" data-web="" ${up ? '' : 'disabled'}>Open console</button></div>
@@ -746,7 +746,7 @@ function copyDialog(name) {
   let base = name.replace(/-?\d+$/, ''), n = 2;
   while (S.agents.some(x => x.name === `${base}-${n}`)) n++;
   const d = $('dlg');
-  d.innerHTML = `<h2>Another ${esc(a.name)}</h2>
+  d.innerHTML = `<h2>Another ${esc(nameOf(a))}</h2>
     <p class="hint">A copy of ${esc(a.display_name)} (${esc(a.module)}) under its own name and mtype, with the same options.
       It goes in umm.local.conf; it gets no start-up messages: send it its own.</p>
     <div class="form"><label for="c_name">Name</label><input class="in" id="c_name" value="${esc(base)}-${n}">
@@ -857,7 +857,7 @@ function agentPanel() {
   if (!a) { panel.classList.remove('show'); return; }
   panel.classList.add('show');
   const up = upHere(), base = consoleBase();
-  $('ptitle').textContent = a.name;
+  $('ptitle').textContent = nameOf(a);
   $('phint').textContent = selNode ? `on ${selNode}` : '';
   $('pown').disabled = !up; $('preload').disabled = !up;
   $('pown').textContent = own ? 'Bring forward' : 'Own window';
@@ -1030,7 +1030,7 @@ function libShow(rep, fname) {
           okb.remove(); $('l_no').textContent = 'Close';
         } else libClose();
         sel = (rep.agents[0] || {}).name || null; selNode = null;
-        toast(`Added ${e.title || e.name}`); SH = null; issuesCache = null; refresh();
+        toast(`Added ${e.title || e.name}: it is on the Library card, near the bottom of Agents`); SH = null; issuesCache = null; refresh();
       } else okb.disabled = false;
     } catch (er) { $('l_out').innerHTML = `<span class="e">${esc(er.message)}</span>`; okb.disabled = false; }
   };
@@ -1092,6 +1092,9 @@ function loadSetup(force) {
     .catch(err => { if (n === setupAsked) toast(err.message); });
 }
 
+// The name an agent goes by, as on its tab and in its messages; a.name is its
+// section in umm.conf, which runumm takes.
+const nameOf = a => a.display_name || a.name;
 // What an agent or a group does, in a line (description = in umm.conf).
 // Another machine's report has only those of its own (its umm.local.conf), to
 // stay small: for the rest, this machine's agent or group of that name says it.
@@ -1222,7 +1225,7 @@ function chip(a, enabled, node) {
   const why = a.exit ? exitText(a.exit) : a.why || '';
   return `<button class="chip ${st} ${sel === a.name && selNode === (node || null) ? 'sel' : ''} ${busy() ? 'busy' : ''}" data-sel="${esc(a.name)}"${node ? ` data-node="${esc(node)}"` : ''}
     title="${esc(a.display_name || a.name)}: ${esc(STATE_WORD[a.state] || a.state)}${why ? ' - ' + esc(why) : ''}${agentAbout(a) ? '\n' + esc(agentAbout(a)) : ''}"
-    ${!enabled && a.state !== 'running' ? 'data-off="1"' : ''}><span class="dot ${st}"></span>${esc(a.name)}</button>`;
+    ${!enabled && a.state !== 'running' ? 'data-off="1"' : ''}><span class="dot ${st}"></span>${esc(nameOf(a))}</button>`;
 }
 
 // Another node's agent: what its report says, and Start / Stop / Restart by
@@ -1233,9 +1236,9 @@ function nodeSide(side) {
   side.classList.add('show');
   const on = e.answering, b = busy() || !on, dn = `data-node="${esc(e.node)}"`;
   const running = a.state === 'running' || a.state === 'restarting';
-  const html = `<div class="row"><div class="dot ${a.state === 'finished' || a.state === 'elsewhere' ? '' : a.state}"></div><h2>${esc(a.name)}</h2>
+  const html = `<div class="row"><div class="dot ${a.state === 'finished' || a.state === 'elsewhere' ? '' : a.state}"></div><h2>${esc(nameOf(a))}</h2>
       <div class="grow"></div><button class="btn sm" id="sclose">&times;</button></div>
-    <p class="hint">${esc(a.display_name || a.name)} &middot; on <b>${esc(e.node)}</b> (${esc(e.host || '')})</p>
+    <p class="hint"><span class="mono" title="Its name in umm.conf and for runumm">${esc(a.name)}</span> &middot; on <b>${esc(e.node)}</b> (${esc(e.host || '')})</p>
     ${agentAbout(a) ? `<p class="what">${esc(agentAbout(a))}</p>` : ''}
     <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${on && a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
     ${a.why ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(a.why)}</div>` : ''}
@@ -1270,9 +1273,9 @@ function sidePanel() {
   const up = upHere() || a.router, b = busy();
   const running = a.state === 'running' || a.state === 'restarting';
   const fg = a.foreground;
-  const html = `<div class="row"><div class="dot ${a.state === 'finished' ? '' : a.state}"></div><h2>${esc(a.name)}</h2>
+  const html = `<div class="row"><div class="dot ${a.state === 'finished' ? '' : a.state}"></div><h2>${esc(nameOf(a))}</h2>
       <div class="grow"></div><button class="btn sm" id="sclose">&times;</button></div>
-    <p class="hint">${esc(a.display_name)} &middot; ${esc(a.module)}</p>
+    <p class="hint"><span class="mono" title="Its name in umm.conf and for runumm">${esc(a.name)}</span> &middot; ${esc(a.module)}</p>
     ${a.description ? `<p class="what">${esc(a.description)}</p>` : ''}
     <div class="big" style="font-size:16px">${esc(STATE_WORD[a.state] || a.state)}${a.state === 'running' && a.since ? ` <span class="hint">for ${since(a.since)}</span>` : ''}</div>
     ${a.exit ? `<div class="${a.state === 'failed' ? 'why' : 'hint'}">${a.state === 'running' ? 'Last: ' : ''}${esc(exitText(a.exit))}</div>` : ''}
@@ -1312,7 +1315,7 @@ function sidePanel() {
     ${a.copy_of ? `<p class="hint">A copy of <a class="link" data-sel="${esc(a.copy_of)}">${esc(a.copy_of)}</a>, made with Add another.
         <button class="btn sm d" data-uncopy="${esc(a.name)}" ${running || b ? 'disabled' : ''}>Remove</button></p>` : ''}
     ${!a.router && !a.supervisor && !a.library && !/bridge$|umm_gui/.test(a.module) ? `<p><button class="btn sm" data-copy="${esc(a.name)}" ${b ? 'disabled' : ''}>Add another...</button>
-        <span class="hint">another ${esc(a.name)} with its own name and mtype</span></p>` : ''}
+        <span class="hint">another ${esc(nameOf(a))} with its own name and mtype</span></p>` : ''}
     ${a.groups.length && !a.router && !a.supervisor && !a.service ? `<p class="hint">Starting it alone does not start the rest of its group, nor send the group's start-up messages: use Start group for that.</p>` : ''}
     <h3>Its log</h3><pre class="log" id="slog">...</pre>`;
   if (html === lastSide) return;            // unchanged: leave it be (and the log in it)
@@ -1530,7 +1533,7 @@ async function installWindowInTerminal() {
 let logAgent = '';
 function logsPage() {
   return `<h1>Logs</h1><div class="row"><label>Agent <select id="lsel"><option value="">all</option>
-    ${S.agents.map(a => `<option ${a.name === logAgent ? 'selected' : ''}>${esc(a.name)}</option>`).join('')}</select></label>
+    ${S.agents.map(a => `<option value="${esc(a.name)}" ${a.name === logAgent ? 'selected' : ''}>${esc(nameOf(a))}</option>`).join('')}</select></label>
     <button class="btn sm" id="lref">Refresh</button><span class="hint mono">${esc(S.log_file || 'no log yet')}</span></div>
     <pre class="log" id="lout" style="max-height:72vh">...</pre>`;
 }

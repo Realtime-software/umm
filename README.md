@@ -193,7 +193,8 @@ runumm start
 `runumm` is a thin wrapper around `umm_ctl.py` (the service manager). `runumm start`
 brings up the **core stack**: the router (port **5300**) and the supervisor, which in
 turn launches the timer, the type directory, the web console server (port **8765**), and
-the two built-in match plugins (string and coordinate matching).
+the two built-in match plugins (string and coordinate matching). It also starts
+umm_dialog, which shows windows with questions and notices on this computer's screen.
 
 Then open the web console in a browser:
 

@@ -72,6 +72,7 @@ dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:v
 #sbody .ticks{display:flex;flex-wrap:wrap;gap:2px 22px}
 .btns{display:flex;gap:8px;margin-left:auto;flex:none}
 #cams.many .btn{font-size:13px;padding:3px 9px}#cams.many .what{padding:9px 11px}
+#sure{width:min(92vw,430px);padding:20px 22px}#sure p{margin:0 0 8px}#sure .row{display:flex;flex-direction:row-reverse;gap:8px;margin-top:18px}
 dialog::backdrop{background:#000a}dialog .head{padding:10px 14px;margin:0}dialog iframe{display:block;width:100%;height:min(80vh,820px);border:0}
 footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}footer span{flex:1;min-width:240px}
 @media (max-width:560px){header{flex-wrap:wrap;gap:10px;padding:12px 14px}h1{display:none}main{padding:14px}}
@@ -85,9 +86,6 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <button id="power" role="switch" aria-checked="false" aria-label="Surveillance on or off" disabled><i></i></button>
 </header>
 <main>
-  <div class="note ask" id="sure" hidden><p><b>Turn surveillance off on this computer?</b></p>
-    <p>Its cameras stop, and nothing is recorded until you turn it on again.</p>
-    <div class="row"><button class="btn p" id="yesOff">Turn it off</button><button class="btn" id="noOff">Leave it on</button></div></div>
   <div class="note ask" id="need" hidden></div>
   <div class="note" id="trouble" hidden></div>
   <section id="rsec"><h2><label for="recs">Recordings</label></h2><select id="recs" hidden></select><button class="btn" id="playRec" hidden>Play</button>
@@ -102,6 +100,9 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <section id="auto" hidden><label><input type="checkbox" id="autoOn"><span><b>Start by itself when this computer starts</b><small>So surveillance comes back after a power cut. While it is on, the computer doesn&rsquo;t go to sleep.</small></span></label><div id="autoSay"></div></section>
   <footer><span id="closeSay">Closing this window doesn&rsquo;t stop surveillance.</span><button class="btn" id="manager">Open the UMM Manager</button></footer>
 </main>
+<dialog id="sure" aria-labelledby="sureQ"><p><b id="sureQ">Turn surveillance off on this computer?</b></p>
+  <p>Its cameras stop, and nothing is recorded until you turn it on again.</p>
+  <div class="row"><button class="btn p" id="noOff" autofocus>Leave it on</button><button class="btn" id="yesOff">Turn it off</button></div></dialog>
 <dialog id="setup" aria-label="Settings"><div class="head"><h2 id="stitle">Settings</h2><button class="btn" id="sclose">Close</button></div>
   <div class="tabs" id="stabs"></div><div id="sbody"></div></dialog>
 <dialog id="player" aria-label="Recordings"><div class="head"><h2 id="ptitle">Recordings</h2><button class="btn" id="pclose">Close</button></div><div id="pbody"></div></dialog>
@@ -123,16 +124,25 @@ const list = (a, and = 'and') => a.length < 2 ? a.join('') : `${a.slice(0, -1).j
 const cameras_ = a => `camera${a.length > 1 ? 's' : ''} ${list(a)}`, are = a => a.length > 1 ? 'are' : 'is';
 const base = r => r && /^http:\/\/localhost:\d+\/$/.test(r) ? r : null;
 
-let rep = null, old = false, why0 = '', job = null, failed = null, shownJob = 0, asked = new Set(), big = null, recsAt = 0, wasRecording = '';
+let rep = null, old = false, why0 = '', job = null, failed = null, shownJob = 0, asked = new Set(), big = null, recsAt = 0, wasRecording = '', asking = false;
 const busy = () => !!(job && job.running);
 
 // ── on and off ──────────────────────────────────────────────────────────────
 async function act(d) {
-  failed = null; $('sure').hidden = true;
+  failed = null; if ($('sure').open) $('sure').close();
   try { job = (await api('/api/surveillance', d)).job; shownJob = job.id; } catch (e) { failed = {why: e.message, lines: []}; }
   draw();
 }
-$('power').onclick = () => { if (rep && rep.on) { $('sure').hidden = false; $('noOff').focus(); } else turnOn(); };
+$('power').onclick = () => { if (asking) return; if (rep && rep.on) turnOff(); else turnOn(); };
+// asked in a window of umm_dialog's, or here if that can't show one
+async function turnOff() {
+  asking = true; failed = null; draw();
+  let r = null; try { r = await api('/api/surveillance-off', {}); } catch { /* asked here */ }
+  asking = false;
+  if (r && r.job) { job = r.job; shownJob = job.id; }
+  draw();
+  if (!r || !r.answer) $('sure').showModal();
+}
 // the first time, what the cameras need is installed first
 let checking = false, setUp = null;       // setUp: turned on after that, and moved to a window of its own
 async function turnOn() {
@@ -170,7 +180,7 @@ async function inTerminal(video) {
   }
 }
 $('yesOff').onclick = () => act({do: 'off'});
-$('noOff').onclick = () => { $('sure').hidden = true; $('power').focus(); };
+$('noOff').onclick = () => { $('sure').close(); $('power').focus(); };
 $('manager').onclick = async () => { try { await api('/api/open-manager', {}); } catch (e) { failed = {why: e.message, lines: []}; draw(); } };
 
 // ── the line at the top ─────────────────────────────────────────────────────
@@ -178,6 +188,7 @@ function headline() {
   let lamp = '', a = 'Looking…', b = '';
   const cams = rep ? rep.cameras : [], doing = busy() ? job.action : '';
   if (checking) { lamp = 'wait'; a = 'Checking what is needed…'; }
+  else if (asking) { lamp = 'wait'; a = 'Turn it off?'; b = 'Answer in the box that opens.'; }
   else if (doing === 'surveillance-setup') { lamp = 'wait'; a = 'Installing what the cameras need…'; b = (job.lines.filter(l => l.trim()).pop() || 'This can take a few minutes.').trim().slice(0, 110); }
   else if (doing === 'surveillance-on') { lamp = 'wait'; a = 'Turning on…'; b = 'This can take half a minute.'; }
   else if (doing === 'surveillance-off') { lamp = 'wait'; a = 'Turning off…'; b = 'A recording that is going on is finished first.'; }
@@ -199,7 +210,7 @@ function headline() {
   }
   $('lamp').className = 'lamp ' + lamp; $('s1').textContent = a; if ($('s2').textContent !== b) $('s2').textContent = b;
   const p = $('power'), on = doing === 'surveillance-on' || (doing !== 'surveillance-off' && !!(rep && rep.on));
-  p.setAttribute('aria-checked', on); p.disabled = !rep || busy() || checking;
+  p.setAttribute('aria-checked', on); p.disabled = !rep || busy() || checking || asking;
 }
 
 // ── what is wrong that is no one camera's ───────────────────────────────────

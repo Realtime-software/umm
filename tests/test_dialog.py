@@ -171,6 +171,20 @@ class QueueTest(unittest.TestCase):
 
 
 
+class StartsWithUmmTest(unittest.TestCase):
+    def test_in_core_and_only_where_the_router_is(self):
+        import os
+        from pathlib import Path
+        from unittest import mock
+        import umm_ctl
+        conf = Path(__file__).resolve().parent.parent / 'umm.conf'
+        for router, starts in (('', True), ('192.0.2.1', False)):
+            with mock.patch.dict(os.environ, {'UMM_ROUTER': router}):
+                cfg = umm_ctl.parse_config(conf, None)
+            self.assertEqual('dialog' in [a.name for a in cfg.get_auto()], starts, router)
+            self.assertIn('core', cfg.agents['dialog'].groups)
+
+
 class CapabilityTest(unittest.TestCase):
     def test_buttons_repeat_up_to_three_and_icons_are_a_choice(self):
         import json

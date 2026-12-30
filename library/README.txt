@@ -12,7 +12,8 @@ To add one, download its zip, then either
 
 runumm checks the zip, unpacks it here (library/NAME/) and adds its sections
 to umm.local.conf. Its message names are then shown everywhere, without
---project. Start it from the Agents page, or with runumm start NAME.
+--project. Start it from the Agents page, where it is on the Library card
+near the bottom, or with runumm start NAME. Nothing needs restarting.
 
     runumm library list            what is here
     runumm library remove NAME     stops it, takes its sections out of

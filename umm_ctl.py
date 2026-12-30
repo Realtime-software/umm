@@ -45,6 +45,7 @@ Config file format (INI-style)::
     after    = -               # dependency: -, manual, or agent-name
     required = true            # abort startup if this fails
     singleton = true           # only one instance allowed
+    main_only = true           # starts by itself only where the router is
     restart  = always          # always / on-failure / never
     restart_delay = 3          # seconds before restart attempt
     type     = 1050            # agent primary mtype (--type argument)
@@ -497,6 +498,7 @@ class AgentDef:
     description:   str           = ''     # what it does, in a line: shown by the Manager
     # startup_msg lines: sent by the supervisor each time this agent attaches
     startup_messages: List[str] = field(default_factory=list)
+    main_only:     bool          = False  # starts by itself only where the router is
     several:       bool          = False  # several run on one router, with this mtype (cameras)
     # Runtime state
     pid:           Optional[int] = None
@@ -1359,6 +1361,7 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             after         = after,
             required      = required,
             singleton     = singleton,
+            main_only     = s.get('main_only', 'false').lower() in ('true', '1', 'yes'),
             restart        = restart,
             restart_delay  = restart_delay,
             agent_type    = agent_type,
@@ -1482,6 +1485,10 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
             cfg.agents[agent_name] = agent
         else:
             cfg.agents[agent_name].bridge_env = parsed
+    if not router_here(cfg):
+        for a in cfg.agents.values():
+            if a.main_only and not a.is_manual:
+                a.after = 'manual'
     if cfg_parser.has_section('surveillance'):
         _apply_surveillance(cfg, cfg_parser['surveillance'])
     else:
@@ -3764,7 +3771,7 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
                      debug: bool = False) -> int:
     """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status
     | choose AGENT ... | record CAMERA HOW | forget CAMERA | other [ADDRESS | off] | autostart [on | off]
-    | setup [check] | controls | watch | resume | keep].
+    | setup [check] | controls | watch | ask | resume | keep].
     start: UMM if it is not running, this machine's surveillance agents, the
     cameras turned on; then whether it is all working.  It stays on: UMM
     starts it again with everything else, until surveillance stop.
@@ -3778,12 +3785,14 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     Surveillance page, the report as a line of JSON again and again.
     other: a second surveillance computer, with cameras of its own, whose
     recordings are kept here too; set up the same on both.
+    ask: for that page, umm_dialog asks whether to turn it off, and the answer
+    is a line of JSON.
     autostart: whether it starts when the computer does.  resume: what then
     runs, which leaves keep running in the background."""
     what = (words[0] if words else 'start').lower()
     rest = [w for w in words[1:] for w in w.replace(',', ' ').split()]
     if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget',
-                    'autostart', 'resume', 'keep', 'setup', 'other') \
+                    'autostart', 'resume', 'keep', 'setup', 'other', 'ask') \
             or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep', 'setup', 'other')) \
             or (what in ('choose', 'record', 'forget') and not rest):
         err("runumm surveillance start [AGENT ...] [without AGENT ...], choose AGENT ..., "
@@ -3796,6 +3805,8 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
         return _surveillance_report(cfg, as_json)
     if what == 'watch':
         return _surveillance_watch(cfg)
+    if what == 'ask':
+        return _surveillance_ask(cfg, debug)
     if what == 'autostart':
         return _surveillance_autostart(cfg, rest, as_json)
     if what == 'setup':
@@ -4673,6 +4684,75 @@ def _surveillance_autostart(cfg: Config, words: List[str], as_json: bool = False
              + (f": {st['other']} does" if st['other'] else ' when this computer starts')
              + ('' if want == 'off' else '. To have it do so: runumm surveillance autostart on'))
     return 0
+
+
+TURN_OFF, LEAVE_ON = 'Turn it off', 'Leave it on'
+DIALOG_WAIT = 8              # seconds for umm_dialog to start
+
+
+def _surveillance_ask(cfg: Config, debug: bool = False, wait: int = 120) -> int:
+    """Whether to turn surveillance off, asked in a window by umm_dialog,
+    which is started if it is not running here.  The last line said is JSON:
+    {"answer": "off" or "on"}, or {"answer": null, "why": ...} if it could not
+    be asked.  Not answered within WAIT seconds, surveillance stays on."""
+    import queue
+    from media.camera import surveillance as S
+    from umm.agent import UMMAgent
+    from umm.core.messages import MType
+    from umm.modules import dialog as D
+
+    def said(answer, why='') -> int:
+        print(json.dumps({'answer': answer, 'why': why}), flush=True)
+        return 0
+    box = next((a for a in cfg.agents.values() if a.module == 'umm.modules.dialog'), None)
+    if box is None:
+        return said(None, 'there is no umm_dialog here')
+    if not router_here(cfg):              # its windows are on the main machine's screen
+        return said(None, 'this machine uses the router on another')
+    if not _port_open(cfg.router, cfg.port):
+        return said(None, 'UMM is not running')
+    mtype = box.agent_type or int(MType.DIALOG)
+    if box.state()['state'] != 'running':
+        cmd_start(cfg, box.name, ProcessManager(cfg, debug=debug))
+    agent = UMMAgent(host=cfg.router, port=cfg.port, process_name='umm_ctl-surveillance')
+    if not agent.connect():
+        return said(None, 'the router did not answer')
+    heard: queue.Queue = queue.Queue()
+
+    def on_answer(msg) -> None:
+        # an Answer does not say to which Alert: these buttons are only ours,
+        # and one with no button says why there was no window
+        button = why = ''
+        for t in D.decode_all(msg.tdata.value) if msg.tdata and msg.tdata.value else []:
+            if t.type_id == D.TLV_STRING and t.meta == D.CHAR_META_BUTTON:
+                button = D._plain(t)
+            elif t.type_id == D.TLV_STRING and t.meta == D.CHAR_META_TEXT:
+                why = D._plain(t)
+        if button in (TURN_OFF, LEAVE_ON) or not button:
+            heard.put((button, why))
+    try:
+        until = time.time() + DIALOG_WAIT
+        while mtype not in {mt for _, mt in S.running(agent, 0.5)}:
+            if time.time() > until:
+                return said(None, 'umm_dialog did not start')
+        agent.register(mtype=mtype, subtype=D.ST_ANSWER, callback=on_answer)
+        time.sleep(0.2)
+        agent.send(mtype, D.ST_ALERT, [
+            D._text('Turn surveillance off on this computer?\n\n'
+                    'Its cameras stop, and nothing is recorded until you turn it on again.',
+                    D.CHAR_META_TEXT),
+            D._text('UMM Surveillance', D.CHAR_META_SUBJECT),
+            D._text(LEAVE_ON, D.CHAR_META_BUTTON), D._text(TURN_OFF, D.CHAR_META_BUTTON),
+            D._text('warning', D.CHAR_META_ICON), D._int(wait, D.INT_META_TIMEOUT)])
+        try:
+            button, why = heard.get(timeout=wait + 5)
+        except queue.Empty:
+            return said('on', 'not answered')
+        if button:
+            return said('off' if button == TURN_OFF else 'on')
+        return said('on', why) if why in ('timed out', 'closed') else said(None, why)
+    finally:
+        agent.disconnect()
 
 
 def _surveillance_watch(cfg: Config, every: float = 2.0) -> int:

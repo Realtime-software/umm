@@ -10,6 +10,22 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Next release
+
+- Turning surveillance off in UMM Surveillance asks in a box on the screen,
+  not in a line on the page.
+- umm_dialog, which shows windows with questions and notices, starts with
+  UMM, in the core group, so any agent or U script can use it. On a computer
+  joined to another's router it is still started by hand (main_only = true).
+- A window can say that a camera has stopped working, or that the second
+  surveillance computer has stopped answering: Show a window on the screen
+  too, on the tabs of CameraDown and OtherDown. Off until you choose it.
+- The UMM Manager shows each agent by its own name, CameraTimes say, and its
+  name in umm.conf in its details.
+- When an agent has been added from the library, the Manager says where it
+  is: on the Library card, near the bottom of the Agents page.
+
+
 ## 1.9.0 - 29 December 2026
 
 The main thing in this release is UMM Surveillance. It turns a computer with
