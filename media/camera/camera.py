@@ -74,11 +74,13 @@ import errno
 import json
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
 from fractions import Fraction
 from pathlib import Path
+from typing import Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
@@ -119,6 +121,7 @@ BACKLOG = 3            # frames waiting to go before new ones are dropped
 AAC_KBPS = 64          # the microphone's sound, mono
 SOUND_LATE = 0.5       # seconds the sound may lag the picture before it is silence
 MIC_RETRY = 10.0       # seconds before a microphone that failed is tried again
+MIC_LOOK = 30.0        # seconds between looks for one that was not there (on a Mac)
 MIC_QUIET = 5.0        # seconds with nothing from a microphone before saying so
 
 
@@ -203,6 +206,28 @@ def list_devices() -> tuple:
         elif fmt == 'dshow' and '(video)' in line and '"' in line:
             names.append(line.split('"')[1])
     return names, mics
+
+
+def fresh_devices() -> Optional[tuple]:
+    """list_devices() of a new process, or None.  On a Mac a process knows only
+    the devices there were when it first asked: one plugged in since is never
+    listed in it, and cannot be opened, until it starts again."""
+    code = ('import json; from media.camera.camera import list_devices; '
+            'print(json.dumps(list_devices()))')
+    try:
+        out = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True,
+                             timeout=20, cwd=str(Path(__file__).resolve().parents[2])).stdout
+        names, mics = json.loads(out.strip().splitlines()[-1])
+        return names, mics
+    except Exception:
+        return None
+
+
+def has_mic(name: str, mics: list) -> bool:
+    """Would FFmpeg find the microphone NAME (or how its name starts) in MICS?"""
+    if name == 'default' or name.startswith(':') or name.isdigit():
+        return bool(mics)
+    return any(m.startswith(name) for m in mics)
 
 
 class Source:
@@ -616,6 +641,8 @@ class Camera:
         self.mic_note = ''             # why there is no sound
         self.mic_at = 0.0              # when it was opened, last heard, or failed
         self.mic_heard = False
+        self.mic_gone = ''             # said instead, while it is not connected
+        self.look_at = 0.0             # when to look for it next
         self.levels = []               # (time, level) of the last few seconds' sound
         self.mics = []
         self.segments = 0
@@ -710,6 +737,7 @@ class Camera:
             # its first sound, or its first after a silence that was complained of
             first = not self.mic_heard or bool(self.mic_note)
             self.mic_heard, self.mic_at = True, time.time()
+            self.mic_gone, self.look_at = '', 0.0
             if first:
                 self.mic_note = ''
             self.levels.append((t, level))
@@ -737,6 +765,7 @@ class Camera:
         """The video goes on, silent; tick() tries the microphone again."""
         mic, self.mic = self.mic, None
         mic.stop()
+        why = self.mic_gone or why
         if why != self.mic_note:
             self.say(f"no sound: {why}")
         self.mic_note, self.mic_at, self.levels = why, time.time(), []
@@ -748,7 +777,8 @@ class Camera:
         if s['codec'] != 'h264':
             return {'state': 'off', 'why': 'sound goes only with H.264 video (Char[codec] "h264")'}
         if self.mic_note:
-            return {'state': 'failed', 'why': self.mic_note}
+            return {'state': 'failed', 'why': self.mic_note,
+                    **({'missing': True} if self.mic_gone else {})}
         if self.mic is None:
             return {'state': 'off'}
         if not self.mic_heard:
@@ -886,6 +916,8 @@ class Camera:
                 new.get(k, self.settings[k]) != self.settings[k] for k in DEFAULTS)
             if new.get('device', self.settings['device']) != self.settings['device']:
                 self.silent = 0
+            if new.get('mic', self.settings['mic']) != self.settings['mic']:
+                self.mic_gone, self.look_at = '', 0.0
             self.settings.update(new)
             self.note, self.again_at, self.fails = self.silence(), 0.0, 0
             if reopen:
@@ -925,6 +957,7 @@ class Camera:
             differs = [k for k in DEFAULTS if new.get(k, self.settings[k]) != self.settings[k]]
             if 'mic' in differs or 'sound' in differs:
                 self.mic_note = ''          # try the new one at once
+                self.mic_gone, self.look_at = '', 0.0
             if 'device' in differs:
                 self.silent = 0
             self.settings.update(new)
@@ -951,6 +984,8 @@ class Camera:
         the camera never answered."""
         if self.is_stuck() and self.renew is not None:
             return self.renew(self.to_resume())
+        if self.look_for_mic():
+            return
         with self.lock:
             now = time.time()
             if self.again_at and now >= self.again_at and self.source is None:
@@ -986,6 +1021,48 @@ class Camera:
         if late:
             for ch in snaps:
                 self.send_state(ch)
+
+    def look_for_mic(self) -> bool:
+        """On a Mac, a microphone that could not be opened may have been plugged
+        in since this process started, and then only a new one can open it.  True
+        when this agent is starting itself afresh for that."""
+        with self.lock:
+            now, name = time.time(), self.settings['mic']
+            if (sys.platform != 'darwin' or self.renew is None or self.mic is not None
+                    or not self.mic_note or now < self.look_at):
+                return False
+            self.look_at = now + MIC_LOOK
+        known, fresh = list_devices()[1], fresh_devices()
+        if fresh is None:
+            return False
+        there = has_mic(name, fresh[1])
+        with self.lock:
+            if self.settings['mic'] != name or not self.mic_note:
+                return False                    # changed meanwhile
+            self.cameras, self.mics = fresh     # what its tab offers
+            # one seen to be missing is opened by nothing but a new process either
+            afresh = there and (bool(self.mic_gone) or not has_mic(name, known))
+            if not afresh:
+                said = self.mic_note
+                self.mic_gone = '' if there else (
+                    'no microphone is connected' if name == 'default' else
+                    f'the microphone "{name}" is not connected')
+                self.mic_note = self.mic_gone or said
+                changed = self.mic_note != said
+            else:
+                was = {**self.to_resume(), 'why': 'the microphone is connected now'}
+                self.sending = False
+                src = self.source
+                self.close()                    # let go of the camera first
+        if afresh:
+            if getattr(src, 'thread', None) is not None:
+                src.thread.join(CLOSE_WAIT)
+            self.renew(was)
+            return True
+        if changed:
+            self.say(f'no sound: {self.mic_note}')
+            self.send_state()
+        return False
 
     def is_stuck(self) -> bool:
         """Is a camera closed a while ago still waiting inside FFmpeg?  Nothing
@@ -1169,7 +1246,7 @@ def main() -> None:
         """This program again, in place of itself: the same process id, so the
         supervisor sees nothing, and a Mac still lets it use the camera."""
         renewing.set()
-        print('[CAMERA] the camera is stuck: starting afresh', flush=True)
+        print(f"[CAMERA] {was.get('why') or 'the camera is stuck'}: starting afresh", flush=True)
         agent.disconnect()
         os.execve(sys.executable, [sys.executable] + command_line(),
                   {**os.environ, RESUME: json.dumps(was)})

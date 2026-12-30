@@ -633,6 +633,67 @@ class SoundTest(H264ModeTest):
         mic.on_end(mic, 'late news of the old one')
         self.assertEqual(self.cam.sound_state()['state'], 'on')
 
+    def look(self, known, fresh, name='LCS'):
+        """The microphone NAME fails; the lists are what this process and a new one see."""
+        renewed = []
+        self.cam.renew = renewed.append
+        mic = self.on(mic=name)
+        with mock.patch.object(K.sys, 'platform', 'darwin'), \
+                mock.patch.object(K, 'list_devices', lambda: ([], known)), \
+                mock.patch.object(K, 'fresh_devices', lambda: None if fresh is None else ([], fresh)):
+            self.cam.tick()
+            self.assertEqual(renewed, [])                   # it works: nothing to look for
+            mic.on_end(mic, 'Input/output error')
+            self.cam.tick()
+            self.cam.tick()
+        return renewed
+
+    def test_a_microphone_plugged_in_later_starts_the_agent_afresh(self):
+        renewed = self.look(['Other'], ['Other', 'LCS USB Audio'])
+        self.assertEqual(len(renewed), 1)
+        self.assertTrue(renewed[0]['sending'])              # it carries on
+        self.assertEqual(renewed[0]['settings']['mic'], 'LCS')
+        self.assertIn('connected now', renewed[0]['why'])
+        self.assertFalse(FakeSource.made[-1].running)       # the camera was let go first
+        json.dumps(renewed[0])
+
+    def test_a_microphone_that_is_not_there_is_said_to_be_missing(self):
+        self.assertEqual(self.look(['Other'], ['Other']), [])
+        said = {'state': 'failed', 'why': 'the microphone "LCS" is not connected', 'missing': True}
+        self.assertEqual(self.cam.sound_state(), said)
+        self.cam.mic_at -= K.MIC_RETRY + 1
+        self.cam.tick()
+        FakeMic.made[-1].on_end(FakeMic.made[-1], 'Input/output error')
+        self.assertEqual(self.cam.sound_state(), said)      # not one, then the other
+        self.assertEqual(self.cam.mics, ['Other'])
+        FakeSource.made[-1].on_frame(FRAME, 1001.0)
+        self.cam.change({'mic': 'Other'})
+        self.assertNotIn('why', self.cam.sound_state())
+
+    def test_it_does_not_start_afresh_when_that_would_not_help(self):
+        for known, fresh in ((['LCS'], ['LCS']), (['LCS'], None), ([], None)):
+            self.assertEqual(self.look(known, fresh), [])
+            self.assertEqual(self.cam.sound_state(), {'state': 'failed', 'why': 'Input/output error'})
+            self.cam.stop()
+            self.cam.look_at = 0.0
+
+    def test_one_unplugged_and_plugged_in_again(self):
+        self.assertEqual(self.look(['LCS'], ['Other']), [])         # this process still lists it
+        self.cam.look_at = 0.0
+        renewed = []
+        self.cam.renew = renewed.append
+        with mock.patch.object(K.sys, 'platform', 'darwin'), \
+                mock.patch.object(K, 'list_devices', lambda: ([], ['LCS'])), \
+                mock.patch.object(K, 'fresh_devices', lambda: ([], ['LCS'])):
+            self.cam.tick()
+        self.assertEqual(len(renewed), 1)
+
+    def test_the_usual_microphone(self):
+        self.assertEqual(len(self.look([], ['Any'], 'default')), 1)
+        self.cam.look_at = 0.0
+        self.assertEqual(self.look([], [], 'default'), [])
+        self.assertEqual(self.cam.sound_state()['why'], 'no microphone is connected')
+
     def test_a_microphone_that_sends_nothing_is_reported(self):
         self.on()
         self.cam.mic_at -= K.MIC_QUIET + 1

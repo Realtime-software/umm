@@ -429,6 +429,7 @@ class ReportTest(unittest.TestCase):
                 (lambda g: cam(g).update(state='off', note='no camera found.'), 'It is off: no camera found.'),
                 (lambda g: cam(g)['settings'].update(codec='jpeg'), 'sends JPEG'),
                 (lambda g: cam(g)['sound'].update(state='failed'), 'microphone is not working'),
+                (lambda g: cam(g)['sound'].update(state='failed', missing=True), 'No microphone is connected: plug it in'),
                 (lambda g: g['cameras'].update(b=cam(g)), '2 cameras have the number 1'),
                 (lambda g: g['cameras'].clear(), 'No camera answers'),
                 (lambda g: g.update(observer=None), 'Observer does not answer'),

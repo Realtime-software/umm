@@ -22,6 +22,11 @@ UMM Manager Guide, section 1.4, has the details.
   too, on the tabs of CameraDown and OtherDown. Off until you choose it.
 - The UMM Manager shows each agent by its own name, CameraTimes say, and its
   name in umm.conf in its details.
+- A camera's microphone that is plugged in after the camera agent started, on
+  a Mac, is found by itself within about half a minute. Before, its sound
+  stayed off until the agent was restarted. While it is not connected, UMM
+  Surveillance and the Camera tab say that, by name. The microphone agent
+  (Mic) does the same while it waits for a sound.
 - When an agent has been added from the library, the Manager says where it
   is: on the Library card, near the bottom of the Agents page.
 

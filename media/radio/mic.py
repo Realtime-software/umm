@@ -76,6 +76,7 @@ from __future__ import annotations
 import collections
 import errno
 import json
+import os
 import re
 import shutil
 import signal
@@ -104,6 +105,8 @@ BOOL, JSON = BoolType(), JsonType()
 RATE = 44100                     # samples a second, mono
 BLOCK = RATE // 20               # 50 ms: the level is measured per block
 MAX_PRE = 10
+LOOK = 30.0                      # seconds between looks for a microphone that is not there
+RESUME = 'UMM_MIC_RESUME'        # what to carry on with, when it starts itself afresh
 EPS = 1e-6                       # block times add up to a little under a whole second
 
 DEFAULTS = {'trigger': 60, 'mode': 'timer', 'length': 30, 'threshold': None,
@@ -420,6 +423,8 @@ class Mic:
         self.state = 'off'
         self.finishing = False
         self.note = ''                 # why it stopped, or a refusal
+        self.renew = None              # starts this agent afresh, with what resume() needs
+        self.missed = None             # what the microphone failed in, while looked for
         self.source = None
         self.monitor_until = 0.0
         self.run, self.number = 0, 0
@@ -472,13 +477,84 @@ class Mic:
             if src is not self.source:
                 return
             self.source = None
+            missed = self.to_resume()
             if self.rec is not None:
                 self.end_recording('ended', self.now())
             self.state, self.over, self.finishing = 'off', {}, False
             self.monitor_until = 0.0
             self.note = why
             self.say(f"stopped: {why}")
+            looking = (missed is not None and sys.platform == 'darwin' and self.renew is not None
+                       and not missed['device'].startswith('file:'))
+            self.missed = missed if looking else None
         self.send_state()
+        if looking:
+            threading.Thread(target=self.look, args=(missed,), daemon=True).start()
+
+    def to_resume(self) -> Optional[dict]:
+        """What was asked for, to be asked again of a new process; None for a
+        recording that was under way and is not to be followed by another."""
+        by_hand = self.over.get('_cause') == 'hand'
+        if self.state == 'waiting' or self.state == 'recording' and not by_hand \
+                and self.s('retrigger') and not self.finishing:
+            do = 'wait'
+        elif self.state == 'recording' and by_hand and not self.last_t:
+            do = 'record'                       # nothing was heard yet
+        elif self.state == 'monitoring':
+            do = 'monitor'
+        else:
+            return None
+        return {'do': do, 'over': {k: v for k, v in self.over.items() if k != '_cause'},
+                'settings': dict(self.settings), 'device': self.s('device'),
+                'until': self.monitor_until, 'run': self.run}
+
+    def look(self, missed: dict) -> None:
+        """On a Mac a process never sees a microphone plugged in after it
+        started.  When a new process does see it, this agent starts itself
+        afresh and carries on.  A Wait goes on looking until then, or until
+        something else is asked; a recording by hand or a Monitor does not."""
+        from media.camera.camera import list_devices, fresh_devices, has_mic
+        name, seen_missing = missed['device'], False
+        while True:
+            known, fresh = list_devices()[1], fresh_devices()
+            there = fresh is not None and has_mic(name, fresh[1])
+            with self.lock:
+                if self.missed is not missed:
+                    return                      # something else was asked for
+                if there and (seen_missing or not has_mic(name, known)):
+                    self.missed = None
+                    break
+                if fresh is None or there:      # there, but it cannot be opened
+                    self.missed = None
+                    return
+                seen_missing, first = True, not seen_missing
+                keep = missed['do'] == 'wait'
+                self.note = ('no microphone is connected' if name == 'default' else
+                             f'the microphone "{name}" is not connected') + (
+                                 ': it goes on waiting when it is plugged in' if keep else '')
+                if not keep:
+                    self.missed = None
+            if first:
+                self.say(self.note)
+                self.send_state()
+            if not keep:
+                return
+            time.sleep(LOOK)
+            if self.missed is not missed:
+                return
+        self.renew(missed)
+
+    def resume(self, was: dict) -> None:
+        """Carry on with what the process before this one was asked for."""
+        with self.lock:
+            self.settings.update(was['settings'])
+            self.run = was['run']
+        if was['do'] == 'wait':
+            self.wait(was['over'])
+        elif was['do'] == 'record':
+            self.record(was['over'])
+        elif was['until'] > time.time():
+            self.monitor(int(was['until'] - time.time()) + 1)
 
     def want_open(self) -> bool:
         return self.state in ('waiting', 'recording') or time.time() < self.monitor_until
@@ -683,6 +759,7 @@ class Mic:
         if why:
             return self.refuse(why)
         with self.lock:
+            self.missed = None
             if self.state == 'recording':
                 self.note = 'already recording: Wait changes nothing'
             else:
@@ -702,6 +779,7 @@ class Mic:
         if why:
             return self.refuse(why)
         with self.lock:
+            self.missed = None
             if self.state == 'recording':
                 self.note = 'already recording'
             else:
@@ -719,6 +797,7 @@ class Mic:
 
     def stop(self, why: str = 'stop') -> None:
         with self.lock:
+            self.missed = None
             if self.rec is not None:
                 self.end_recording(why, self.now())
             self.stop_session()
@@ -727,6 +806,8 @@ class Mic:
 
     def finish(self) -> None:
         with self.lock:
+            if self.missed is not None:
+                self.missed, self.note = None, ''
             if self.state == 'recording':
                 self.finishing = True
                 length = self.s('length')
@@ -744,7 +825,12 @@ class Mic:
         with self.lock:
             device_changed = 'device' in new and new['device'] != self.s('device')
             self.settings.update(new)
-            self.note = ''
+            if self.missed is not None and device_changed:
+                self.missed = None              # Wait again, for the new one
+            if self.missed is not None:
+                self.missed['settings'].update(new)
+            else:
+                self.note = ''
             if device_changed and self.source is not None and self.rec is None:
                 self.close()
                 self.settle()
@@ -925,6 +1011,20 @@ def main() -> None:
         finally:
             sys.exit(0)
 
+    renewing = threading.Event()
+
+    def renew(was: dict) -> None:
+        """This program again, in place of itself, as the camera agent does it:
+        the same process id, so a Mac still lets it use the microphone."""
+        from media.camera.camera import command_line
+        renewing.set()
+        print('[MIC] the microphone is connected now: starting afresh', flush=True)
+        agent.disconnect()
+        os.execve(sys.executable, [sys.executable] + command_line(),
+                  {**os.environ, RESUME: json.dumps(was)})
+
+    was = os.environ.pop(RESUME, '')
+    mic.renew = renew
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
@@ -942,10 +1042,14 @@ def main() -> None:
     threading.Thread(target=ticker, daemon=True).start()
     print(f"[MIC] {args.name} (mtype {args.type}): ready, microphone closed; waiting for "
           f"Mic,Wait or Mic,Record", flush=True)
+    if was:
+        mic.resume(json.loads(was))
     try:
         agent.run()
     except KeyboardInterrupt:
         pass
+    if renewing.is_set():
+        time.sleep(30)                     # until renew() has replaced this
     mic.stop()
 
 

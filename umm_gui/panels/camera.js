@@ -43,7 +43,7 @@
         if (needs.record && jpeg) why.push(`Camera ${n} sends JPEG pictures, which can't be recorded: set it to send as H.264.`);
         if (needs.sound && jpeg) why.push(needs.record ? 'JPEG pictures carry no sound either.' : `Camera ${n} sends JPEG pictures, which carry no sound: set it to send as H.264, with sound.`);
         else if (needs.sound && !o.sound) why.push(needs.either ? `Camera ${n} is not sending sound, so only movement can be reported.` : `Camera ${n} is not sending sound: turn Sound on.`);
-        else if (needs.sound && o.mic.state === 'failed') why.push(`Camera ${n}'s microphone is not working: choose another.`);
+        else if (needs.sound && o.mic.state === 'failed') why.push(o.mic.missing ? `Camera ${n}'s microphone is not connected: plug it in, or choose another.` : `Camera ${n}'s microphone is not working: the Camera tab says why.`);
         return why;
       },
       // a button to that camera's tab, or null if it is on another router

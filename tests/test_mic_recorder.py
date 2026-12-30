@@ -14,6 +14,7 @@ import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -24,6 +25,7 @@ from umm.core.meta import INT_META_INDEX, UTIME_META_START  # noqa: E402
 from media.radio import common as C  # noqa: E402
 from media.radio.common import fields, chunk_tlvs, text_tlvs, INT, CHAR, UTIME  # noqa: E402
 from media.radio import mic as M  # noqa: E402
+from media.camera import camera as K  # noqa: E402
 
 BLOCK_S = M.BLOCK / M.RATE
 PCM = bytes(M.BLOCK * 2)
@@ -272,6 +274,59 @@ class MicTest(unittest.TestCase):
         state = self.sent(C.MIC_STATE)[-1]
         self.assertEqual(state[('Char', C.META_STATE)], 'off')
         self.assertIn('denied', state[('JSON', 0)])
+
+
+class LateMicrophoneTest(unittest.TestCase):
+    """A Mac shows a microphone plugged in later only to a new process."""
+
+    setUp, tearDown = MicTest.setUp, MicTest.tearDown
+
+    def look(self, ask, known, *fresh, between=lambda: None):
+        """What ask() is renewed with, when the microphone fails and new
+        processes see FRESH, one after another."""
+        renewed, fresh = [], list(fresh)
+        self.mic.renew = renewed.append
+        with mock.patch.object(M.sys, 'platform', 'darwin'), \
+                mock.patch.object(K, 'list_devices', lambda: ([], known)), \
+                mock.patch.object(K, 'fresh_devices', lambda: ([], fresh.pop(0))), \
+                mock.patch.object(M.time, 'sleep', lambda _s: between()), \
+                mock.patch.object(M.threading, 'Thread') as thread:
+            ask()
+            self.mic.ended(self.mic.source, 'Input/output error')
+            if thread.called:
+                kw = thread.call_args.kwargs
+                kw['target'](*kw['args'])
+        return renewed
+
+    def test_a_wait_goes_on_when_it_is_plugged_in(self):
+        self.mic.change({'device': 'LCS'})
+        (was,) = self.look(lambda: self.mic.wait({'trigger': 40}), ['Other'], ['Other'],
+                           ['Other'], ['Other', 'LCS USB Audio'])
+        self.assertIn('"LCS" is not connected', self.mic.note)
+        self.assertEqual(self.mic.state, 'off')
+        new = M.Mic(self.agent, C.MT_MIC, quiet=True, make_source=FakeSource, make_encoder=FakeEncoder)
+        new.resume(M.json.loads(M.json.dumps(was)))
+        self.assertEqual((new.state, new.s('trigger'), new.s('device')), ('waiting', 40, 'LCS'))
+
+    def test_there_already_or_unplugged_and_back(self):
+        for known, fresh in (([], [['LCS']]), (['LCS'], [[], ['LCS']])):
+            self.mic.change({'device': 'LCS'})
+            self.assertEqual(len(self.look(lambda: self.mic.wait({}), known, *fresh)), 1)
+
+    def test_stop_ends_the_looking(self):
+        self.assertEqual(self.look(lambda: self.mic.wait({}), [], [], between=self.mic.stop), [])
+        self.assertEqual(self.mic.note, '')
+
+    def test_it_is_not_afresh_when_that_would_not_help(self):
+        self.assertEqual(self.look(lambda: self.mic.wait({}), ['Any'], ['Any']), [])
+        self.assertEqual(self.mic.note, 'Input/output error')
+
+    def test_by_hand_and_monitor_do_not_start_much_later(self):
+        for do, ask in (('record', lambda: self.mic.record({})), ('monitor', lambda: self.mic.monitor(60))):
+            self.assertEqual(self.look(ask, [], []), [])
+            self.assertEqual(self.mic.note, 'no microphone is connected')
+            self.assertEqual([w['do'] for w in self.look(ask, [], ['Any'])], [do])
+            self.mic.stop()
 
 
 class RecorderTest(unittest.TestCase):

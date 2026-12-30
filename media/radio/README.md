@@ -209,6 +209,11 @@ on Linux.  Char[device] chooses the microphone: ":1" on a Mac, "plughw:1,0" on
 Linux; "file:NAME" plays a file from the folder given with --files as if it
 were the microphone, for trying settings out.
 
+If the microphone is not connected, MicState's note says so, by name.  On a
+Mac a program never sees a microphone plugged in after it started, so after a
+Wait the agent has a new one look every 30 seconds, and starts itself afresh
+and goes on waiting when the microphone is there.  Stop ends that.
+
 recorder.py writes what it is told to Keep into its folder, which Settings
 Char[folder] sets (umm.conf's [startup.radio-recorder] sends "~/umm/Audio").
 Only a folder inside --within, a command-line setting that defaults to the

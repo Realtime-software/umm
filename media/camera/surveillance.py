@@ -197,7 +197,11 @@ def _camera(number, c: dict, obs: Optional[dict], rec: Optional[dict], controls:
         why.append("It sends JPEG pictures, which can't be recorded: set it to send as H.264 on its tab.")
     mic = c.get('sound') or {}
     if sound and mic.get('state') == 'failed':
-        why.append('Its microphone is not working: choose another on its tab.')
+        name = str(s.get('mic') or 'default')
+        why.append('Its microphone is not working: its tab says why.' if not mic.get('missing') else
+                   ('No microphone is connected' if name == 'default' else
+                    f'Its microphone, {name}, is not connected')
+                   + ': plug it in, or choose another on its tab.')
     if state == 'on' and h264:
         if obs is not None and not _in(obs, number, 'live'):
             why.append('The Observer is not receiving its pictures.')

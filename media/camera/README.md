@@ -178,7 +178,10 @@ CameraState's JSON says how it is: `sound` has its `state` (off, starting,
 on or failed), its `level` (0 to 100, as the radio's microphone agent
 measures it), and `why` it failed.  A failed microphone does not stop the
 video: the sound is silent, and the microphone is tried again every 10
-seconds.  A level of exactly 0 usually means macOS has not allowed the app
+seconds.  `missing` is true when it is not connected.  On a Mac a program
+never sees a microphone plugged in after it started, so every 30 seconds the
+agent has a new one look, and starts itself afresh, with its settings, when
+the microphone is there: the video misses a few seconds.  A level of exactly 0 usually means macOS has not allowed the app
 that started UMM to use the microphone (System Settings, Privacy & Security,
 Microphone), which gives silence, not an error.
 
@@ -190,7 +193,7 @@ Windows: the camera works there, but its microphone cannot be read yet.
 
 The Camera tab lists the cameras and microphones the agent found when it
 started.  Restart the agent to see one plugged in since, or choose Another,
-by name and type it.
+by name and type it.  (The one chosen is found by itself, as above.)
 
 Recording people's conversations is against the law in some places without
 their consent, even where filming them is not: check before leaving it on.
