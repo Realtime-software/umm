@@ -1,10 +1,14 @@
 menu "UMM Switch"
 
+    comment "Leave the Wi-Fi empty to set it over USB, in the UMM Manager (Boards)"
+
     config UMM_WIFI_SSID
         string "Wi-Fi network name"
         default ""
         help
-            The Wi-Fi network the board joins (2.4 GHz).
+            The Wi-Fi network the board joins.  Better left empty here and set
+            over USB: then the program holds nobody's password, and the same
+            one goes on every board.
 
     config UMM_WIFI_PASSWORD
         string "Wi-Fi password"
@@ -15,7 +19,7 @@ menu "UMM Switch"
 
     config UMM_ROUTER_HOST
         string "Router address"
-        default "192.168.0.120"
+        default "raspberrypi.local"
         help
             The IP address (or name) of the computer running the UMM router.
 
@@ -37,6 +41,7 @@ menu "UMM Switch"
 
     config UMM_PINS
         string "GPIO pins, one per switch"
+        default "10,9,5,4" if IDF_TARGET_ESP32C5
         default "4,5,6,7"
         help
             GPIO numbers separated by commas: switch 0 is the first.

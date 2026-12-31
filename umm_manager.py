@@ -249,6 +249,7 @@ class Runumm:
         self._watched: dict = {}                # what surveillance watch said last
         self._watch_asked = 0.0
         self._asking = False                 # whether to turn surveillance off
+        self._boards_lock = threading.Lock()
         self.address = ''                       # this Manager's own, with its token
 
     def command(self, *args: str) -> List[str]:
@@ -828,6 +829,32 @@ class Runumm:
         finally:
             self._asking = False
         return {'answer': answer, 'why': why, 'job': self.surveillance_do('off') if answer == 'off' else None}
+
+    def boards(self) -> dict:
+        """The UMM boards plugged in by USB (runumm board)."""
+        return self._board(['list'])
+
+    def board_set(self, port: str, changes) -> dict:
+        """Save settings on a board.  They hold a Wi-Fi password, so they go
+        to runumm's standard input, never on its command line."""
+        if not port or port.startswith('-') or not isinstance(changes, dict):
+            raise ValueError('say which board, and what to set')
+        return self._board(['set', '--port', port, '--stdin'], json.dumps(changes))
+
+    def _board(self, words: List[str], stdin_text: str = '') -> dict:
+        with self._boards_lock:                   # one at a time on the USB port
+            r = subprocess.run(self.command('--json', 'board', *words), cwd=str(self.folder),
+                               input=stdin_text.encode('utf-8'), stdout=subprocess.PIPE,
+                               stderr=subprocess.PIPE, timeout=60, env=self.env(), **NO_WINDOW)
+        said = r.stdout.decode('utf-8', errors='replace').strip()
+        try:
+            d = json.loads(said.splitlines()[-1])
+        except (ValueError, IndexError):
+            raise ValueError((said or r.stderr.decode('utf-8', errors='replace').strip())[-500:]
+                             or 'runumm board said nothing')
+        if d.get('error'):
+            raise ValueError(d['error'])
+        return d
 
     def surveillance_needs(self) -> dict:
         """What has to be installed before it can be turned on; and whether to
@@ -1905,6 +1932,7 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
                          MenuAction('Open the console', console())]),
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
+                        MenuAction('Boards', page('page:boards')),
                         MenuAction('Setup', page('page:setup')),
                         MenuAction('Security', page('page:security')),
                         MenuAction('Settings', page('page:settings')),
@@ -2162,6 +2190,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, {'recordings': self.runumm.recordings()})
             elif url.path == '/api/status':
                 self._json(200, self.runumm.status())
+            elif url.path == '/api/boards':
+                self._json(200, self.runumm.boards())
             elif url.path == '/api/console':
                 self._json(200, console_state(self.runumm))
             elif url.path == '/api/windows':
@@ -2388,6 +2418,7 @@ POST_NOW = {
     '/api/copy': _copy,
     '/api/uncopy': _uncopy,
     '/api/console-password': _console_password,
+    '/api/board-set': lambda rn, body: rn.board_set(str(body.get('port') or ''), body.get('changes')),
     '/api/mode': lambda rn, body: rn.set_mode(str(body.get('mode'))),
     '/api/edit-local': lambda rn, body: rn.edit_local(),
     '/api/job-stop': lambda rn, body: rn.stop_job(),

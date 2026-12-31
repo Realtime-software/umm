@@ -1,11 +1,12 @@
-# The program: main.c (Wi-Fi, pins, clock) around the shared switch logic
-# (../../common) and UMM's C agent library (umm-c, without Unix sockets).
+# The program: main.c (Wi-Fi, pins, clock) around the shared switch logic and
+# settings (../../common) and UMM's C agent library (umm-c, without Unix sockets).
 set(UMMC   ${CMAKE_CURRENT_LIST_DIR}/../../../../umm-c)
 set(COMMON ${CMAKE_CURRENT_LIST_DIR}/../../common)
 
 idf_component_register(
     SRCS "main.c"
          "${COMMON}/switch_core.c"
+         "${COMMON}/board_setup.c"
          "${UMMC}/src/umm_tlv.c"
          "${UMMC}/src/umm_msg.c"
          "${UMMC}/src/umm_agent.c"

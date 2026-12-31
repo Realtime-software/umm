@@ -12,6 +12,12 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Next release
 
+- Boards, a new page in the UMM Manager, sets up a UMM relay board (an ESP32,
+  examples/esp32) over USB: its Wi-Fi, the computer it joins, its name and its
+  message type. They are kept on the board, so one program does for every
+  board, and it finds the computer by name, whatever its address.
+  ./runumm board does the same in a terminal. The program now runs on the
+  ESP32-C5 too, which joins 5 GHz Wi-Fi.
 - Turning surveillance off in UMM Surveillance asks in a box on the screen,
   not in a line on the page.
 - umm_dialog, which shows windows with questions and notices, starts with
@@ -22,6 +28,9 @@ UMM Manager Guide, section 1.4, has the details.
   too, on the tabs of CameraDown and OtherDown. Off until you choose it.
 - The UMM Manager shows each agent by its own name, CameraTimes say, and its
   name in umm.conf in its details.
+- A camera that is plugged in after the camera agent started, on a Mac, is
+  found by itself within about half a minute: a USB hub that was unplugged,
+  say. Before, it stayed off until surveillance was turned off and on.
 - A camera's microphone that is plugged in after the camera agent started, on
   a Mac, is found by itself within about half a minute. Before, its sound
   stayed off until the agent was restarted. While it is not connected, UMM

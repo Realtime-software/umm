@@ -180,6 +180,7 @@ a.link{color:var(--info);cursor:pointer}
   <nav>
     <a data-page="home" class="on">Home</a>
     <a data-page="agents">Agents</a>
+    <a data-page="boards">Boards</a>
     <a data-page="setup">Setup</a>
     <a data-page="security">Security</a>
     <a data-page="settings">Settings</a>
@@ -719,6 +720,111 @@ async function saveSettings() {
       toast(moved ? (upHere() ? 'Saved. Press Restart UMM to use that router.' : 'Saved. Start UMM uses that router.') : 'Saved'); }
   } catch (e) { out.innerHTML = `<span class="e">${esc(e.message)}</span>`; }
 }
+
+// ── boards ─────────────────────────────────────────────────────────────────
+// A UMM board (an ESP32 with relays) on a USB cable: its settings are kept on
+// it, and set here.  BD: what runumm board said last.
+let BD = null, bdBusy = false, bdPort = null, bdWatch = 0, bdSaid = '';
+const theBoards = () => BD && BD.boards ? BD.boards.filter(b => !b.why) : [];
+function loadBoards() {
+  if (bdBusy) return Promise.resolve();
+  bdBusy = true;
+  return api('/api/boards').then(d => { BD = d; }, e => { BD = {boards: [], error: e.message}; })
+    .finally(() => { bdBusy = false; if (page === 'boards') render(); });
+}
+function boardsPage() {
+  if (!BD) { loadBoards(); return '<h1>Boards</h1><div class="card"><p class="hint">Looking for boards...</p></div>'; }
+  const good = theBoards(), odd = (BD.boards || []).filter(b => b.why);
+  if (!good.some(b => b.port_name === bdPort)) bdPort = good.length ? good[0].port_name : null;
+  const b = good.find(x => x.port_name === bdPort), u = BD.umm || {};
+  const intro = `<h1>Boards</h1><p class="hint">A UMM board is a small Wi-Fi board that switches relays (an ESP32 with UMM's program:
+    examples/esp32). Plug it into this computer by USB to set it up. After that it needs only power.</p>`;
+  const again = `<button class="btn" id="bagain">Look again</button>`;
+  const others = odd.map(x => `<p class="hint">${esc(x.why)}</p>`).join('') + (BD.error ? `<div class="why">${esc(BD.error)}</div>` : '');
+  if (!b) return `${intro}<div class="card"><h2>${bdWatch ? 'The board is starting again...' : 'No board found'}</h2>
+    ${bdWatch ? '' : `<p>Plug it into this computer, then press Look again. Use a USB cable that carries data: many carry only power.</p>${others}`}
+    <div class="row">${again}</div></div>`;
+  // joined to another computer's UMM: keep that, unless changed here
+  const kept = b.wifi && b.state !== 'new', name = kept ? b.name : b.name + (BD.free_mtype > 5101 ? BD.free_mtype - 5100 : '');
+  const colour = b.state === 'connected' ? 'running' : b.state === 'wifi' && b.reason ? 'failed' : b.state === 'new' ? 'stopped' : 'partial';
+  return `${intro}
+  ${good.length > 1 ? `<div class="card"><h2>${good.length} boards</h2><div class="row">${good.map(x => `<button class="btn ${x === b ? 'p' : ''}"
+      data-board="${esc(x.port_name)}">${esc(x.name)}</button>`).join('')}</div></div>` : ''}
+  <div class="card"><div class="card-h"><span class="dot ${colour}"></span><h2 style="margin:0">${esc(b.name)}</h2></div>
+    <p id="bstate">${esc(b.says.charAt(0).toUpperCase() + b.says.slice(1))}.</p>
+    <div class="kv"><b>Its address</b><span>${esc(b.ip || 'none yet')}</span><b>Message type</b><span>${esc(b.mtype)}</span>
+      <b>Relays on pins</b><span>${esc(b.pins)}</span><b>Chip</b><span>${esc(b.chip)} <span class="hint">${esc(b.id)}</span></span></div>
+    <div class="row" style="margin-top:8px">${again}</div>${others}</div>
+  <div class="card"><h2>${kept ? 'Change its settings' : 'Set it up'}</h2>
+    <div class="form"><label for="bd_wifi">Wi-Fi network</label><input class="in" id="bd_wifi" data-was="${esc(b.wifi)}" autocomplete="off" spellcheck="false">
+      <label for="bd_password">Wi-Fi password</label><input class="in" type="password" id="bd_password" data-was="" autocomplete="off"
+        placeholder="${b.password ? 'as it is now' : ''}">
+      <span class="h">${b.password ? 'Leave it empty to keep the one on the board. ' : ''}It is kept on the board only.</span>
+      <label for="bd_router">Computer running UMM</label><input class="in" id="bd_router" data-was="${esc(kept ? b.router : u.router || '')}" spellcheck="false">
+      <span class="h">${u.here ? `This computer is <a class="link" id="bhere">${esc(u.router)}</a>. The name goes on working if its address changes.`
+        : `This computer uses the UMM at <a class="link" id="bhere">${esc(u.router)}</a>.`}</span>
+      <label for="bd_port">Port</label><input class="in" id="bd_port" data-was="${esc(kept ? b.port : u.port || 5300)}" inputmode="numeric">
+      <label for="bd_name">Board's name</label><input class="in" id="bd_name" data-was="${esc(name)}" spellcheck="false">
+      <span class="h">As GarageRelays: letters, digits, - and _.</span>
+      <label for="bd_mtype">Message type</label><input class="in" id="bd_mtype" data-was="${esc(kept ? b.mtype : BD.free_mtype)}" inputmode="numeric">
+      <span class="h">Each board needs its own. Messages to it start with this number, as ${esc(kept ? b.mtype : BD.free_mtype)},101.</span></div>
+    <div class="row"><button class="btn p" id="bsave" ${bdWatch ? 'disabled' : ''}>Save on the board</button></div>
+    <p class="hint">The board starts again, with its relays off, and connects.</p>
+    <div class="out" id="bout">${bdSaid}</div></div>`;
+}
+function fillBoards() {
+  document.querySelectorAll('#main input[data-was]').forEach(i => {
+    if (i === document.activeElement) return;
+    i.value = i.dataset.was; i.oninput = () => i.classList.toggle('changed', i.value !== i.dataset.was);
+  });
+  const on = (id, f) => { const e = $(id); if (e) e.onclick = f; };
+  on('bagain', () => { const e = $('bagain'); e.disabled = true; e.textContent = 'Looking...'; bdSaid = ''; lastMain = null; loadBoards(); });
+  on('bhere', () => { for (const [id, v] of [['bd_router', BD.umm.router], ['bd_port', BD.umm.port]]) { $(id).value = v; $(id).oninput(); } });
+  on('bsave', saveBoard);
+  document.querySelectorAll('[data-board]').forEach(e => { e.onclick = () => { bdPort = e.dataset.board; bdSaid = ''; $('main').innerHTML = ''; lastMain = null; render(); }; });
+}
+async function saveBoard() {
+  const b = theBoards().find(x => x.port_name === bdPort), v = k => $('bd_' + k).value.trim(), changes = {}, out = $('bout');
+  const bad = t => { out.innerHTML = `<span class="e">${esc(t)}</span>`; };
+  if (!v('wifi')) return bad('Give the Wi-Fi network.');
+  const pw = $('bd_password').value;                  // spaces may be part of it
+  const name = v('name').replace(/\s+/g, '-');
+  const given = {wifi: $('bd_wifi').value === b.wifi ? b.wifi : v('wifi'), router: v('router'), port: v('port'), name, mtype: v('mtype')};
+  for (const [k, x] of Object.entries(given)) if (String(b[k]) !== x) changes[k] = x;
+  if (pw) changes.password = pw;
+  else if (changes.wifi && !confirm(`No password given for "${changes.wifi}". Is it a network without one?`)) return;
+  else if (changes.wifi) changes.password = '';
+  // the last address goes with the computer it was for
+  if (changes.router) changes.address = BD.umm && BD.umm.router === changes.router ? BD.umm.address : '';
+  if (!Object.keys(changes).length) { out.textContent = 'Nothing changed.'; return; }
+  $('bsave').disabled = true; out.textContent = 'Saving...';
+  try { await api('/api/board-set', {port: bdPort, changes}); }
+  catch (e) { $('bsave').disabled = false; return bad(e.message); }
+  $('bd_password').value = '';
+  $('main').innerHTML = ''; lastMain = null;          // the fields as the board has them now
+  bdSaid = 'Saved. Connecting...'; BD = {...BD, boards: []};
+  watchBoard(b.id);
+}
+// After a change: ask every few seconds until it is connected, for a minute.
+async function watchBoard(id) {
+  const until = Date.now() + 60000, mine = ++watchBoard.n;
+  bdWatch = mine; render();
+  let b = null;
+  while (mine === watchBoard.n && page === 'boards' && Date.now() < until) {
+    await new Promise(r => setTimeout(r, 2500));
+    await loadBoards();
+    b = theBoards().find(x => x.id === id);
+    if (b) bdPort = b.port_name;
+    if (b && b.state === 'connected') break;
+  }
+  if (mine !== watchBoard.n) return;
+  bdWatch = 0;
+  bdSaid = !b ? '<span class="e">The board has not come back: unplug it, plug it in again and press Look again.</span>'
+    : b.state === 'connected' ? 'Connected. It can now be unplugged and used anywhere on this Wi-Fi.'
+    : `<span class="e">${esc('Saved, but it is ' + b.says + '.')}</span>`;
+  if (page === 'boards') render();
+}
+watchBoard.n = 0;
 
 // ── another copy of an agent ───────────────────────────────────────────────
 function freeMtype(from) {
@@ -1558,7 +1664,7 @@ function render() {
   else {
     const html = page === 'home' ? home() : page === 'agents' ? agentsPage() : page === 'setup' ? setupPage()
       : page === 'security' ? securityPage() : page === 'settings' ? settingsPage()
-      : page === 'files' ? filesPage() : logsPage();
+      : page === 'boards' ? boardsPage() : page === 'files' ? filesPage() : logsPage();
     if (html !== lastMain) {
       // what is typed in the page's fields survives the redraw
       const typed = {}, focus = document.activeElement && document.activeElement.id;
@@ -1567,6 +1673,7 @@ function render() {
       document.querySelectorAll('#main input[id]').forEach(i => { if (i.value !== (i.dataset.was == null ? i.defaultValue : i.dataset.was)) typed[i.id] = i.value; });
       lastMain = html; $('main').innerHTML = html;
       if (page === 'settings') fillSettings();
+      if (page === 'boards') fillBoards();
       if ($('hrouter')) $('hrouter').onclick = routerDialog;
       if (page === 'files') fillFile();
       for (const [id, v] of Object.entries(typed)) { const i = $(id); if (i) { i.value = v; i.classList.toggle('changed', i.dataset.was !== undefined && v !== i.dataset.was); } }
@@ -1595,6 +1702,7 @@ function loadIssues(force) {
 function go(p) {
   if (page === 'files' && p !== 'files' && fileDirty() && !confirm(`Leave your changes to ${fileName}?`)) return;
   if (p === 'files' && page !== 'files') FL = null;      // the list afresh
+  if (p === 'boards' && page !== 'boards') { BD = null; bdSaid = ''; bdWatch = 0; }
   page = p; document.querySelectorAll('nav a[data-page]').forEach(x => x.classList.toggle('on', x.dataset.page === p));
   $('main').innerHTML = ''; lastMain = null; render();
 }

@@ -22,6 +22,7 @@ delays never stretch it.
 ## What is here
 
     common/switch_core.c   the agent's logic, shared by both builds
+    common/board_setup.c   its settings, kept on the board and set over USB
     switch/                the ESP32 program (an ESP-IDF project)
     host/                  the same logic built for a Mac or Linux machine,
                            with simulated pins, to try it without the board
@@ -50,10 +51,21 @@ default). On an ESP32-S3 leave GPIO 0, 3, 45 and 46 alone (the chip reads
 them at power-up); GPIO 21 is the ESP32-S3-Zero's RGB LED. Other boards have
 other pins: check yours.
 
-The board joins 2.4 GHz Wi-Fi only: if the router has separate 2.4 GHz and
-5 GHz networks, give the 2.4 GHz one. If it cannot join, the monitor says
-why (reason 201: no such network on 2.4 GHz; 202: refused, often the wrong
-password).
+An ESP32-S3 joins 2.4 GHz Wi-Fi only: if the router has separate 2.4 GHz and
+5 GHz networks, give the 2.4 GHz one. An ESP32-C5 joins either.
+
+### FireBeetle 2 ESP32-C5 (DFR1222)
+
+Its pins are printed with names, and its header strips have to be soldered on.
+On USB power its VIN pin gives nothing, so the relays need their own 5V supply
+(1 A or more).
+
+| Relay module | From |
+|---|---|
+| JD-VCC (jumper off) | the 5V supply's + |
+| GND | the 5V supply's -, joined to the board's GND too |
+| VCC (beside the inputs) | the board's 3V3, in the row of 18 holes (the 3V3 with a line over it, beside VIN, is off) |
+| IN1, IN2, IN3, IN4 | SCL, SDA, A4, A3, in the row of 14 (GPIO 10, 9, 5, 4) |
 
 ## Try it without the board
 
@@ -86,17 +98,41 @@ ESP-IDF cannot build in a folder whose path has brackets in it, such as
 unexpected token `('". Copy `umm-c` and `examples/esp32` to a plain path,
 keeping them side by side as in the project, and build there.
 
-In **menuconfig**, under *UMM Switch*, give your Wi-Fi network and password,
-the address of the computer running the router (for example the Pi's), and the
-pins. These are kept in `sdkconfig` in that folder: it stays on your computer,
-and is neither in git nor in a UMM release, as it holds the Wi-Fi password.
+`idf.py menuconfig` is needed only for other pins, or a relay module that
+switches on when its input is high. For an ESP32-C5 the target is `esp32c5`.
+Leave the Wi-Fi empty there: then the program holds nobody's password, and the
+same one goes on every board.
+
+## Setting it up
+
+The Wi-Fi, the computer whose UMM it joins, its name and its mtype are kept on
+the board and set over the USB cable, on the **Boards** page of the UMM
+Manager. Plug the board in, fill in the page and press *Save on the board*: the
+page says when it has connected, or why not. In a terminal:
+
+    ./runumm board                          # the boards plugged in, and their state
+    ./runumm board set --wifi "Home Wi-Fi"  # asks for the password; joins this computer's UMM
+    ./runumm board set --name GarageRelays --mtype 5104
+    ./runumm board set --umm raspberrypi.local     # another computer's UMM
+    ./runumm board forget                   # back to the program's own settings
+
+- **The computer is found by its name**, as `mac-mini.local`, so it does not
+  matter if the Wi-Fi router gives it another address. The board also keeps the
+  last address that worked, for a network that does not answer names.
+- **Each board needs its own mtype.** The page offers one that is free.
+- **The Wi-Fi password** goes to the board and is not kept on the computer. The
+  board never sends it back, but it is not encrypted there: someone with the
+  board and the right tools could read it. Before giving a board away, use
+  `./runumm board forget`.
+- On Windows it uses Windows' own serial port calls; that part has not yet been
+  tried with a board.
 
 The monitor shows what the board is doing:
 
     [UMM] Switch agent for ESP32
     [WIFI] Connected to "your network" as 192.168.0.57
     [SWITCH] EspSwitch: 4 switch(es) on GPIO 4, 5, 6, 7, active low; all off
-    [SWITCH] Connected to the router at 192.168.0.120:5300 as EspSwitch (mtype 5101)
+    [SWITCH] Connected to the router at raspberrypi.local:5300 as EspSwitch (mtype 5101)
     [SWITCH 0] GPIO4 ON
 
 From then on it runs that program whenever it has power: no computer is needed.

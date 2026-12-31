@@ -33,7 +33,8 @@
 #define INT_META_INDEX    4
 
 typedef struct {
-    const char *host;                 /* the router */
+    const char *host;                 /* the router: a name or an address */
+    const char *fallback;             /* an address to try when host is not found, or NULL */
     uint16_t    port;
     const char *name;                 /* the agent's process name */
     int32_t     mtype;                /* 5101 by default: the Pi's switch is 5100 */
@@ -59,6 +60,8 @@ void    plat_pin_set(int pin, bool on, bool active_low);
 int64_t plat_now_ms(void);                                            /* monotonic */
 void    plat_sleep_ms(int ms);
 bool    plat_should_stop(void);
+/* Connected, and the router's address; or not connected (address NULL). */
+void    plat_link(bool connected, const char *address);
 const char *plat_pin_note(void);      /* e.g. " (simulated)", or "" */
 
 #endif

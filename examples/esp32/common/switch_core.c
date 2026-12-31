@@ -19,6 +19,7 @@
 #include "umm_tlv.h"
 #include "umm_types.h"
 
+#include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -234,9 +235,19 @@ static void keepalive(int fd) {
 #endif
 }
 
+static void linked(int fd) {
+    struct sockaddr_in sa;
+    socklen_t n = sizeof sa;
+    char ip[INET_ADDRSTRLEN] = "";
+    memset(&sa, 0, sizeof sa);
+    if (getpeername(fd, (struct sockaddr *)&sa, &n) == 0 && sa.sin_family == AF_INET)
+        inet_ntop(AF_INET, &sa.sin_addr, ip, sizeof ip);
+    plat_link(true, ip);
+}
+
 /* Serve one connection until it ends; false if it could not be made. */
-static bool serve(void) {
-    UMMTransport *xp = umm_transport_tcp_create(cfg->host, cfg->port);
+static bool serve(const char *host) {
+    UMMTransport *xp = umm_transport_tcp_create(host, cfg->port);
     if (!xp)
         return false;
     agent = umm_agent_create(cfg->name, cfg->mtype);
@@ -255,8 +266,9 @@ static bool serve(void) {
     umm_agent_register(agent, cfg->mtype, ST_SWITCH_STATUS, CHAN_APP, on_status, NULL, NULL, 0);
     umm_agent_register(agent, cfg->mtype, ST_SWITCH_FLASH, CHAN_APP, on_flash, NULL, NULL, 0);
     umm_agent_answer_heartbeat(agent);            /* so a supervisor can watch it */
+    linked(xp->fd(xp));
     printf("[SWITCH] Connected to the router at %s:%u as %s (mtype %d)\n",
-           cfg->host, (unsigned)cfg->port, cfg->name, (int)cfg->mtype);
+           host, (unsigned)cfg->port, cfg->name, (int)cfg->mtype);
     fflush(stdout);
 
     bool lost = false;
@@ -295,6 +307,7 @@ static bool serve(void) {
     }
     umm_agent_destroy(agent);
     agent = NULL;
+    plat_link(false, NULL);
     return true;
 }
 
@@ -309,7 +322,8 @@ void switch_run(const SwitchConfig *config) {
     fflush(stdout);
 
     while (!plat_should_stop()) {
-        if (!serve()) {
+        bool other = cfg->fallback && cfg->fallback[0] && strcmp(cfg->fallback, cfg->host);
+        if (!serve(cfg->host) && !(other && serve(cfg->fallback))) {
             printf("[SWITCH] Cannot reach the router at %s:%u; trying again in %d s\n",
                    cfg->host, (unsigned)cfg->port, cfg->retry_ms / 1000);
             fflush(stdout);

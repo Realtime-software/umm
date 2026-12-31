@@ -7554,6 +7554,11 @@ Commands:
                       its [startup.NAME] section of umm.local.conf, in place
                       of the same messages there (--instead: and of these
                       subtypes).  The agents page keeps settings this way
+  board [set|forget]  The UMM boards plugged in by USB (an ESP32 with relays:
+                      examples/esp32) and whether each is connected.  set
+                      saves on the board: --wifi NAME (asks for its password),
+                      --name, --mtype, --umm HOST (default: this computer);
+                      --port when several are plugged in
   copy SOURCE NAME MTYPE [--group G]
                       Another copy of an agent (a second timer, umm_cmd) under
                       its own name and mtype, in umm.local.conf; copy --remove
@@ -7705,7 +7710,7 @@ This machine's own settings (router_id, a bridge address, ...):
                             'validate','show','logs','version',
                             'killall','cleanstart','identity','key','setup','help',
                             'mode','console-password','set','keep','copy','nodes','needs',
-                            'library','wrap','u','print','manager','umm-manager','surveillance'],
+                            'library','wrap','u','print','manager','umm-manager','surveillance','board'],
                    help='Command to run')
     p.add_argument('target', nargs='?', default=None,
                    help='Group name, agent name, "all", or subcommand (e.g. logs reset)')
@@ -7737,7 +7742,7 @@ This machine's own settings (router_id, a bridge address, ...):
 
     if extra_args and args.command not in ('start', 'cleanstart', 'identity', 'key', 'setup',
                                            'console-password', 'set', 'keep', 'copy', 'needs',
-                                           'library', 'wrap', 'u', 'print', 'surveillance'):
+                                           'library', 'wrap', 'u', 'print', 'surveillance', 'board'):
         warn(f"Extra arguments {extra_args} are only used with 'start'/'cleanstart' — ignoring")
 
     cfg = load_config(args)
@@ -7752,6 +7757,9 @@ This machine's own settings (router_id, a bridge address, ...):
         sys.exit(cmd_needs(cfg, args.target, extra_args, args.json))
     if args.command == 'library':
         sys.exit(cmd_library(cfg, args.target, extra_args, args.json))
+    if args.command == 'board':
+        from umm.tools import board
+        sys.exit(board.main(cfg, ([args.target] if args.target else []) + extra_args, args.json))
     if args.command == 'wrap':
         sys.exit(cmd_wrap(cfg, args.target, extra_args))
     if args.command == 'u':
