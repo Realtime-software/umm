@@ -441,6 +441,65 @@ class SeveralCamerasTest(unittest.TestCase):
             self.assertEqual(o._owner(proc), want, proc)
 
 
+class LateCameraTest(unittest.TestCase):
+    """On a Mac, a camera plugged in after the agent started is seen only by a
+    new process: the agent looks with one, and starts itself afresh."""
+
+    def look(self, known, fresh, device='default'):
+        self.cam = K.Camera(FakeAgent(), C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                            make_encoder=FakeJpeg)
+        renewed, self.asked = [], []
+        self.cam.renew = renewed.append
+        self.cam.start({'device': device, 'fps': 7})
+        with mock.patch.object(K.sys, 'platform', 'darwin'), \
+                mock.patch.object(K, 'list_devices', lambda: (known, [])), \
+                mock.patch.object(K, 'fresh_devices', lambda: self.asked.append(1) or fresh):
+            self.cam.tick()
+            self.assertEqual((renewed, self.asked), ([], []))   # it is still opening
+            self.cam.ended(self.cam.source, 'no camera on this Mac')
+            self.cam.tick()
+            self.cam.tick()
+        return renewed
+
+    def test_one_plugged_in_later_starts_the_agent_afresh(self):
+        for device in ('default', 'LifeCam'):
+            renewed = self.look(['Capture screen 0'], (['LifeCam Studio', 'Capture screen 0'], []),
+                                device)
+            self.assertEqual(len(renewed), 1)
+            was = json.loads(json.dumps(renewed[0]))
+            self.assertEqual((was['sending'], was['again_at'], was['settings']['fps']), (True, 0, 7))
+            self.assertIn('connected now', was['why'])
+            new = K.Camera(FakeAgent(), C.MT_CAMERA, quiet=True, make_source=FakeSource,
+                           make_encoder=FakeJpeg)
+            new.resume(was)
+            self.assertEqual(new.state, 'starting')             # opened at once
+
+    def test_it_does_not_when_that_would_not_help(self):
+        screen = ['Capture screen 0']
+        for known, fresh, device, asked in (
+                (screen, (screen, []), 'default', 1),           # still not there
+                (screen, (['Other'], []), 'LifeCam', 1),        # another one is
+                (screen, None, 'default', 1),
+                (['LifeCam'], None, 'default', 0),              # this process has it
+                (screen, None, 'test', 0)):
+            with self.subTest(device=device, known=known, fresh=fresh):
+                self.assertEqual(self.look(known, fresh, device), [])
+                self.assertEqual(len(self.asked), asked)        # not at every tick
+                self.assertTrue(self.cam.again_at)              # and it is still tried again
+
+    def test_not_after_stop(self):
+        self.look(['Capture screen 0'], None)
+        self.cam.stop()
+        self.cam.look_camera_at = 0.0
+        with mock.patch.object(K.sys, 'platform', 'darwin'), \
+                mock.patch.object(K, 'fresh_devices', lambda: self.fail('it is off')):
+            self.cam.tick()
+
+    def test_the_list_is_brought_up_to_date(self):
+        self.look(['Capture screen 0'], (['Other'], ['Mic']), 'LifeCam')
+        self.assertEqual((self.cam.cameras, self.cam.mics), (['Other'], ['Mic']))
+
+
 class OpenTest(unittest.TestCase):
 
     def open(self, *formats):

@@ -148,7 +148,10 @@ camera, as a Mac camera opened twice at once waits for ever.
 A picture that cannot be read, such as a USB camera's first as it wakes, is
 skipped.  A camera that stops by itself (unplugged, or no picture for 20
 seconds) goes to off with the reason in its note, and is tried again after 3
-seconds, then 6, up to once a minute, until it works or you press Stop.
+seconds, then 6, up to once a minute, until it works or you press Stop.  On a
+Mac a program never sees a camera plugged in after it started, so while the
+camera is missing the agent has a new one look every 15 seconds, and starts
+itself afresh, with its settings, when the camera is there.
 
 If a camera sends no picture within 20 seconds of Start (it is stuck, or
 another app has it), the camera agent gives up, says so in CameraState's

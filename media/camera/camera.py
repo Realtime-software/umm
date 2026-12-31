@@ -122,6 +122,7 @@ AAC_KBPS = 64          # the microphone's sound, mono
 SOUND_LATE = 0.5       # seconds the sound may lag the picture before it is silence
 MIC_RETRY = 10.0       # seconds before a microphone that failed is tried again
 MIC_LOOK = 30.0        # seconds between looks for one that was not there (on a Mac)
+CAMERA_LOOK = 15.0     # and for a camera
 MIC_QUIET = 5.0        # seconds with nothing from a microphone before saying so
 
 
@@ -228,6 +229,15 @@ def has_mic(name: str, mics: list) -> bool:
     if name == 'default' or name.startswith(':') or name.isdigit():
         return bool(mics)
     return any(m.startswith(name) for m in mics)
+
+
+def has_camera(name: str, cameras: list) -> bool:
+    """And the camera NAME in CAMERAS?  A Mac lists its screens there too."""
+    if name == 'default':
+        return any(not c.startswith('Capture screen') for c in cameras)
+    if name.isdigit():
+        return int(name) < len(cameras)
+    return any(c.startswith(name) for c in cameras)
 
 
 class Source:
@@ -643,6 +653,7 @@ class Camera:
         self.mic_heard = False
         self.mic_gone = ''             # said instead, while it is not connected
         self.look_at = 0.0             # when to look for it next
+        self.look_camera_at = 0.0      # and for a camera that is not there
         self.levels = []               # (time, level) of the last few seconds' sound
         self.mics = []
         self.segments = 0
@@ -984,7 +995,7 @@ class Camera:
         the camera never answered."""
         if self.is_stuck() and self.renew is not None:
             return self.renew(self.to_resume())
-        if self.look_for_mic():
+        if self.look_for_camera() or self.look_for_mic():
             return
         with self.lock:
             now = time.time()
@@ -1021,6 +1032,36 @@ class Camera:
         if late:
             for ch in snaps:
                 self.send_state(ch)
+
+    def look_for_camera(self) -> bool:
+        """The same for a camera that could not be opened, as look_for_mic()."""
+        with self.lock:
+            now, name = time.time(), self.settings['device']
+            if (sys.platform != 'darwin' or self.renew is None or self.source is not None
+                    or not self.again_at or name == 'test' or now < self.look_camera_at):
+                return False
+            self.look_camera_at = now + CAMERA_LOOK
+        known = list_devices()[0]
+        if has_camera(name, known):
+            return False                        # this process can open it: tick() will
+        fresh = fresh_devices()
+        if fresh is None:
+            return False
+        with self.lock:
+            if self.settings['device'] != name or self.source is not None or not self.again_at:
+                return False                    # changed meanwhile
+            changed = (self.cameras, self.mics) != fresh
+            self.cameras, self.mics = fresh     # what its tab offers
+            there = has_camera(name, fresh[0])
+            if there:                           # opened at once by the new one
+                was = {**self.to_resume(), 'sending': True, 'again_at': 0.0, 'fails': 0,
+                       'why': 'the camera is connected now'}
+        if there:
+            self.renew(was)
+            return True
+        if changed:
+            self.send_state()
+        return False
 
     def look_for_mic(self) -> bool:
         """On a Mac, a microphone that could not be opened may have been plugged
