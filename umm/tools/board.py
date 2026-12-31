@@ -78,7 +78,7 @@ class _Posix:
             a[6][termios.VMIN] = a[6][termios.VTIME] = 0
             termios.tcsetattr(self.fd, termios.TCSANOW, a)
         except (OSError, termios.error) as exc:
-            os.close(self.fd)
+            self.close()
             raise OSError(str(exc))
 
     def read(self, wait: float) -> bytes:
@@ -98,6 +98,13 @@ class _Posix:
             data = data[os.write(self.fd, data):]
 
     def close(self) -> None:
+        import fcntl
+        import termios
+        try:
+            # Linux keeps it reserved after this while anything else has it open
+            fcntl.ioctl(self.fd, termios.TIOCNXCL)
+        except OSError:
+            pass                                    # unplugged
         os.close(self.fd)
 
 
