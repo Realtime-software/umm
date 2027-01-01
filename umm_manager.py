@@ -1879,6 +1879,66 @@ def mac_older_webkit() -> None:
         print(f"  (older WebKit: {exc})", flush=True)
 
 
+def window_downloads(older: Optional[bool] = None) -> None:
+    """Save, on the pages in the window (a recording, a picture), asks where to
+    put the file, as a browser does.  The window library otherwise shows the
+    file in place of the page, which leaves the window blank."""
+    import webview
+    try:
+        webview.settings['ALLOW_DOWNLOADS'] = True
+    except (AttributeError, TypeError, KeyError):    # an older window library
+        return
+    if sys.platform != 'darwin':
+        return
+    try:
+        import objc
+        from WebKit import WKNavigationResponse
+        from webview.platforms.cocoa import BrowserView
+        if older is None:
+            try:
+                objc.lookUpClass('WKDownload')
+                older = False
+            except objc.error:
+                older = True
+
+        def replaced(path) -> None:
+            """The one being replaced, as the save panel has asked: a download
+            will not write over a file, and says nothing."""
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+        class UMMDownload(BrowserView.DownloadDelegate):
+            def download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(
+                    self, download, response, name, handler):
+                def chosen(url):
+                    if url is not None:
+                        replaced(url.path())
+                    handler(url)
+                objc.super(UMMDownload, self).download_decideDestinationUsingResponse_suggestedFilename_completionHandler_(
+                    download, response, name, chosen)
+
+        class UMMBrowser(BrowserView.BrowserDelegate):
+            def download_completionHandler_error_(self, temporary, response, error):
+                if error is None and temporary is not None and self._file_name:
+                    replaced(self._file_name)
+                objc.super(UMMBrowser, self).download_completionHandler_error_(temporary, response, error)
+        BrowserView.DownloadDelegate, BrowserView.BrowserDelegate = UMMDownload, UMMBrowser
+        if older:
+            # no downloads of WebKit's own before macOS 11.3: a file sent to be
+            # saved is one it cannot show, and the library then fetches it
+            def canShowMIMEType(self):
+                said = self.response()
+                headers = dict(said.allHeaderFields()) if said.respondsToSelector_('allHeaderFields') else {}
+                return not any(str(k).lower() == 'content-disposition' and str(v).lower().startswith('attachment')
+                               for k, v in headers.items())
+            objc.classAddMethods(WKNavigationResponse, [
+                objc.selector(canShowMIMEType, selector=b'canShowMIMEType', signature=b'Z@:')])
+    except Exception as exc:
+        print(f"  (saving from the window: {exc})", flush=True)
+
+
 def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
@@ -1896,6 +1956,7 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     except Exception:
         return False
     mac_older_webkit()
+    window_downloads()
     window = webview.create_window('UMM Surveillance' if surveillance else 'UMM Manager', url,
                                    width=1180, height=860 if surveillance else 800,
                                    min_size=(520 if surveillance else 760, 520), text_select=True)

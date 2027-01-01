@@ -27,6 +27,10 @@ UMM Manager Guide, section 1.4, has the details.
   are shown with their names, "Camera 2, front-door", and the CameraViewer's
   tab has a button for each. That tab's picture, which could be black, is
   back.
+- Save, on a recording or a camera's picture, now works in the windows of UMM
+  Surveillance and the UMM Manager: it asks where to put the file. It used to
+  blank the window. The recordings page says how long recordings are kept, and
+  that Save puts a copy somewhere else.
 - The web console is started again if it stops, and the UMM Manager says that
   it stopped rather than quoting its log. Asking the supervisor to restart an
   agent (RestartAgent) no longer kills the new one three seconds later.

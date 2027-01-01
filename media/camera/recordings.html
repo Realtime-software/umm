@@ -13,6 +13,7 @@
  .bar{display:flex;gap:.6rem .9rem;align-items:center;flex-wrap:wrap;margin:.5rem 0} .bar label{color:var(--dim)}
  .two{display:flex} .two button{border-radius:0} .two button:first-child{border-radius:6px 0 0 6px} .two button:last-child{border-radius:0 6px 6px 0;border-left:0}
  .two button[aria-pressed=true]{background:var(--pick);font-weight:600}
+ #kept{margin:.2rem 0 .6rem;padding:.35rem .7rem;border-left:3px solid var(--link);background:var(--pick);border-radius:0 6px 6px 0;font-size:.9rem}
  #note{color:var(--dim)} #note.bad{color:var(--bad)} [hidden]{display:none!important}
  #travel{display:grid;grid-template-columns:minmax(0,1fr) 9.5rem;gap:.8rem}
  #stage{position:relative;height:min(66vh,40rem);min-height:17rem;border-radius:10px;overflow:hidden;
@@ -48,6 +49,7 @@
  <label>Camera <select id="cam"><option value="">every camera</option></select></label>
  <span class="two" role="group" aria-label="Show them as"><button id="asTravel" aria-pressed="true">In time</button><button id="asList" aria-pressed="false">List</button></span>
  <button id="again">Look again</button><span id="note" role="status"></span></div>
+<p id="kept" hidden></p>
 <div id="travel">
  <div id="stage" tabindex="0" role="group" aria-label="Recordings: up and down arrows go earlier and later, Enter plays"><div id="empty">Looking for recordings&hellip;</div></div>
  <div id="side"><button id="up" title="Earlier (up arrow)">&#9650; Earlier</button><div id="line"></div>
@@ -145,6 +147,16 @@ async function load(quiet){if(!quiet)say('Looking\u2026');
  choose();
  if(first){first=false; if(cur===asked.get('key'))play();}}
 
+// how long they are kept, and what Save is for
+async function kept(){
+ let k={}; try{k=await (await fetch('/kept.json')).json();}catch(e){return;}
+ const n=k.days, gb=k.gb, known='days' in k;
+ $('kept').textContent=(!known?'':n&&gb?'Recordings are deleted after '+n+(n===1?' day':' days')+', or sooner if they fill more than '+gb+' GB. ':
+  n?'Recordings are deleted after '+n+(n===1?' day':' days')+'. ':gb?'The oldest recordings are deleted once they fill more than '+gb+' GB. ':'Recordings are kept until you delete them. ')+
+  (known&&k.always&&k.always_gb&&k.always_gb!==gb?'Cameras that are always recorded have '+k.always_gb+' GB of their own. ':'')+
+  (known&&!n&&!gb?'Save puts a copy of one somewhere else.':'To keep one for good, use Save: it puts a copy somewhere else.');
+ $('kept').hidden=false;}
+
 function show(list){$('table').hidden=!list; $('travel').hidden=$('foot').hidden=list; $('asList').setAttribute('aria-pressed',list); $('asTravel').setAttribute('aria-pressed',!list); if(list)stop();}
 $('asList').onclick=()=>show(true); $('asTravel').onclick=()=>show(false);
 $('again').onclick=()=>load(); $('cam').onchange=()=>{stop(); choose();};
@@ -208,5 +220,5 @@ async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.
  },{once:true});}
 const again=()=>{const i=at(); for(const [k,el] of cards)place(el,seen.findIndex(x=>x.key===k)-i);};
 if(window.ResizeObserver)new ResizeObserver(again).observe(stage); else addEventListener('resize',again);
-draw(); load(); setInterval(()=>{if(!playing&&!document.hidden)load(true);},20000);
+draw(); load(); kept(); setInterval(()=>{if(!playing&&!document.hidden){load(true); kept();}},20000);
 </script></body></html>

@@ -578,7 +578,7 @@ class Files:
         files = self.in_order()
         now = [f for f in files if self.going_on(f)]
         last = next((f for f in reversed(files) if f not in now and f.path.exists()), None)
-        doc = {'settings': self.settings, 'recordings': len(files), 'bytes': sum(f.size for f in files),
+        doc = {'settings': self.settings, 'node': os.environ.get('UMM_NODE', ''), 'recordings': len(files), 'bytes': sum(f.size for f in files),
                'oldest': files[0].head['start'] if files else None, 'deletes': self.told, 'always': self.always(files), 'note': self.note,
                'now': [self.summary(f) for f in now], 'latest': self.summary(last) if last else None}
         self.agent.send(self.mtype, FILES_STATE, [JSON.make_tlv(json.dumps(doc))], channel=channel)
@@ -607,7 +607,7 @@ def capability(mtype: int, name: str):
                               unit='GB', meta=META_ALWAYS_GB, default='20', minimum=0)]),
             SubtypeSpec(FILES_STATUS, 'FilesStatus', 'Ask what it has.', 'in', response_subtype=FILES_STATE),
             SubtypeSpec(FILES_STATE, 'FilesState', 'What it has.', 'out',
-                        output_tlvs=[T(18, 'JSON', 'settings, recordings, bytes, oldest, note; now: '
+                        output_tlvs=[T(18, 'JSON', 'settings, node (its machine), recordings, bytes, oldest, note; now: '
                                                  'those being recorded; latest: the last one finished.')]),
         ])
 

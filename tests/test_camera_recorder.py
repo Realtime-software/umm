@@ -471,6 +471,46 @@ class Bus:
             threading.Thread(target=answer, args=(s,), daemon=True).start()
 
 
+class KeptTest(unittest.TestCase):
+    """What the page says of how long recordings are kept."""
+
+    def setUp(self):
+        self.view = P.Recordings(FakeAgent())
+        was = os.environ.get('UMM_NODE')
+        os.environ['UMM_NODE'] = 'here'
+        self.addCleanup(lambda: os.environ.pop('UMM_NODE') if was is None else os.environ.update(UMM_NODE=was))
+
+    def say(self, who, node, days, gb, deletes=True, always=0):
+        doc = {'settings': {'days': days, 'gb': gb, 'always_gb': 20}, 'node': node, 'deletes': deletes,
+               'always': {'recordings': always}}
+        m = msg([F.JSON.make_tlv(json.dumps(doc))])
+        self.view.on_files(SimpleNamespace(tdata=m.tdata, origin=SimpleNamespace(pack=lambda: who)))
+
+    def test_nobody_says(self):
+        self.assertEqual(self.view.kept(wait=0.01), {})
+        self.assertEqual([s[:2] for s in self.view.agent.sent], [(C.MT_FILES, C.FILES_STATUS)])
+        self.view.kept(wait=0.01)
+        self.assertEqual(len(self.view.agent.sent), 1)                   # not asked each time
+
+    def test_this_machines_own_settings_come_first(self):
+        self.say(b'a', 'other', 2, 5)
+        self.assertEqual(self.view.kept()['days'], 2)
+        self.say(b'b', 'here', 7, 10, always=3)
+        self.assertEqual(self.view.kept(), {'days': 7, 'gb': 10, 'always_gb': 20, 'always': True})
+        self.say(b'b', 'here', 30, 0)                                    # changed since
+        self.assertEqual((self.view.kept()['days'], self.view.kept()['gb']), (30, 0))
+
+    def test_of_several_elsewhere_the_shortest(self):
+        self.say(b'a', 'x', 0, 10)
+        self.say(b'b', 'y', 3, 10)
+        self.say(b'c', 'z', 1, 10, deletes=False)                        # not told yet: it deletes nothing
+        self.assertEqual(self.view.kept()['days'], 3)
+
+    def test_one_that_deletes_nothing(self):
+        self.say(b'a', 'here', 7, 10, deletes=False)
+        self.assertEqual((self.view.kept()['days'], self.view.kept()['gb']), (0, 0))
+
+
 class ThreeRulesTest(unittest.TestCase):
     """However many savers answer, and whatever each of them missed."""
 

@@ -201,6 +201,17 @@ class ManagerTest(unittest.TestCase):
         self.assertEqual(self.req('GET', '/api/windows'), (200, {'open': []}))
         self.assertEqual(self.req('POST', '/api/close-web', {'path': path}), (200, {'closed': False}))
 
+    def test_the_window_lets_a_file_be_saved(self):
+        import types
+        from unittest import mock
+        lib = types.ModuleType('webview')
+        lib.settings = {'ALLOW_DOWNLOADS': False}
+        with mock.patch.dict(sys.modules, {'webview': lib}), mock.patch.object(sys, 'platform', 'linux'):
+            umm_manager.window_downloads()
+            self.assertTrue(lib.settings['ALLOW_DOWNLOADS'])
+            del lib.settings                       # an older window library has none
+            umm_manager.window_downloads()
+
     def test_the_open_windows_for_the_agents_menu(self):
         calls = []
 

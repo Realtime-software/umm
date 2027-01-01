@@ -24,6 +24,8 @@ times are moved to start at 0 (mp4_shift), so it plays as a file would.
 
 from __future__ import annotations
 
+import json
+import os
 import random
 import threading
 import time
@@ -34,7 +36,7 @@ from umm.modules import database as db
 from umm.types._base import MatchOp
 from umm.types.builtin import BoolType
 from media.camera.common import (
-    fields, INT, CHAR, MT_DATABASE, MT_RECORDER, RECORDING, RECORDED, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
+    fields, INT, CHAR, MT_DATABASE, MT_FILES, FILES_STATUS, FILES_STATE, MT_RECORDER, RECORDING, RECORDED, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
     META_VIDEO, META_AREA, META_POSITION, META_KB, mp4_time, mp4_shift)
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER
 
@@ -76,12 +78,50 @@ class Recordings:
         self.known = {}                # saver -> the list as it has it: see gather()
         self.changed = set()           # (key, whether it has ended) since it was asked for
         self.asked_at = self.all_at = 0.0
+        self.kept_by = {}              # files agent -> its settings, and what it deletes
+        self.kept_asked = 0.0
 
     def listen(self) -> None:
         for sub in (db.ST_ROW, db.ST_QUERY_DONE, db.ST_FAILED):
             self.agent.register(mtype=MT_DATABASE, subtype=sub, callback=self.on_answer)
         for sub in (RECORDING, RECORDED):
             self.agent.register(mtype=MT_RECORDER, subtype=sub, callback=self.on_change)
+        self.agent.register(mtype=MT_FILES, subtype=FILES_STATE, callback=self.on_files)
+
+    # ── how long they are kept, for the page to say ───────────────────────────
+
+    def on_files(self, msg) -> None:
+        try:
+            doc = json.loads(fields(msg).get(('JSON', 0)) or '{}')
+            known = {k: int(doc['settings'].get(k) or 0) for k in ('days', 'gb', 'always_gb')}
+            known.update(node=str(doc.get('node') or ''), deletes=bool(doc.get('deletes')),
+                         always=bool((doc.get('always') or {}).get('recordings')))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        with self.cond:
+            self.kept_by[known['node'] or msg.origin.pack()] = known     # one that restarted is the same one
+            self.cond.notify_all()
+
+    def kept(self, wait: float = 1.0) -> dict:
+        """{days, gb, always_gb (0: no limit), always: there are some}, or {} when
+        no files agent says.  This machine's, when it has one; otherwise, of
+        several, the one that keeps them for the shortest time."""
+        with self.cond:
+            if not self.kept_by:
+                now = time.monotonic()
+                if self.kept_asked and now - self.kept_asked < LOOK_AGAIN:
+                    return {}
+                self.kept_asked = now
+                self.agent.send(MT_FILES, FILES_STATUS, [], channel=1)
+                self.cond.wait_for(lambda: self.kept_by, wait)
+            node = os.environ.get('UMM_NODE', '')
+            some = list(self.kept_by.values())
+            some = [k for k in some if node and k['node'] == node] or some
+            if not some:
+                return {}
+            least = min(some, key=lambda k: (not k['deletes'], k['days'] or 1e9, k['gb'] or 1e9))
+            limit = lambda k: least[k] if least['deletes'] else 0
+            return {'days': limit('days'), 'gb': limit('gb'), 'always_gb': limit('always_gb'), 'always': least['always']}
 
     # ── asking ────────────────────────────────────────────────────────────────
 

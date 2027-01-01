@@ -80,6 +80,8 @@ def handler(rec: Recordings):
                     self.reply(COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
                 elif url.path == '/recordings.json':
                     self.reply(json.dumps(rec.list(known='known' in query)).encode(), 'application/json')
+                elif url.path == '/kept.json':
+                    self.reply(json.dumps(rec.kept()).encode(), 'application/json')
                 elif url.path == '/recording.json':
                     self.reply(json.dumps(rec.info(key)).encode(), 'application/json')
                 elif url.path == '/recording/init':
