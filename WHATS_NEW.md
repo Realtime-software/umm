@@ -10,7 +10,11 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
-## Next release
+## 1.10.0 - 2 January 2027
+
+The main thing in this release is network cameras, which UMM Surveillance now
+reads as well as USB ones. Turn an Old Computer into a Security Camera, in the
+manuals, says how to set one up.
 
 - Network (IP) cameras: the camera agent reads one by RTSP, with its own
   sound, and everything else works with it as with a USB camera. Put its
