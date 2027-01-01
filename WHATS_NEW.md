@@ -22,7 +22,8 @@ UMM Manager Guide, section 1.4, has the details.
   is only for hearing the camera: recording, and what sets a camera off, go on
   the same. UMM Surveillance remembers it for each camera.
 - Add a camera, in UMM Surveillance, adds another camera on the same computer
-  and sets up what records it (runumm surveillance add, and remove). Cameras
+  and sets up what records it (runumm surveillance add, and remove). The red
+  Remove camera button in its Settings takes it out again. Cameras
   are shown with their names, "Camera 2, front-door", and the CameraViewer's
   tab has a button for each. That tab's picture, which could be black, is
   back.
