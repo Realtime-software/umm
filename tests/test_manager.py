@@ -787,13 +787,26 @@ foreground = true
         c.close()
         self.assertEqual(self.req('GET', '/api/surveillance', token='no')[0], 403)
         for body in ({'do': 'zap'}, {'do': 'choose'}, {'do': 'choose', 'agents': []},
-                     {'do': 'choose', 'agents': ['--json']}, {'do': 'choose', 'agents': ['a b']}):
+                     {'do': 'choose', 'agents': ['--json']}, {'do': 'choose', 'agents': ['a b']},
+                     {'do': 'add'}, {'do': 'add', 'device': ' '}, {'do': 'add', 'device': '-x'},
+                     {'do': 'add', 'device': 'a\nb'}, {'do': 'remove', 'camera': '2'}):
             self.assertEqual(self.req('POST', '/api/surveillance', body)[0], 400, body)
         # with no window: the address of this Manager's own page, UMM running or not
         code, r = self.req('POST', '/api/open-web', {'path': '/surveillance'})
         self.assertEqual((code, r['window']), (200, False))
         self.assertTrue(r['url'].startswith(f'http://127.0.0.1:{self.port}/surveillance#token='))
         self.assertEqual(self.req('POST', '/api/front', {})[1], {'window': False})
+
+    def test_listening_is_remembered(self):
+        rn = umm_manager.Runumm(self.d, sys.executable)
+        self.assertEqual(rn.listening(), [])
+        rn.listen(2, True), rn.listen(1, True)
+        rn.listen(1, False)
+        self.assertEqual(umm_manager.Runumm(self.d, sys.executable).listening(), [2])
+        for bad in ('2', True, -1, None):
+            self.assertRaises(ValueError, rn.listen, bad, True)
+        (self.d / '.pids' / 'surveillance-listen.json').write_text('no')
+        self.assertEqual(rn.listening(), [])
 
     def test_turning_surveillance_off_asks_first(self):
         rn = umm_manager.Runumm(ROOT, sys.executable, str(self.d / 'umm.conf'))
@@ -1355,6 +1368,18 @@ class ConsoleStateTest(unittest.TestCase):
         self.assertIn('Set up everything', c['why'])
         with self.assertRaisesRegex(ValueError, 'websockets'):
             umm_manager.open_web(self.Fake(self.d, self.free), '/agents')
+
+    def test_it_stopped(self):
+        log = self.d / 'logs' / 'umm_gui' / 'server.log'
+        log.parent.mkdir(parents=True)
+        usual = 'UMM Router ->  localhost:5300\nEach browser tab connects as its own UMM agent.\n\n'
+        log.write_text(usual)
+        why = umm_manager.console_state(self.Fake(self.d, self.free))['why']
+        self.assertIn('starts it again by itself', why)
+        self.assertNotIn('browser tab', why)
+        log.write_text(usual + 'OSError: the port is taken\n')
+        self.assertIn('ends: OSError: the port is taken',
+                      umm_manager.console_state(self.Fake(self.d, self.free))['why'])
 
     def test_no_log(self):
         c = umm_manager.console_state(self.Fake(self.d, self.free))

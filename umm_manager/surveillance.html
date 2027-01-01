@@ -69,6 +69,11 @@ dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:v
 #sbody form label{display:flex;gap:10px;align-items:flex-start;padding:5px 0}#sbody form label small{display:block;color:var(--text2);font-size:13px}
 #sbody form input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent);flex:none}
 #sbody form select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:2px 7px}
+#add form{padding:4px 18px 20px;min-height:min(60vh,420px)}#add form p{padding:0 0 8px;color:var(--text2);font-size:13px;margin:0}
+#add fieldset{border:0;padding:0;margin:0 0 18px}#add legend{font-weight:600;padding:0;margin-bottom:6px}
+#add form label{display:flex;gap:10px;align-items:flex-start;padding:5px 0}#add form label small{display:block;color:var(--text2);font-size:13px}
+#add form input{margin:4px 0 0;width:16px;height:16px;accent-color:var(--accent);flex:none}
+#add form select{font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:2px 7px}
 #sbody .ticks{display:flex;flex-wrap:wrap;gap:2px 22px}
 .btns{display:flex;gap:8px;margin-left:auto;flex:none}
 #cams.many .btn{font-size:13px;padding:3px 9px}#cams.many .what{padding:9px 11px}
@@ -90,7 +95,7 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <div class="note" id="trouble" hidden></div>
   <section id="rsec"><h2><label for="recs">Recordings</label></h2><select id="recs" hidden></select><button class="btn" id="playRec" hidden>Play</button>
     <p class="empty" id="norecs">Looking&hellip;</p><button class="btn" id="allRecs" hidden>All recordings</button></section>
-  <section><div class="head"><h2>Cameras</h2></div><div id="cams"></div><p class="empty" id="nocams" hidden></p></section>
+  <section><div class="head"><h2>Cameras</h2><button class="btn" id="addCam" hidden>Add a camera</button><span class="empty" id="addSay" role="status"></span></div><div id="cams"></div><p class="empty" id="hearing" style="margin-top:10px" hidden><b>Listen</b>, on a picture, is only for hearing a camera in this window. It makes no difference to what is recorded, or to what sets a camera off.</p><p class="empty" id="nocams" hidden></p></section>
   <section><details id="which"><summary>What runs on this computer</summary>
     <p class="empty" style="margin-top:8px" id="whichSay"></p><div id="agents"></div>
     <div class="head" style="margin:12px 0 0"><button class="btn p" id="saveAgents" disabled>Save</button><span class="empty" id="savedSay" role="status"></span></div></details></section>
@@ -105,6 +110,7 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <div class="row"><button class="btn p" id="noOff" autofocus>Leave it on</button><button class="btn" id="yesOff">Turn it off</button></div></dialog>
 <dialog id="setup" aria-label="Settings"><div class="head"><h2 id="stitle">Settings</h2><button class="btn" id="sclose">Close</button></div>
   <div class="tabs" id="stabs"></div><div id="sbody"></div></dialog>
+<dialog id="add" aria-labelledby="addT"><div class="head"><h2 id="addT">Add a camera</h2><button class="btn" id="aclose">Close</button></div><form id="addForm"></form></dialog>
 <dialog id="player" aria-label="Recordings"><div class="head"><h2 id="ptitle">Recordings</h2><button class="btn" id="pclose">Close</button></div><div id="pbody"></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -225,6 +231,12 @@ function trouble() {
 
 // ── the cameras: a tile each, kept as it is while it goes on ────────────────
 const tiles = new Map();
+let listen = new Set();          // the cameras that are heard: kept by the Manager, as this page's address changes
+addEventListener('message', e => {
+  const t = [...tiles.values()].find(t => { const f = t.querySelector('iframe'); return f && f.contentWindow === e.source; });
+  if (!t || !e.data || e.data.umm !== 'listen') return;
+  api('/api/surveillance-listen', {camera: t.camera.camera, on: e.data.on === true}).catch(() => {});
+});
 const doingWhat = c => (c.mode === 'always' ? 'Always recorded' : c.mode === 'never' ? 'Not recorded' : c.recording ? 'Recording now'
   : c.mode === 'with' ? `Recorded with camera ${c.with}` : 'Watching' + ((c.for || []).length ? ` for ${c.for.join(' and ')}` : '')) + ((c.also || []).length ? `; ${cameras_(c.also)} recorded with it` : '');
 function cameras() {
@@ -243,7 +255,7 @@ function cameras() {
     }
     t.camera = c;
     const pic = t.querySelector('.pic'), p = pic.querySelector('p'), has = pic.querySelector('iframe');
-    const src = live && c.state === 'on' ? `${live}?embed&mute&share&camera=${encodeURIComponent(c.camera)}` : null;
+    const src = live && c.state === 'on' ? `${live}?embed&mute&share${listen.has(c.camera) ? '&listen' : ''}&camera=${encodeURIComponent(c.camera)}` : null;
     if (src && !has) { const f = document.createElement('iframe'); f.title = `Camera ${c.camera}, live`; f.allow = 'autoplay'; f.src = src; pic.prepend(f); }
     if (!src && has) has.remove();
     p.hidden = !!src;
@@ -254,7 +266,7 @@ function cameras() {
     pic.querySelector('.rec').hidden = !c.recording;
     const bad = c.problems.length > 0, soon = bad && busy() && job.action !== 'surveillance-off';     // give it time
     t.querySelector('.what .lamp').className = 'lamp ' + (old ? '' : (c.state === 'starting' && !hung) || soon ? 'wait' : bad ? 'bad' : 'ok');
-    t.querySelector('.what b').textContent = `Camera ${c.camera}${c.node ? ' on ' + c.node : ''}`;
+    t.querySelector('.what b').textContent = `Camera ${c.camera}${c.label ? ', ' + c.label : ''}${c.node ? ' on ' + c.node : ''}`;
     const lines = (soon ? '<small>Starting…</small>' : bad ? c.problems.map(x => `<small class="bad">${esc(x)}</small>`).join('')
       : `<small>${doingWhat(c)}${c.sound ? ', with sound' : ''}</small>`) + c.notes.map(x => `<small>Note: ${esc(x)}.</small>`).join('');
     const l = t.querySelector('.lines'); if (l.dataset.html !== lines) { l.dataset.html = lines; l.innerHTML = lines; }
@@ -266,9 +278,28 @@ function cameras() {
   const n = cams.length;
   box.style.setProperty('--tile', n > 6 ? '215px' : n > 4 ? '250px' : n > 2 ? '300px' : '360px');
   box.className = (n === 1 ? 'one' : n > 4 ? 'many' : '') + (big ? ' big' : '');
+  $('addCam').hidden = !(rep && rep.on && rep.to_add); $('addCam').disabled = busy();
+  $('addSay').textContent = !busy() ? '' : job.action === 'surveillance-add' ? 'Adding it…' : job.action === 'surveillance-remove' ? 'Removing it…' : '';
+  const may = JSON.stringify((rep && rep.to_add) || []);      // one plugged in while it is open
+  if ($('add').open && $('add').dataset.of !== may) addCam();
+  $('add').dataset.of = may;
+  $('hearing').hidden = !live || !cams.some(c => c.sound && c.state === 'on');
   $('nocams').hidden = cams.length > 0 || !rep;
   $('nocams').textContent = busy() ? 'The cameras appear here once they have started.' : rep && rep.on ? 'No camera is answering.' : 'The cameras appear here when surveillance is on.';
 }
+
+// ── another camera ──────────────────────────────────────────────────────────
+function addCam() {
+  const can = (rep && rep.to_add) || [], f = $('addForm');
+  f.innerHTML = (can.length ? `<fieldset><legend>Which one?</legend>${can.map((x, i) => `<label><input type="radio" name="device" value="${esc(x.device)}"${i ? '' : ' checked'}><span>${esc(x.device)}<small>${x.network ? 'Network camera, with its own sound if it has any' : 'Plugged into this computer. Its sound is off to begin with: turn it on in its settings, under Camera.'}</small></span></label>`).join('')}</fieldset>`
+    : '<p>There is no other camera on this computer that isn\u2019t in use.</p>')
+    + `<p><b>A USB camera:</b> plug it in, and it is listed here in a moment.<br><b>A network camera:</b> give it a name, with its address and password, in cameras.local.conf, on the UMM Manager\u2019s Files page.<br><b>One on another computer:</b> start UMM Surveillance there.</p>`
+    + (can.length ? '<button class="btn p">Add it</button>' : '');
+}
+$('addCam').onclick = () => { addCam(); $('add').showModal(); };
+$('aclose').onclick = () => $('add').close();
+$('addForm').onsubmit = e => { e.preventDefault(); const d = $('addForm').querySelector('[name=device]:checked'); if (!d) return;
+  $('add').close(); act({do: 'add', device: d.value}); };
 
 // ── the latest recordings ───────────────────────────────────────────────────
 const len = ms => { const s = Math.round(ms / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
@@ -324,7 +355,7 @@ function setup(c) {
     ['If it goes down', 'camera-down', 5521, '', on.has(5521)],
     ['Alarm', 'camera-alarm', 5519, '', on.has(5519)],
     ['Messages', 'camera-notify', 5520, '', on.has(5520)]].filter(t => t[4]);
-  $('stitle').textContent = `Settings for camera ${c.camera}`;
+  $('stitle').textContent = `Settings for camera ${c.camera}${c.label ? ', ' + c.label : ''}`;
   $('stabs').replaceChildren(...tabs.filter(t => url || !t[1]).map(([label, name, mtype, more]) => {
     const b = document.createElement('button'); b.className = 'btn'; b.textContent = label;
     b.onclick = () => {
@@ -336,6 +367,14 @@ function setup(c) {
   }));
   if ($('stabs').firstChild) $('stabs').firstChild.click();
   else noTabs();
+  if (c.added) {                                 // one added here can be taken out again
+    const b = document.createElement('button'); b.className = 'btn'; b.textContent = 'Remove'; b.onclick = () => {
+      for (const o of $('stabs').children) o.setAttribute('aria-pressed', o === b);
+      $('sbody').innerHTML = `<form><p>Take camera ${esc(c.camera)}${c.label ? ', ' + esc(c.label) + ',' : ''} out of surveillance? It stops, and is no longer recorded. What it has recorded is kept, and you can add it again.</p><button class="btn p">Remove it</button></form>`;
+      $('sbody').firstChild.onsubmit = e => { e.preventDefault(); $('setup').close(); asked.delete(c.camera); act({do: 'remove', camera: Number(c.added)}); };
+    };
+    $('stabs').append(b);
+  }
   $('setup').showModal();
 }
 // when a camera is recorded, and which others are with it
@@ -356,7 +395,7 @@ function whenToRecord(n) {
     <fieldset class="look"><label><input type="checkbox" name="watched"${c.watched && c.mode !== 'itself' ? ' checked' : ''}><span>Have the Observer watch it all the same<small>So that movement or sound on it can set off the alarm or a message.</small></span></label></fieldset>
     ${others.length ? `<fieldset class="more"><legend>When something happens on camera ${esc(n)}, also record</legend><div class="ticks">${others.map(x => {
       const no = x.also.length > 0;
-      return `<label><input type="checkbox" name="also" value="${esc(x.camera)}"${x.with === n ? ' checked' : ''}${no ? ' disabled' : ''}><span>Camera ${esc(x.camera)}${no ? '<small>Others are recorded with it.</small>' : x.mode === 'with' && x.with !== n ? `<small>Now with camera ${esc(x.with)}.</small>` : x.mode === 'always' ? '<small>Now always recorded.</small>' : ''}</span></label>`; }).join('')}</div></fieldset>` : ''}
+      return `<label><input type="checkbox" name="also" value="${esc(x.camera)}"${x.with === n ? ' checked' : ''}${no ? ' disabled' : ''}><span>Camera ${esc(x.camera)}${x.label ? ', ' + esc(x.label) : ''}${no ? '<small>Others are recorded with it.</small>' : x.mode === 'with' && x.with !== n ? `<small>Now with camera ${esc(x.with)}.</small>` : x.mode === 'always' ? '<small>Now always recorded.</small>' : ''}</span></label>`; }).join('')}</div></fieldset>` : ''}
     <button class="btn p">Save</button> <span class="empty" id="recSay" role="status"></span>`;
   const how = () => f.querySelector('[name=how]:checked').value, also = () => [...f.querySelectorAll('[name=also]:checked')].map(i => Number(i.value));
   const fit = () => {
@@ -465,6 +504,7 @@ async function tick() {
   try {
     const d = await api('/api/surveillance'), was = busy();
     job = d.job && String(d.job.action).startsWith('surveillance') ? d.job : null;
+    if (d.listen) listen = new Set(d.listen);
     if (d.report) rep = d.report;
     old = d.age !== null && d.age > 20; why0 = d.why || '';     // it has stopped saying: what is shown is not now
     if (d.why && !d.report) failed = {why: d.why, lines: []};

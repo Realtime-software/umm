@@ -33,7 +33,7 @@ messages:
     ./runumm start send -- 'Video,Stop'
 
 A browser lets a page make a sound only after it has been clicked: if there
-is none, press "Turn the sound on" in the picture.
+is none, press "Listen" in the picture.
 
 
 ## Its files

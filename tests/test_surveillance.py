@@ -409,6 +409,71 @@ GOOD = {
         {'name': 'camera', 'value': '1'}, {'name': 'cause', 'value': 'both'}]}}}
 
 
+class AddTest(unittest.TestCase):
+    """runumm surveillance add and remove, with nothing running."""
+
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.local = Path(d.name) / 'umm.local.conf'
+        self.first = '[surveillance]\non = yes\ncameras = 1\n\n# mine\n[agent.extra]\nmodule = umm.modules.timer\ntype = 5999\nafter = manual\n'
+        self.local.write_text(self.first)
+        self.cams = [{'camera': 1, 'name': 'Camera', 'node': 'here', 'state': 'on', 'device': 'default',
+                      'devices': ['Cam A'], 'mode': 'itself', 'with': None, 'problems': []}]
+        for p in (mock.patch.dict('os.environ', {'UMM_ROUTER': ''}),
+                  mock.patch.object(umm_ctl, '_surveillance_now', lambda cfg, agent=None: {
+                      'router': True, 'node': 'here', 'problems': [], 'cameras': self.cams + self.on(cfg)}),
+                  mock.patch.object(umm_ctl, '_reload_settings'), mock.patch.object(umm_ctl, 'cmd_start'),
+                  mock.patch.object(umm_ctl, '_surveillance_stop'), mock.patch.object(umm_ctl, '_to_agents')):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def on(self, cfg):
+        return [{'camera': int(a.name[7:]), 'name': a.display_name, 'node': 'here', 'state': 'on', 'new': True,
+                 'device': 'x', 'devices': [], 'mode': None, 'with': None, 'no_control': True, 'problems': []}
+                for a in cfg.agents.values() if a.name.startswith('camera-') and a.name[7:].isdigit()]
+
+    def run_(self, *words):
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+        with contextlib.redirect_stdout(io.StringIO()) as o, contextlib.redirect_stderr(o):
+            return umm_ctl.cmd_surveillance(cfg, list(words)), o.getvalue()
+
+    def test_add_then_remove(self):
+        from umm.tools.send import parse_message
+        name = 'Cam "50%" \u00ae 2'
+        self.assertEqual(self.run_('add', name)[0], 0)
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+        a = cfg.agents['camera-2']
+        self.assertTrue(a.surveillance and a.several)
+        self.assertEqual((a.agent_type, a.copy_of), (5510, 'camera'))
+        line = next(m for m in a.startup_messages if 'Char[device]' in m)
+        self.assertIn(name.encode(), [bytes(t.value).rstrip(b'\0') for t in parse_message(line)[2]])
+        self.assertIn(2, umm_ctl._controls(cfg))
+        self.assertEqual(cfg.cameras_expected, [1, 2])
+        self.assertEqual(self.run_('remove', '2')[0], 0)
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+        self.assertEqual(self.local.read_text().split(), self.first.split())
+        self.assertNotIn(2, umm_ctl._controls(cfg))
+
+    def test_what_is_refused(self):
+        self.cams[0]['device'] = 'front-door'
+        for words in (('add',), ('add', 'Front-door'), ('add', 'rtsp://admin:secret@x/1'), ('remove', '1'), ('remove', '9')):
+            code, said = self.run_(*words)
+            self.assertNotEqual(code, 0, words)
+            self.assertNotIn('secret', said)
+        self.assertEqual(self.local.read_text(), self.first)
+
+    def test_which_can_be_added(self):
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+        cam = {**self.cams[0], 'node': umm_ctl.node_name(cfg), 'devices': ['Cam A', 'Capture screen 0']}
+        net = ({'shed': SimpleNamespace(name='Shed')}, [])
+        with mock.patch('media.camera.network.load', lambda *a: net):
+            may = lambda c: [x['device'] for x in umm_ctl._cameras_to_add(cfg, [c])]    # noqa: E731
+            self.assertEqual(may(cam), ['Shed'])                            # the default is the only one
+            self.assertEqual(may({**cam, 'device': 'Shed'}), ['Cam A'])
+            self.assertEqual(may({**cam, 'devices': ['Cam A', 'Cam B']}), ['Shed', 'Cam A', 'Cam B'])
+
+
 class ReportTest(unittest.TestCase):
 
     def said(self, change, **kw):

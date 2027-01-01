@@ -152,6 +152,15 @@ def segment_tlvs(camera: int, seq: int, start: float, duration_ms: int, width: i
             RAW.make_tlv(video, meta=META_VIDEO)]
 
 
+def label_of(doc: dict) -> str:
+    """What the camera of a CameraState is called: a network camera's name, or
+    the device that was chosen; '' for whichever is the default."""
+    device = str((doc.get('settings') or {}).get('device') or '').strip()
+    if device == 'test':
+        return 'test picture'
+    return '' if device in ('', 'default') or device.startswith('/dev/') or device.isdigit() else device
+
+
 def segment_from(f: dict):
     """The video in a Segment's fields, or None."""
     video, init = f.get(('Raw', META_VIDEO)), f.get(('Raw', META_INIT))

@@ -19,7 +19,7 @@ from typing import List, Optional
 
 from umm.core.meta import INT_META_INDEX
 from media.camera.common import (
-    fields, MT_CAMERA, MT_OBSERVER, MT_RECORDER, MT_FILES, CAMERA_STATUS, CAMERA_STATE,
+    fields, MT_CAMERA, MT_OBSERVER, MT_RECORDER, MT_FILES, CAMERA_STATUS, CAMERA_STATE, label_of,
     OBS_STATUS, OBS_STATE, REC_STATUS, REC_STATE, FILES_STATUS, FILES_STATE, META_STATE)
 
 MT_CONTROL = 5516                  # [agent.camera-control]'s; a second one has its own
@@ -239,7 +239,9 @@ def _camera(number, c: dict, obs: Optional[dict], rec: Optional[dict], controls:
     recording = any(k.get('state') in ('RECORDING', 'FINISHING', 'ALWAYS') for k in mine) or \
         bool(rec) and any(x.get('camera') == number and x.get('state') == 'recording'
                           for x in rec.get('cameras', []))
-    return {'camera': number, 'name': c.get('name') or 'Camera', 'node': c.get('node') or '',
+    return {'camera': number, 'label': label_of(c), 'device': s.get('device') or 'default',
+            'devices': c.get('cameras') or [], 'network': c.get('network') or [],
+            'name': c.get('name') or 'Camera', 'node': c.get('node') or '',
             'id': c.get('id'), 'control': next((k.get('mtype') for k in mine), None),
             'settings': {s['name']: str(s.get('value')) for s in mine[0].get('settings', [])} if mine else {},
             'mode': mode, 'for': sorted(watched) if mode in ('itself', 'with') else [], 'with': other if mode == 'with' else None,
@@ -267,7 +269,7 @@ def lines(rep: dict) -> List[tuple]:
     """The report for a terminal: ('ok' | 'bad' | 'info', text)."""
     out = []
     for c in rep['cameras']:
-        what = f"Camera {c['camera']} ({c['name']}{' on ' + c['node'] if c['node'] else ''})"
+        what = f"Camera {c['camera']}{', ' + c['label'] if c.get('label') else ''} ({c['name']}{' on ' + c['node'] if c['node'] else ''})"
         if c['problems']:
             out += [('bad', f'{what}: {p}') for p in c['problems']]
         else:

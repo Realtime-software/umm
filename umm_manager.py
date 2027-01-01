@@ -742,7 +742,28 @@ class Runumm:
                 threading.Thread(target=self._read_watch, args=(self._watch,), daemon=True).start()
         w = self._watched
         return {'report': w.get('report'), 'why': w.get('why'),
-                'age': round(time.time() - w['at'], 1) if w.get('at') else None, 'job': self.job()}
+                'age': round(time.time() - w['at'], 1) if w.get('at') else None, 'job': self.job(),
+                'listen': self.listening()}
+
+    def listening(self) -> list:
+        """The cameras whose sound is heard on the Surveillance page: kept
+        here, as the page's own address, and so its storage, changes."""
+        try:
+            kept = json.loads((self.folder / '.pids' / 'surveillance-listen.json').read_text(encoding='utf-8'))
+            return sorted(n for n in kept if isinstance(n, int))
+        except (OSError, ValueError, TypeError):
+            return []
+
+    def listen(self, camera, on: bool) -> dict:
+        """Hear this camera on the Surveillance page, or not."""
+        if isinstance(camera, bool) or not isinstance(camera, int) or not 0 <= camera < 1 << 31:
+            raise ValueError('a camera is a number')
+        with self._lock:
+            now = set(self.listening()) - {camera} | ({camera} if on else set())
+            note = self.folder / '.pids' / 'surveillance-listen.json'
+            note.parent.mkdir(exist_ok=True)
+            note.write_text(json.dumps(sorted(now)), encoding='utf-8')
+        return {'listen': sorted(now)}
 
     def _read_watch(self, proc: subprocess.Popen) -> None:
         said = ''
@@ -767,7 +788,7 @@ class Runumm:
             self._watched = {'why': said}
 
     def surveillance_do(self, do: str, agents=None, more=None) -> dict:
-        """on, off, choose (agents), controls, record or forget (more: camera,
+        """on, off, choose (agents), controls, add (more: device), remove, record or forget (more: camera,
         and for record how, with, after, watched and also), other (more:
         address, or '' for none), as a job."""
         def number(v):
@@ -776,7 +797,7 @@ class Runumm:
             return str(v)
         more = more or {}
         words = {'on': ['start'], 'setup': ['setup'] + (['window'] if (more or {}).get('window') is True else []), 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
-                 'record': ['record'], 'forget': ['forget'], 'resume': ['resume'],
+                 'add': ['add'], 'remove': ['remove'], 'record': ['record'], 'forget': ['forget'], 'resume': ['resume'],
                  'autostart': ['autostart', 'on' if (more or {}).get('yes') is True else 'off']}.get(do)
         if do == 'other':
             address = str(more.get('address') or '').strip()
@@ -785,12 +806,17 @@ class Runumm:
             words = ['other', address or 'off']
         if words is None:
             raise ValueError(f"unknown action '{do}'")
+        if do == 'add':
+            device = more.get('device')
+            if not isinstance(device, str) or not device.strip() or len(device) > 200 or device.startswith('-') or not device.isprintable():
+                raise ValueError('choose a camera')
+            words = ['add', device.strip()]
         if do == 'choose':
             if not isinstance(agents, list) or not agents \
                     or not all(isinstance(a, str) and AGENT_NAME.fullmatch(a) for a in agents):
                 raise ValueError('choose at least one agent')
             words = words + agents
-        if do in ('record', 'forget'):
+        if do in ('record', 'forget', 'remove'):
             words = words + [number(more.get('camera'))]
         if do == 'record':
             how, also = more.get('how'), more.get('also')
@@ -1358,6 +1384,9 @@ def needs_setup(runumm: 'Runumm') -> bool:
     return not has_module(umm_python(runumm), 'websockets')
 
 
+CONSOLE_READY = 'Each browser tab connects'     # the last line it prints as it starts
+
+
 def console_state(runumm: 'Runumm') -> dict:
     """Whether the web console answers on its port; if not, why, from its
     log (the agents' panels and Own window are its pages)."""
@@ -1391,8 +1420,11 @@ def console_state(runumm: 'Runumm') -> dict:
                'installed. Press Setup, then Set up everything, then Restart UMM.')
     elif tail.strip():
         last = [ln.strip() for ln in tail.splitlines() if ln.strip()][-1][:200]
-        why = (f'The web console is not running. Its log (logs/umm_gui/server.log) ends: '
-               f'{last}')
+        why = ('The web console has stopped. UMM starts it again by itself within a few seconds: '
+               'wait a moment, then try again. If it is still not running after a minute, press '
+               'Restart on Home.')
+        if not last.startswith(CONSOLE_READY):      # its usual last line says nothing is wrong
+            why += f' Its log (logs/umm_gui/server.log) ends: {last}'
     else:
         why = (f'The web console is not answering on port {port}. If UMM has just started, '
                'wait a moment; otherwise see Logs.')
@@ -2431,6 +2463,7 @@ POST_NOW = {
     '/api/window-offer': _window_offer,
     '/api/surveillance': lambda rn, body: {'job': rn.surveillance_do(str(body.get('do')), body.get('agents'), body)},
     '/api/surveillance-off': lambda rn, body: rn.surveillance_off(),
+    '/api/surveillance-listen': lambda rn, body: rn.listen(body.get('camera'), body.get('on') is True),
     '/api/open-manager': lambda rn, body: open_app(rn.folder) or {'opening': True},
     '/api/front': lambda rn, body: come_forward(),
     '/api/open-web': lambda rn, body: open_web(rn, str(body.get('path') or '')),

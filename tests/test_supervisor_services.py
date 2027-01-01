@@ -119,6 +119,88 @@ class SupervisorServicesTest(unittest.TestCase):
             self.assertNotEqual(umm_ctl.cmd_copy(cfg, 'timer', ['timer-3', '5050']), 0)
 
 
+class ConsoleRestartTest(unittest.TestCase):
+    """The supervisor starts the web console again if its process ends."""
+
+    def setUp(self):
+        from umm.modules import supervisor as S
+        self.S = S
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d = Path(tmp.name)
+        (d / 'umm_gui').mkdir()
+        (d / 'umm_gui' / 'server.py').write_text('import time\ntime.sleep(60)\n')
+        conf = d / 'supervisor.conf'
+        conf.write_text('Start "python3 umm_gui/server.py"\nStart "python3 umm_gui/server.py --other"  O\n')
+        for name, value in (('CONSOLE_LOOK', 0.05), ('RESTART_BASE_DELAY', 0.2)):
+            p = mock.patch.object(S, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        with mock.patch.object(S, 'UMMAgent', mock.MagicMock()):
+            self.sup = S.SupervisorModule(config=str(conf))
+        self.console = S.parse_supervisor_conf(str(conf))[0]
+        self.sup._agents = {self.console.name: self.console}
+        self.sup._publish = lambda sub, *tlvs: self.said.append(sub)
+        self.said, self.sup._running = [], True
+        self.addCleanup(self.stop)
+        out = mock.patch('sys.stdout', io.StringIO())
+        self.out = out.start()
+        self.addCleanup(out.stop)
+        self.sup._launch(self.console)
+
+    def stop(self):
+        self.sup._running = False
+        if self.console._proc is not None:
+            self.console._proc.kill()
+            self.console._proc.wait()
+
+    def until(self, test, seconds=6.0):
+        import time
+        end = time.time() + seconds
+        while time.time() < end and not test():
+            time.sleep(0.02)
+        return test()
+
+    def message(self, name):
+        return mock.patch.object(self.S, '_first_string', lambda m: name)
+
+    def test_one_that_ends_comes_back(self):
+        self.sup._start_console_watch()
+        for _ in range(2):
+            was = self.console._proc
+            was.kill()
+            self.assertTrue(self.until(lambda: self.console._proc is not was and self.console.is_running))
+        self.assertIn(self.S.ST_AGENT_STOPPED, self.said)
+        self.assertIn('The web console stopped', self.out.getvalue())
+
+    def test_one_that_was_stopped_stays_stopped(self):
+        self.sup._start_console_watch()
+        with self.message(self.console.name), mock.patch.object(self.S.time, 'sleep', lambda s, _z=self.S.time.sleep: _z(min(s, 0.1))):
+            self.sup._on_stop_agent(None)
+            self.assertTrue(self.until(lambda: not self.console.is_running))
+            self.assertFalse(self.until(lambda: self.console.is_running, 1.0))
+
+    def test_one_that_cannot_run_is_given_up(self):
+        self.sup.max_restarts = 2
+        self.console.command = 'python3 -c "raise SystemExit(3)"  umm_gui/server.py'
+        self.sup._start_console_watch()
+        self.console._proc.kill()
+        self.assertTrue(self.until(lambda: self.console.given_up, 12))
+        self.assertIn(self.S.ST_AGENT_FAILED, self.said)
+
+    def test_a_restart_does_not_kill_the_new_one(self):
+        """The old one is killed 3 s after it is asked to stop: by then a new
+        one may be running in its place."""
+        was = self.console._proc
+        self.console.restart_count = 9
+        with self.message(self.console.name):
+            self.sup._on_restart_agent(None)
+        self.assertTrue(self.until(lambda: self.console._proc is not was and self.console.is_running))
+        new = self.console._proc
+        self.assertFalse(self.until(lambda: new.poll() is not None, 3.5))
+        self.assertIsNotNone(was.poll())
+
+
 class WindowsProcessListTest(unittest.TestCase):
     """PowerShell's list of processes, for a folder with a space in its path."""
 

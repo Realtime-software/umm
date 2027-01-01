@@ -12,6 +12,23 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Next release
 
+- Network (IP) cameras: the camera agent reads one by RTSP, with its own
+  sound, and everything else works with it as with a USB camera. Put its
+  address, user name and password in cameras.local.conf, on the Manager's
+  Files page, and choose it by its name on the Camera tab. Messages and logs
+  only ever say the name. A password the camera refuses is not tried over and
+  over, which would lock many cameras.
+- Turn the sound on, in a live picture, is now called Listen, and says that it
+  is only for hearing the camera: recording, and what sets a camera off, go on
+  the same. UMM Surveillance remembers it for each camera.
+- Add a camera, in UMM Surveillance, adds another camera on the same computer
+  and sets up what records it (runumm surveillance add, and remove). Cameras
+  are shown with their names, "Camera 2, front-door", and the CameraViewer's
+  tab has a button for each. That tab's picture, which could be black, is
+  back.
+- The web console is started again if it stops, and the UMM Manager says that
+  it stopped rather than quoting its log. Asking the supervisor to restart an
+  agent (RestartAgent) no longer kills the new one three seconds later.
 - Boards, a new page in the UMM Manager, sets up a UMM relay board (an ESP32,
   examples/esp32) over USB: its Wi-Fi, the computer it joins, its name and its
   message type. They are kept on the board, so one program does for every

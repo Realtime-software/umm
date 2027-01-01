@@ -7,6 +7,9 @@
   const num = (value, otherwise) => value == null ? otherwise : value;
   const META = {index: 4, seq: 1100, state: 1112, device: 1124, width: 1201, fps: 1203,
                 quality: 1204, camera: 1205};
+  // what a camera is called, as label_of in media/camera/common.py
+  const labelOf = doc => { const d = String((doc.settings || {}).device || '').trim();
+    return d === 'test' ? 'test picture' : !d || d === 'default' || d.startsWith('/dev/') || /^\d+$/.test(d) ? '' : d; };
   const WIDTHS = [320, 640, 960, 1280, 1920];
 
   // a viewer names itself as localhost; a console opened from another
@@ -74,7 +77,7 @@
       el.appendChild(h(`<div><h1>${esc(agent.name)}</h1>
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : 'Camera')}<br><code>mtype ${M}</code></p></div>`));
       const cards = h('<div class="cards"></div>'); el.appendChild(cards);
-      let settings = {}, state = 'off', again = false, cameras = [], mics = [];
+      let settings = {}, state = 'off', again = false, cameras = [], mics = [], network = [];
       // Every camera on the router receives what is sent to a camera, and this
       // tab hears every camera's CameraState: so each message says whom it is
       // for, Char[to] "Camera@mac-mini", and only its own agent's are shown.
@@ -92,9 +95,9 @@
       function cameraNames() {
         const live = new Set(ctx.agents().map(a => a.attach_id));
         for (const id of [...others.keys()]) if (!live.has(id)) others.delete(id);
-        const n = num(settings.camera, 1), name = o => `camera ${o.number}${o.node ? ' on ' + o.node : ''}`;
+        const n = num(settings.camera, 1), name = o => `camera ${o.number}${o.label ? ', ' + o.label + ',' : ''}${o.node ? ' on ' + o.node : ''}`;
         const twins = [...others.values()].filter(o => o.number === n);
-        where.innerHTML = `This is <b>${esc(name({number: n, node}))}</b>.`
+        where.innerHTML = `This is <b>${esc(name({number: n, node, label: labelOf({settings})}))}</b>.`
           + (others.size ? ' Others: ' + [...others].map(([id, o]) =>
               `<a href="#" data-id="${id}">${esc(name(o))}</a>${o.state === 'off' ? ' (off)' : ''}`).join(', ') + '.' : '')
           + (twins.length ? `<br><b>${esc(twins.map(o => o.name + (o.node ? ' on ' + o.node : '')).join(' and '))} ${twins.length > 1 ? 'are' : 'is'}
@@ -159,6 +162,7 @@
             <input id="km-other" class="mono" aria-label="The microphone's name" placeholder="its name" style="display:none;margin-top:4px"></div>
         </div>
         <div class="br"><button class="btn p save">Change the settings</button><span class="res"></span></div>
+        <p class="hint netted" style="margin:6px 0 0"></p>
         <p class="hint unsent" style="display:none">Not in use yet: press Change the settings.</p>
         <div class="line keep" style="white-space:pre-wrap"></div>
         <p class="hint">Change the settings also saves them, in umm.local.conf on the computer the camera agent runs on, so it
@@ -174,7 +178,7 @@
         const sel = f(id), names = ['default', ...found.filter(n => n !== 'default' && n !== 'test'), 'test'];
         const keep = now == null ? sel.value : now;
         if (keep && keep !== OTHER && !names.includes(keep)) names.splice(1, 0, keep);
-        const list = JSON.stringify(names);
+        const list = JSON.stringify(names.map(n => words[n] || n));
         if (sel.dataset.list !== list) {      // only when it differs: it may be open
           sel.replaceChildren(...names.map(n => new Option(words[n] || n, n)), new Option('Another, by name…', OTHER));
           sel.dataset.list = list;
@@ -182,11 +186,18 @@
         sel.value = keep || 'default';
       }
       const chosen = id => f(id).value === OTHER ? f(id + '-other').value.trim() : f(id).value;
+      const isNet = name => network.some(n => same(n, String(name || '')));
       function lists(all) {
-        choices('#kd', cameras, {default: 'The default camera', test: 'Test picture (no camera)'},
-                all ? settings.device || 'default' : null);
-        choices('#km', mics, {default: 'The default microphone', test: 'Test sound (a beep each second)'},
-                all ? settings.mic || 'default' : null);
+        const named = Object.fromEntries(network.map(n => [n, `${n} (network camera)`]));
+        const now = all ? settings.device || 'default' : null;
+        choices('#kd', [...cameras, ...network], {...named, default: 'The default camera', test: 'Test picture (no camera)'},
+                now && network.find(n => same(n, now)) || now);
+        ears(all);
+      }
+      // "default" is a network camera's own sound, and else the computer's microphone
+      function ears(all) {
+        choices('#km', mics, {default: isNet(chosen('#kd')) ? "The camera's own sound" : 'The default microphone',
+                              test: 'Test sound (a beep each second)'}, all ? settings.mic || 'default' : null);
       }
       function fill() {
         lists(true);
@@ -223,7 +234,7 @@
       }
       function keepLine() { set.querySelector('.keep').textContent = `[startup.camera]\n${line()}`; }
       run.querySelector('.jpeg button').onclick = () => { f('#kc').value = 'h264'; changed(); f('.save').click(); };
-      const changed = () => { dirty = true; codecShow(); keepLine(); };
+      const changed = () => { dirty = true; ears(false); codecShow(); keepLine(); };
       set.addEventListener('input', changed);
       set.addEventListener('change', changed);
       f('.save').onclick = async () => {
@@ -239,7 +250,7 @@
       ctx.subscribe(M, 106, [], msg => {
         let doc = {}; try { doc = JSON.parse(msg.get('JSON') || '{}'); } catch {}
         if (!mine(msg)) {
-          others.set(from(msg), {name: doc.name || 'Another', node: doc.node || '', state: msg.get('Char', META.state),
+          others.set(from(msg), {label: labelOf(doc), name: doc.name || 'Another', node: doc.node || '', state: msg.get('Char', META.state),
                                  number: Number(msg.get('Int', META.index))});
           // the UMM Manager asked for the camera on that machine, not this one
           if (wanted && node && doc.node && same(doc.node, wanted) && !same(node, wanted)
@@ -255,7 +266,10 @@
         }
         const first = !Object.keys(settings).length;
         settings = doc.settings || settings;
-        cameras = doc.cameras || cameras; mics = doc.mics || mics;
+        cameras = doc.cameras || cameras; mics = doc.mics || mics; network = doc.network || [];
+        set.querySelector('.netted').textContent = (network.length ? '' : 'For a network camera, name it, with its address and password, '
+          + 'in cameras.local.conf, on the Manager\'s Files page' + (node ? ` on ${node}` : '') + ': it is then in this list. ')
+          + (doc.network_note ? doc.network_note + '.' : '');
         pill.textContent = state;
         pill.className = 'pill st' + (state === 'on' ? ' on' : state === 'starting' ? ' warn' : '');
         buttons(); cameraNames();
@@ -269,7 +283,7 @@
         heard.textContent = state === 'off' ? ''
           : snd.state === 'on' ? (snd.level ? `Sound level ${snd.level} (0 is silence, 100 the loudest)`
               : 'Sound on, but completely silent: check that the microphone is not muted, and that UMM is allowed to use it.')
-          : snd.state === 'starting' ? 'Opening the microphone…'
+          : snd.state === 'starting' ? (isNet(settings.device) && (settings.mic || 'default') === 'default' ? "Waiting for the camera's sound…" : 'Opening the microphone…')
           : snd.why ? `No sound: ${snd.why}` : '';
         if (first || (!dirty && !set.contains(document.activeElement))) fill(); else lists(false);
       }).then(() => ctx.send(`${M},105`));
@@ -292,10 +306,10 @@
       el.appendChild(h(`<div><h1>${esc(ctx.agent.name)}</h1>
         <p class="sub">${esc(ctx.cap ? ctx.cap.description : '')}<br><code>mtype ${ctx.agent.mtype}</code></p></div>`));
       const card = h(`<div class="cards"><div class="card wide"><h3>Watching <span class="pill which">—</span></h3>
-        ${url ? `<div class="pic" style="background:#000;border-radius:6px;overflow:hidden;min-height:120px;display:flex;
+        ${url ? `<div class="pick br" style="margin:4px 0 8px" hidden></div><div class="pic" style="background:#000;border-radius:6px;overflow:hidden;min-height:120px;display:flex;
             align-items:center;justify-content:center;color:#98a1b3;font-size:12px;margin:4px 0 6px"><span>Waiting for a camera or a video…</span></div>
           <div class="cams hint">Asking what there is to watch…</div>
-          <p class="hint" style="margin-top:6px">What it receives from every camera and video. If a video has no sound, press Turn the sound on in the picture.
+          <p class="hint" style="margin-top:6px">What it receives from every camera and video. <b>Listen</b>, in the picture, is for hearing it here: it makes no difference to what is recorded, or to what sets a camera off.
             <a class="out" href="${esc(url)}" target="_blank" rel="noopener">Open it in a browser</a>
             to watch it on its own, or from another computer.</p>`
               : '<p class="hint">This viewer has no web page.</p>'}</div></div>`);
@@ -311,14 +325,22 @@
         shown = want;
         which.textContent = name;
         out.href = `${url}?camera=${encodeURIComponent(chosen)}`;
-        pic.innerHTML = `<div style="position:relative;padding-top:56.25%"><iframe title="${esc(name)}" allow="autoplay"
+        pic.innerHTML = `<div style="position:relative;width:100%;padding-top:56.25%"><iframe title="${esc(name)}" allow="autoplay"
             src="${esc(want)}" style="position:absolute;top:0;left:0;width:100%;height:100%;border:0"></iframe></div>`;
       }
-      cams.addEventListener('click', e => {
+      card.addEventListener('click', e => {
+        const b = e.target.closest('button[data-cam]');
+        if (b) { show(b.dataset.cam, b.textContent); list(poll.list || []); return; }
         const a = e.target.closest('a[data-cam]');
         if (a) { e.preventDefault(); show(a.dataset.cam, a.textContent); poll.list && list(poll.list); }
       });
+      const pick = card.querySelector('.pick');
       function list(cs) {
+        const now = cs.find(c => String(c.key) === chosen);
+        if (now) which.textContent = now.name;
+        // more than one: a button for each, above the picture
+        const html = cs.length < 2 ? '' : cs.map(c => `<button class="btn${String(c.key) === chosen ? ' p' : ''}" data-cam="${esc(c.key)}" aria-pressed="${String(c.key) === chosen}">${esc(c.name)}</button>`).join('');
+        if (pick.dataset.of !== html) { pick.dataset.of = html; pick.innerHTML = html; pick.hidden = !html; }
         cams.innerHTML = cs.map(c => {
           const tag = String(c.key) === chosen ? `<b>${esc(c.name)}</b>`
             : `<a href="#" data-cam="${esc(c.key)}">${esc(c.name)}</a>`;

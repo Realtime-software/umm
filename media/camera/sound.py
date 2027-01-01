@@ -43,7 +43,12 @@ class SoundClock:
         """The time the first of n samples, arriving at now, was heard."""
         start = self.count / self.rate
         self.count += n
-        off = now - self.count / self.rate
+        return self.at(start, self.count / self.rate, now)
+
+    def at(self, start: float, end: float, now: float) -> float:
+        """The time START is, of what ended at END by the sender's clock and
+        arrived at NOW."""
+        off = now - end
         if self.least and off - min(o for _, o in self.least) > self.JUMP:
             self.least.clear()
         second = int(now)
@@ -115,6 +120,46 @@ class TestMicrophone:
 
 def microphone(device: str, on_sound, on_end):
     return (TestMicrophone if device == 'test' else Microphone)(device, on_sound, on_end)
+
+
+class CameraSound:
+    """The sound a network camera sends with its pictures: the camera's Source
+    gives it here while this is its `sound`.  As Microphone to its caller."""
+
+    def __init__(self, camera, on_sound, on_end) -> None:
+        self.device, self.camera = 'default', camera
+        self.on_sound, self.on_end = on_sound, on_end
+        self.clock, self.first = SoundClock(), 0.0
+        self.resampler, self.rest = None, None
+
+    def start(self) -> None:
+        self.camera.sound = self
+
+    def stop(self) -> None:
+        if getattr(self.camera, 'sound', None) is self:
+            self.camera.sound = None
+
+    def feed(self, frame) -> None:
+        import av
+        import numpy
+        if self.resampler is None:
+            self.resampler = av.AudioResampler(format='s16', layout='mono', rate=RATE)
+            self.rest = numpy.zeros(0, dtype=numpy.int16)
+        frame.pts = None                # stamped here, by when it arrives
+        now = time.time()
+        made = [self.rest] + [f.to_ndarray().reshape(-1) for f in self.resampler.resample(frame)]
+        pcm = numpy.concatenate(made)
+        whole = len(pcm) // BLOCK * BLOCK
+        self.rest = pcm[whole:].copy()
+        for i in range(0, whole, BLOCK):
+            block = pcm[i:i + BLOCK]
+            # the blocks of one frame, and what is left over, all arrive now
+            t = self.clock.stamp(BLOCK, now)
+            rms = float(numpy.sqrt(numpy.mean((block / 32768.0) ** 2)))
+            level = max(0.0, 20 * float(numpy.log10(rms)) + 100) if rms > 0 else 0.0
+            self.first = self.first or now
+            if now - self.first >= Microphone.SETTLE:
+                self.on_sound(block, level, t)
 
 
 class AacTrack:

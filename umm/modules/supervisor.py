@@ -49,6 +49,11 @@ Supervisor sends ``(agent_mtype, 5)`` with ``Int(seq)``.
 Agent responds with the same subtype and same ``Int(seq)``.
 Two consecutive missed responses → Shutdown + restart.
 
+Web console
+-----------
+Started again if its process ends, without a flag (see _watch_console),
+unless StopAgent stopped it.
+
 Messages published by the supervisor
 -------------------------------------
     (12, -101)  AgentStarted  Char(name) Int(pid)
@@ -156,6 +161,8 @@ HB_PONG          = int(HeartbeatSubType.PONG)     #  2  agent → supervisor
 RESTART_BASE_DELAY = 2.0    # seconds — doubled on each attempt
 RESTART_MAX_DELAY  = 60.0   # cap
 DEFAULT_MAX_RESTARTS = 5
+CONSOLE_LOOK = 2.0          # seconds between looks at whether the console runs
+CONSOLE_STEADY = 300.0      # up this long, its earlier restarts are forgotten
 
 
 # ── agent flags ───────────────────────────────────────────────────────────────
@@ -187,6 +194,8 @@ class ManagedAgent:
     heartbeat_seq:   int              = 0
     missed_heartbeats: int            = 0
     given_up:        bool             = False  # True after max restarts exhausted
+    stopped:         bool             = False  # StopAgent asked for it: leave it so
+    restarting:      bool             = False  # a restart is waiting its delay
     _lock:           threading.Lock   = field(default_factory=threading.Lock,
                                               repr=False)
     # The Popen object for the current process.  Polling it reaps the child
@@ -589,6 +598,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             daemon=True,
         )
         self._hb_thread.start()
+        self._start_console_watch()
 
         # Enter UMM event loop (blocks until disconnect or shutdown)
         try:
@@ -667,6 +677,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         self._running = True
         for agent in list(self._agents.values()):
             self._launch(agent)
+        self._start_console_watch()
         try:
             self._client.run()
         except KeyboardInterrupt:
@@ -731,6 +742,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                 **popen_kw,
             )
             with agent._lock:
+                agent.stopped       = False
                 agent.pid           = proc.pid
                 agent._proc         = proc
                 agent.last_attach   = time.time()
@@ -799,15 +811,19 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                 return
 
         delay = agent.restart_delay()
+        agent.restarting = True
         logger.info("Will restart %s in %.0fs (attempt %d/%d)",
                     agent.name, delay, count, self.max_restarts)
 
         def _do_restart():
             time.sleep(delay)
-            if not self._running:
-                return
-            self._kill(agent)   # ensure old process is dead
-            self._launch(agent, is_restart=True)
+            try:
+                if not self._running:
+                    return
+                self._kill(agent)   # ensure old process is dead
+                self._launch(agent, is_restart=True)
+            finally:
+                agent.restarting = False
 
         t = threading.Thread(target=_do_restart,
                              name=f'sup-restart-{agent.name}',
@@ -828,10 +844,13 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             except Exception:
                 pass
 
-        # Give it 3 seconds then SIGKILL
+        # Give it 3 seconds then SIGKILL: that process only, as a restart may
+        # have put a new one in its place by then
+        pid = agent.pid
+
         def _enforce():
             time.sleep(3.0)
-            if agent.is_running:
+            if agent.pid == pid and agent.is_running:
                 self._kill(agent)
 
         threading.Thread(target=_enforce, daemon=True).start()
@@ -886,6 +905,41 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
                 os.kill(agent.pid, signal.SIGTERM)
         except (ProcessLookupError, OSError):
             pass
+
+    # ── the web console ───────────────────────────────────────────────────────
+
+    def _watch_console(self) -> None:
+        """Background thread: start the web console again if its process ends.
+        The flags cannot do it: each of its pages is an agent of its own, so a
+        page that closes looks like a detach."""
+        while self._running:
+            time.sleep(CONSOLE_LOOK)
+            for agent in list(self._agents.values()):
+                if self._running and is_console(agent.command):
+                    self._look_at_console(agent, time.time())
+
+    def _look_at_console(self, agent: ManagedAgent, now: float) -> None:
+        if agent.pid <= 0 or agent.stopped or agent.restarting or agent.given_up:
+            return
+        if agent.is_running:
+            if agent.restart_count and now - agent.last_attach > CONSOLE_STEADY:
+                agent.restart_count = 0
+            return
+        code = agent._proc.returncode if agent._proc is not None else None
+        why = ('' if code is None else f', ended by signal {-code}' if code < 0
+               else f', exit code {code}')
+        logger.warning("The web console stopped (pid %d%s)", agent.pid, why)
+        print(f"[Supervisor] The web console stopped (pid {agent.pid}{why}): starting it again",
+              flush=True)
+        self._publish(ST_AGENT_STOPPED, _str_tlv(agent.name), _int_tlv(agent.pid),
+                      _int_tlv(code or 0))
+        with agent._lock:
+            agent.pid = 0
+        self._schedule_restart(agent)
+
+    def _start_console_watch(self) -> None:
+        threading.Thread(target=self._watch_console, name='supervisor-console',
+                         daemon=True).start()
 
     # ── heartbeat ─────────────────────────────────────────────────────────────
 
@@ -1109,6 +1163,8 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
         name = _first_string(msg)
         if not name:
             return
+        if name in self._agents:
+            self._agents[name].stopped = True
         if not self._stop_agent_by_name(name):
             logger.warning("StopAgent: %r not found", name)
 
@@ -1122,6 +1178,7 @@ class SupervisorModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin)
             logger.warning("RestartAgent: %r not found", name)
             return
         agent.given_up = False
+        agent.restart_count = 0         # asked for: not one of its failures
         self._stop_agent_by_name(name)
         self._schedule_restart(agent)
 

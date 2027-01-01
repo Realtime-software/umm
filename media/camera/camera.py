@@ -35,7 +35,8 @@ one it is for; without either of these it is for every camera:
 Settings (each optional, in Settings or Start):
     Int[camera] 1        the camera number its frames carry (Int[index])
     Char[device] default the camera: default, a device (macOS "0" or its name,
-                         Linux "/dev/video0", Windows its name), or test, a
+                         Linux "/dev/video0", Windows its name), the name of
+                         a network camera in cameras.local.conf, or test, a
                          moving test picture that needs no camera
     Int[width] 1280      the pictures' width; the height keeps the camera's shape
     Int[fps] 10          frames a second, 1 to 30
@@ -45,8 +46,9 @@ Settings (each optional, in Settings or Start):
     Int[duration-ms] 1000  H.264: segment length, 250 to 10000 ms
     Int[bitrate] 1500    H.264: kbit/s
     Bool[sound] false    H.264: the microphone's sound in the Segments, in step
-    Char[mic] default    the microphone: default, a device (its name on a Mac,
-                         plughw:1,0 on Linux), or test, a beep each second
+    Char[mic] default    the microphone: default (a network camera's own), a
+                         device (its name on a Mac, plughw:1,0 on Linux), or
+                         test, a beep each second
 
 In H.264 mode each Segment is one fragment of a fragmented MP4 starting with a
 keyframe, with the MP4's start-up part beside it, so a viewer can join at any
@@ -94,7 +96,8 @@ from media.camera.common import (
     SETTINGS, CAMERA_STATUS, CAMERA_STATE, SNAPSHOT, PICTURE, SEGMENT, META_SEQ, META_STATE,
     META_DEVICE, META_WIDTH, META_FPS, META_QUALITY, META_CAMERA, META_CODEC, META_DURATION,
     META_BITRATE, META_SOUND, META_MIC, segment_tlvs, segment_specs)
-from media.camera.sound import AacTrack, RATE, microphone, linux_mics
+from media.camera.sound import AacTrack, CameraSound, RATE, SoundClock, microphone, linux_mics
+from media.camera import network
 
 JSON = JsonType()
 DEFAULTS = {'camera': 1, 'device': 'default', 'width': 1280, 'fps': 10, 'quality': 75,
@@ -147,6 +150,9 @@ def check(s: dict) -> str:
         return 'bitrate must be 100 to 20000 kbit/s'
     if 'device' in s and not str(s['device']).strip():
         return 'device must not be empty (default for the usual camera)'
+    if 'device' in s and '://' in s['device']:      # and maybe a password: not repeated
+        return (f"put a network camera's address and password in {network.CONF.name}, and give "
+                'its name there as the camera')
     if 'mic' in s and not str(s['mic']).strip():
         return 'mic must not be empty (default for the usual microphone)'
     return ''
@@ -250,6 +256,8 @@ class Source:
         self.stopping = threading.Event()
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.after = None          # the camera before this one, still letting go
+        self.network = network.find(device)
+        self.sound = None          # a CameraSound, while a network camera's sound is wanted
 
     def start(self) -> None:
         self.thread.start()
@@ -269,7 +277,8 @@ class Source:
                 return
             self.read()
         except Exception as exc:
-            why = str(exc) or exc.__class__.__name__
+            why = (network.explain(exc, self.network) if self.network is not None else
+                   str(exc) or exc.__class__.__name__)
         self.on_end(self, '' if self.stopping.is_set() else (why or 'the camera stopped'))
 
     def tries(self):
@@ -315,6 +324,8 @@ class Source:
         raise SourceError(f'no camera support on {sys.platform}: use Char[device] "test"')
 
     def open(self, av):
+        if self.network is not None:
+            return network.connect(av, self.network), 'rtsp'
         errors = []
         for name, fmt, options in self.tries():
             # one entry can hold several names: 'video4linux2,v4l2'
@@ -341,9 +352,22 @@ class Source:
             stream = container.streams.video[0]
             tb = float(stream.time_base or 0)
             first_pts = None
-            for frame in self.frames(container, stream):
+            audio = list(container.streams.audio)[:1] if fmt == 'rtsp' else []
+            # the network holds pictures up unevenly: theirs is the camera's clock
+            clock = SoundClock() if fmt == 'rtsp' else None
+            for frame in self.frames(container, stream, audio):
                 if self.stopping.is_set():
                     return
+                if clock is not None:
+                    mic = self.sound
+                    if mic is not None and not audio:
+                        self.sound = None
+                        mic.on_end(mic, 'the camera sends no sound: see if it can be turned on '
+                                        'in the camera\'s own settings')
+                    now = time.time()
+                    at = (frame.pts or 0) * tb
+                    self.on_frame(frame, clock.at(at, at, now) if frame.pts is not None else now)
+                    continue
                 if paced:
                     if first_pts is None:
                         first_pts = frame.pts or 0
@@ -354,12 +378,24 @@ class Source:
         finally:
             container.close()
 
-    def frames(self, container, stream):
+    def hear(self, packet) -> None:
+        """A packet of a network camera's own sound."""
+        mic = self.sound
+        if mic is None:
+            return
+        try:
+            for frame in packet.decode():
+                mic.feed(frame)
+        except Exception as exc:
+            self.sound = None
+            mic.on_end(mic, f'the camera\'s sound could not be read: {exc.__class__.__name__}')
+
+    def frames(self, container, stream, audio=()):
         """The frames, waiting when there are none yet: a camera on a Mac
         answers "try again" (EAGAIN) until it has a picture, which is not an error.
         Nor is a picture that cannot be read, such as a USB camera's first as it
         wakes: the next will do."""
-        packets = container.demux(stream)
+        packets = container.demux(stream, *audio)
         tries = bad = 0
         while not self.stopping.is_set():
             try:
@@ -371,9 +407,12 @@ class Source:
                     raise
                 tries += 1
                 time.sleep(0.001)
-                packets = container.demux(stream)
+                packets = container.demux(stream, *audio)
                 continue
             tries = 0
+            if audio and packet.stream.type == 'audio':
+                self.hear(packet)
+                continue
             try:
                 frames = packet.decode()
             except ValueError:                 # FFmpeg refused it, as PyAV puts it
@@ -724,12 +763,18 @@ class Camera:
             self.state = 'off'
         self.settle_mic()
 
+    def own_sound(self) -> bool:
+        """Is the sound the camera's own?  A network camera's usually is."""
+        return self.settings['mic'] == 'default' and getattr(self.source, 'network', None) is not None
+
     def settle_mic(self) -> None:
         """The microphone is open only while Segments with sound are sent."""
         s = self.settings
         want = (self.sending and self.source is not None and s['sound']
                 and s['codec'] == 'h264')
-        if self.mic is not None and not (want and self.mic.device == s['mic']):
+        camera = self.source if self.own_sound() else None
+        if self.mic is not None and not (want and self.mic.device == s['mic']
+                                         and getattr(self.mic, 'camera', None) is camera):
             mic, self.mic = self.mic, None
             mic.stop()
             self.mic_note = ''
@@ -737,7 +782,8 @@ class Camera:
             self.mic_note, self.levels = '', []
         elif self.mic is None and not self.mic_note:
             self.levels, self.mic_heard, self.mic_at = [], False, time.time()
-            self.mic = self.make_mic(s['mic'], self.on_sound, self.mic_ended)
+            self.mic = (CameraSound(camera, self.on_sound, self.mic_ended) if camera is not None
+                        else self.make_mic(s['mic'], self.on_sound, self.mic_ended))
             self.mic.device = s['mic']
             self.mic.start()
 
@@ -836,6 +882,7 @@ class Camera:
             self.silent = 0
             if self.state == 'starting':
                 self.state = 'on' if self.sending else 'starting'
+                self.mic_at = time.time() if self.own_sound() else self.mic_at
                 if self.sending:
                     self.note = ''
                     self.say(f"on: {frame.width}x{frame.height} from the camera")
@@ -1017,8 +1064,11 @@ class Camera:
                 self.mic_note = ''                  # try it again
                 self.settle_mic()
                 self.mic_note = self.mic_note or said   # until it is heard
-            elif self.mic is not None and not self.mic_note and idle > MIC_QUIET:
-                self.mic_note = ('nothing has come from the microphone: check that it is '
+            elif (self.mic is not None and not self.mic_note and idle > MIC_QUIET
+                  and not (self.own_sound() and self.state != 'on')):
+                self.mic_note = ('no sound is coming from the camera: see if it is on in the '
+                                 'camera\'s own settings' if self.own_sound() else
+                                 'nothing has come from the microphone: check that it is '
                                  'plugged in and that UMM may use it')
             changed = self.mic_note != said
         if changed:
@@ -1041,6 +1091,8 @@ class Camera:
                     or not self.again_at or name == 'test' or now < self.look_camera_at):
                 return False
             self.look_camera_at = now + CAMERA_LOOK
+        if network.find(name) is not None:
+            return False
         known = list_devices()[0]
         if has_camera(name, known):
             return False                        # this process can open it: tick() will
@@ -1070,7 +1122,7 @@ class Camera:
         with self.lock:
             now, name = time.time(), self.settings['mic']
             if (sys.platform != 'darwin' or self.renew is None or self.mic is not None
-                    or not self.mic_note or now < self.look_at):
+                    or not self.mic_note or now < self.look_at or self.own_sound()):
                 return False
             self.look_at = now + MIC_LOOK
         known, fresh = list_devices()[1], fresh_devices()
@@ -1134,6 +1186,7 @@ class Camera:
         with self.lock:
             if self.cameras is None:
                 self.cameras, self.mics = list_devices()
+            found, wrong = network.load()
             now = time.time()
             recent = [(t, n) for t, n in self.sent if t >= now - 5]
             span = (now - recent[0][0]) if len(recent) > 1 else 0
@@ -1145,6 +1198,7 @@ class Camera:
                    'cameras': self.cameras, 'dropped': self.dropped,
                    'segments': self.segments, 'sound': self.sound_state(),
                    'mics': self.mics,
+                   'network': [c.name for c in found.values()], 'network_note': '. '.join(wrong),
                    'encoder': (getattr(self.video, 'encoder', '') or '' if self.video is not None else
                                'mjpeg' if self.state != 'off' else ''),
                    'fps': round((len(fr) - 1) / fspan, 1) if fspan else 0,

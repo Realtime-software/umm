@@ -1,0 +1,25 @@
+# cameras.conf.example - network cameras for the camera agent
+# =====================================================================
+# Copy this file to cameras.local.conf and fill it in, or open
+# cameras.local.conf on the UMM Manager's Files page, which starts it with
+# this.  It is this machine's own: it is never in a release, and because it
+# holds passwords, keep it private:   chmod 600 cameras.local.conf
+#
+# One section for each network camera (also called an IP camera), with any
+# name you like.  Then choose that name on the Camera tab.  UMM's messages
+# say only the name, never the address or the password.
+#
+#   address   where its video is.  The part after the camera's number is the
+#             maker's own: look in its booklet for "RTSP".  Most have a large
+#             picture and a smaller one: UMM needs only the smaller, about
+#             1280 wide, which is much less work for the computer.
+#   user      the camera's own user name and password, as you sign in to its
+#   password  web page
+#
+# For example, a Concord camera from Jaycar (its smaller picture is /ch01/1,
+# its large one /ch01/0).  Take the # from the start of these lines:
+
+# [front-door]
+# address  = rtsp://192.168.1.168/ch01/1
+# user     = admin
+# password = the-camera's-password

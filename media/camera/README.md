@@ -66,7 +66,7 @@ Each is optional, in Settings or Start, and lasts until the agent restarts:
 
 | Field | Default | |
 |---|---|---|
-| Char[device] | default | The camera: default, a name or number (Mac), /dev/video0 (Linux), its name (Windows), or test |
+| Char[device] | default | The camera: default, a name or number (Mac), /dev/video0 (Linux), its name (Windows), a network camera's name in cameras.local.conf, or test |
 | Int[width] | 1280 | Width of the pictures; the height keeps the camera's shape |
 | Int[fps] | 10 | Frames a second, 1 to 30 |
 | Int[quality] | 75 | JPEG quality, 1 (smallest) to 100 (best) |
@@ -74,7 +74,7 @@ Each is optional, in Settings or Start, and lasts until the agent restarts:
 | Int[duration-ms] | 1000 | H.264: segment length |
 | Int[bitrate] | 1500 | H.264: kbit/s |
 | Bool[sound] | false | H.264: the microphone's sound too, in step with the picture |
-| Char[mic] | default | The microphone: default, its name (Mac), plughw:1,0 (Linux; arecord -l lists them), or test, a beep each second |
+| Char[mic] | default | The microphone: default (a network camera's own sound), its name (Mac), plughw:1,0 (Linux; arecord -l lists them), or test, a beep each second |
 | Int[camera] | 1 | The camera number its messages carry (Int[index]), for more than one camera |
 
 The Camera tab saves what you change there, in umm.local.conf on the computer
@@ -86,6 +86,43 @@ the camera every time UMM starts:
     Camera,Start
 
 
+## Network cameras
+
+A camera on the network (an IP camera) that sends RTSP, as most do, works as
+a USB one does.  Each has a section in cameras.local.conf, beside umm.conf on
+the computer that is to read it (copy cameras.conf.example, or open
+cameras.local.conf on the Manager's Files page):
+
+    [front-door]
+    address  = rtsp://192.168.1.168/ch01/1
+    user     = admin
+    password = its-password
+
+Then choose front-door on the Camera tab, or say so in a message:
+
+    ./runumm start send -- 'Camera,Settings Char[device] "front-door"'
+
+The file is read each time the camera is opened, so nothing needs restarting
+after a change.  It is private: UMM's messages, tabs and logs say only the
+camera's name, and an address in a message is refused.
+
+- **Which picture.**  Most send a large one and a smaller one, at different
+  addresses.  Use the smaller, about 1280 wide: UMM has to decode every
+  picture to watch it and to make its own H.264, and a large H.265 one is a
+  great deal more work.  H.264 and H.265 can both be read.
+- **Its sound.**  The microphone "default" is the camera's own sound.  Any of
+  the computer's microphones can be chosen instead.
+- **A wrong password** is said, and then not tried again for half an hour
+  unless the file is changed: a few wrong tries lock many cameras.
+- **On a Mac**, macOS keeps the agents that the UMM Manager starts away from
+  the local network.  So runumm starts an agent that is set to a network
+  camera by way of Terminal, whose window closes again.  After choosing one
+  on the tab for the first time, restart the camera agent.
+- **Plugged straight into a Mac's Ethernet socket**, with no router between,
+  a camera can be reached by its IPv6 address, which needs no network
+  settings: rtsp://[fe80::1234:56ff:fe78:9abc%en0]/ch01/1
+
+
 ## More than one camera
 
 One camera agent for each camera, on as many computers as you like, all on one
@@ -94,9 +131,20 @@ viewer, the observer, the recorder and the recordings go by it.  If two have
 the same number, their tabs say so.
 
 - **On another computer:** start its camera agent.  Its settings are kept there.
-- **A second one on the same computer:** put a copy of [agent.camera] in
-  umm.local.conf as [agent.camera-2], with `name = Camera-2` and the same type,
-  5510.  Its settings go in [startup.camera-2].
+- **Another one on the same computer:** press **Add a camera** in UMM
+  Surveillance and choose it, or:
+
+      ./runumm surveillance add front-door     a network camera, by its name
+      ./runumm surveillance add "USB Camera"   one that is plugged in
+      ./runumm surveillance remove 2           take out one that was added
+
+  It gets the next free number, a camera agent of its own in umm.local.conf
+  ([agent.camera-2], with its settings in [startup.camera-2]), and a
+  CameraControl, so that it is recorded.  Choosing another Camera on camera
+  1's tab is not this: it changes which camera camera 1 is.
+
+Wherever a camera is listed, what it is called follows its number, when a
+network camera or a particular one was chosen: "Camera 2, front-door".
 
 Every camera receives what is sent to one, so a message can say which it is for:
 
