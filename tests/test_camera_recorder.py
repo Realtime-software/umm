@@ -31,6 +31,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tests'))
 
+os.environ['UMM_RECORDING_KEY'] = os.path.join(tempfile.gettempdir(), 'umm-no-key.json')   # not the one in keys/
 import umm_ctl  # noqa: E402
 from router_procs import free_port, wait_until  # noqa: E402
 from umm.agent import UMMAgent  # noqa: E402
@@ -356,10 +357,10 @@ class SavedTest(unittest.TestCase):
 
         def times(data):
             return [C.mp4_time(init, data[i - 4:]) for i in range(len(data)) if data[i:i + 4] == b'moof']
-        self.assertEqual(times(self.view.part(key, 0)), [0, 1, 2, 3, 4])
-        self.assertEqual(times(self.view.part(key, 6500))[0], 6)
-        self.assertEqual(times(self.view.part(key, 12000)), [12])
-        self.assertEqual(self.view.part(key, 13000), b'')
+        self.assertEqual(times(self.view.part(key, 0)[0]), [0, 1, 2, 3, 4])
+        self.assertEqual(times(self.view.part(key, 6500)[0])[0], 6)
+        self.assertEqual(times(self.view.part(key, 12000)[0]), [12])
+        self.assertEqual(self.view.part(key, 13000)[0], b'')
         whole = b''.join(self.view.whole(key))
         self.assertTrue(whole.startswith(init))
         self.assertEqual(times(whole), list(range(13)))
@@ -533,7 +534,7 @@ class ThreeRulesTest(unittest.TestCase):
         v = self.view(Saver('quick', self.video(range(8))), Saver('slow', self.video(range(8)), wait=0.4))
         v.list()
         t = time.monotonic()
-        self.assertEqual(self.shown(v.part('1-7', 0)), [0, 1, 2, 3, 4])
+        self.assertEqual(self.shown(v.part('1-7', 0)[0]), [0, 1, 2, 3, 4])
         self.assertLess(time.monotonic() - t, 0.3)
 
     def test_what_one_missed_comes_from_the_other(self):
@@ -541,16 +542,16 @@ class ThreeRulesTest(unittest.TestCase):
         v = self.view(Saver('quick', self.video([0, 1, 2, 6, 7])), Saver('slow', self.video(range(2, 8)), wait=0.1))
         self.assertEqual(len(v.list()), 1)
         self.assertEqual(v.info('1-7')['first'], 0)
-        self.assertEqual(self.shown(v.part('1-7', 0)), [0, 1, 2])
-        self.assertEqual(self.shown(v.part('1-7', 3000)), [3, 4, 5, 6])
+        self.assertEqual(self.shown(v.part('1-7', 0)[0]), [0, 1, 2])
+        self.assertEqual(self.shown(v.part('1-7', 3000)[0]), [3, 4, 5, 6])
         self.assertEqual(self.shown(b''.join(v.whole('1-7'))), list(range(8)))
 
     def test_missing_only_when_nobody_has_it(self):
         v = self.view(Saver('a', self.video([0, 1, 6])), Saver('b', self.video([0, 1, 5, 6])))
         v.list()
-        self.assertEqual(self.shown(v.part('1-7', 2000)), [5, 6])
+        self.assertEqual(self.shown(v.part('1-7', 2000)[0]), [5, 6])
         self.assertEqual(self.shown(b''.join(v.whole('1-7'))), [0, 1, 5, 6])
-        self.assertEqual(v.part('1-7', 7000), b'')
+        self.assertEqual(v.part('1-7', 7000)[0], b'')
 
     def test_the_list_is_all_of_them_once(self):
         v = self.view(Saver('a', self.video([0, 1]), ended=False), Saver('b', self.video([0, 1, 2]), wait=0.1),
@@ -566,7 +567,7 @@ class ThreeRulesTest(unittest.TestCase):
         times = []
         for _ in range(2):
             t = time.monotonic()
-            self.assertEqual(v.part('1-7', 2000), b'')
+            self.assertEqual(v.part('1-7', 2000)[0], b'')
             times.append(time.monotonic() - t)
         self.assertGreater(times[0], 0.5)
         self.assertLess(times[1], 0.3)

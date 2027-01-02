@@ -48,6 +48,7 @@ HERE = Path(__file__).resolve().parent
 PAGE = HERE / 'umm_manager' / 'index.html'
 SURVEILLANCE_PAGE = HERE / 'umm_manager' / 'surveillance.html'
 COMPAT = HERE / 'umm_gui' / 'compat.js'         # for older browsers
+UNLOCK = HERE / 'media' / 'camera' / 'unlock.js'  # makes the key for encrypted recordings
 ACTIONS = ('start', 'stop', 'restart')
 AGENT_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,62}')
 OTHER_ADDRESS = re.compile(r'[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?(?::\d{1,5})?')
@@ -798,6 +799,7 @@ class Runumm:
         more = more or {}
         words = {'on': ['start'], 'setup': ['setup'] + (['window'] if (more or {}).get('window') is True else []), 'off': ['stop'], 'choose': ['choose'], 'controls': ['controls'],
                  'add': ['add'], 'remove': ['remove'], 'record': ['record'], 'forget': ['forget'], 'resume': ['resume'],
+                 'encrypt': ['encrypt', 'on' if (more or {}).get('yes') is True else 'off'],
                  'autostart': ['autostart', 'on' if (more or {}).get('yes') is True else 'off']}.get(do)
         if do == 'other':
             address = str(more.get('address') or '').strip()
@@ -855,6 +857,28 @@ class Runumm:
         finally:
             self._asking = False
         return {'answer': answer, 'why': why, 'job': self.surveillance_do('off') if answer == 'off' else None}
+
+    def recording_key(self, key) -> dict:
+        """The key recordings are to be locked with, which the page has just
+        made.  The private half is in it only as the password and the recovery
+        key lock it, and neither of those is ever sent here."""
+        if not isinstance(key, dict):
+            raise ValueError('that is not a key')
+        folder = str(self.folder)
+        code = ('import json, sys; sys.path.insert(0, sys.argv[1]); from media.camera import locked\n'
+                'try: old = locked.load()\n'
+                'except (OSError, ValueError): old = None\n'
+                'try: locked.save({**json.load(sys.stdin), "on": bool(old and old["on"])}); print("saved")\n'
+                'except (OSError, ValueError) as exc: print(exc)')
+        import platform
+        node = (self._watched.get('report') or {}).get('node') or platform.node().split('.')[0]
+        r = subprocess.run([sys.executable, '-c', code, folder], cwd=folder, env=self.env(), stdout=subprocess.PIPE,
+                           input=json.dumps({**key, 'node': node}).encode('utf-8'),
+                           stderr=subprocess.STDOUT, timeout=60, **NO_WINDOW)
+        said = r.stdout.decode('utf-8', errors='replace').strip()
+        if said != 'saved':
+            raise ValueError(said[-300:] or 'it could not be saved')
+        return {'ok': True}
 
     def boards(self) -> dict:
         """The UMM boards plugged in by USB (runumm board)."""
@@ -1720,7 +1744,10 @@ def surveillance_desktop(folder: Path) -> None:
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(desktop_entry(folder, True), encoding='utf-8')
             path.chmod(0o755)
-    except OSError:
+        from media.camera.player import associate      # .ummv files open in UMM Player
+        if folder == HERE:
+            associate(folder)
+    except (OSError, ImportError):
         pass
 
 
@@ -1996,6 +2023,30 @@ def linux_page_back(window, url: str) -> None:
         pass
 
 
+def linux_window() -> None:
+    """Linux: how WebKitGTK is to draw, before the window library is loaded."""
+    if not sys.platform.startswith('linux'):
+        return
+    # WebKitGTK's GPU (DMA-BUF) renderer draws a garbled page on a
+    # Raspberry Pi, above all over VNC; the plain renderer is right
+    # everywhere and quick enough for these pages
+    os.environ.setdefault('WEBKIT_DISABLE_DMABUF_RENDERER', '1')
+    # and a Raspberry Pi's hardware video decoder, in WebKitGTK, ends the
+    # page's process as it starts, two times in three: decode in software
+    os.environ.setdefault('GST_PLUGIN_FEATURE_RANK', 'v4l2h264dec:NONE')
+
+
+def linux_name(name: str) -> None:
+    """Linux: the program's name, by which a desktop finds its icon."""
+    if not sys.platform.startswith('linux'):
+        return
+    try:
+        from gi.repository import GLib
+        GLib.set_prgname(name)
+    except Exception:
+        pass
+
+
 def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
@@ -2003,14 +2054,7 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     closing it asks nothing, as the cameras go on being recorded."""
     if not has_display():
         return False
-    if sys.platform.startswith('linux'):
-        # WebKitGTK's GPU (DMA-BUF) renderer draws a garbled page on a
-        # Raspberry Pi, above all over VNC; the plain renderer is right
-        # everywhere and quick enough for these pages
-        os.environ.setdefault('WEBKIT_DISABLE_DMABUF_RENDERER', '1')
-        # and a Raspberry Pi's hardware video decoder, in WebKitGTK, ends the
-        # page's process as it starts, two times in three: decode in software
-        os.environ.setdefault('GST_PLUGIN_FEATURE_RANK', 'v4l2h264dec:NONE')
+    linux_window()
     try:
         import webview
     except Exception:
@@ -2335,6 +2379,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._send(200, PAGES[url.path].read_bytes(), 'text/html; charset=utf-8')
             elif url.path == '/compat.js':
                 self._send(200, COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
+            elif url.path == '/unlock.js' and UNLOCK.exists():
+                self._send(200, UNLOCK.read_bytes(), 'application/javascript; charset=utf-8')
             elif url.path == '/api/surveillance':
                 self._json(200, self.runumm.surveillance())
             elif url.path == '/api/surveillance-needs':
@@ -2583,6 +2629,7 @@ POST_NOW = {
                                                str(body.get('stamp') or '')),
     '/api/window-offer': _window_offer,
     '/api/surveillance': lambda rn, body: {'job': rn.surveillance_do(str(body.get('do')), body.get('agents'), body)},
+    '/api/recording-key': lambda rn, body: rn.recording_key(body.get('key')),
     '/api/surveillance-off': lambda rn, body: rn.surveillance_off(),
     '/api/surveillance-listen': lambda rn, body: rn.listen(body.get('camera'), body.get('on') is True),
     '/api/open-manager': lambda rn, body: open_app(rn.folder) or {'opening': True},
@@ -2614,6 +2661,9 @@ def make_server(folder: Path, port: int = 0, python: Optional[str] = None,
 
 
 def main() -> None:
+    if sys.argv[1:2] == ['--player']:          # UMM Player: media/camera/player.py
+        from media.camera.player import main as player
+        sys.exit(player(sys.argv[2:]))
     p = argparse.ArgumentParser(description='UMM Manager: start and look after UMM '
                                             'without the command line')
     p.add_argument('--port', type=int, default=0,

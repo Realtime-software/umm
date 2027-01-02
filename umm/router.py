@@ -1348,7 +1348,7 @@ class UMMRouter:
             })
 
         data = {"router_id": self.router_id, "agents": agents}
-        json_bytes = _json.dumps(data, indent=2).encode() + b'\x00'
+        json_bytes = _json.dumps(data).encode() + b'\x00'
 
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_STRING, value=json_bytes))

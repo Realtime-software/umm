@@ -238,7 +238,7 @@ class AgentCapability:
     attach_id:   str               = ""   # stamped at response time
     gui_panel:   str               = ""   # the agents page's panel for it ("" = its what)
 
-    def to_json(self, indent: int = 2) -> str:
+    def to_json(self, indent: Optional[int] = 2) -> str:
         return json.dumps(compact(asdict(self)), indent=indent)
 
     @classmethod
@@ -435,7 +435,7 @@ class CapabilityMixin:
             try:
                 import struct as _struct
                 int_type   = registry.get_by_id(2)   # IntType  TYPE_ID=2
-                json_bytes = response_cap.to_json().encode('utf-8') + b'\x00'
+                json_bytes = response_cap.to_json(indent=None).encode('utf-8') + b'\x00'
 
                 loop = agent._loop
                 if loop is None:

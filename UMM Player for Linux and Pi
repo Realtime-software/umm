@@ -1,0 +1,6 @@
+#!/bin/sh
+# UMM Player for Linux and Pi -- plays the cameras' recordings, encrypted or not.
+# In the Files app: right-click it and choose Run as a Program.  After that it is
+# in the applications menu, and .ummv files open in it.
+# (umm_manager/umm-manager does the work.)
+exec "$(cd "$(dirname "$0")" && pwd)/umm_manager/umm-manager" --player "$@"

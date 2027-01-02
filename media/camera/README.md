@@ -410,6 +410,26 @@ answers each question, and it does not matter:
   is filled in from another
 - the list is all their answers together, with each recording once
 
+**Encrypted.**  In UMM Surveillance, Encrypt the recordings has you choose a
+password.  From then on the recorder sends its Segments as 5514,109 ToEncrypt,
+which nobody saves, and encryption.py (RecordingEncryption) sends them on as
+108, encrypted.  They are saved as .ummv files, with a page beside them that
+opens them in any browser, without UMM.  The agent can lock recordings and not
+open them: the recording viewer's page does that, with the password, and the
+password goes nowhere else.  If the agent is not running nothing is saved.
+locked.py says how they are encrypted.
+
+    ./runumm surveillance encrypt on        # or off, once there is a password
+
+UMM Player plays them without UMM running, and is what opens a .ummv file:
+
+  open_recordings.html            the player: one page, for all of these
+  umm_manager/macos_player.m      its window on a Mac (UMM Player for Mac.app)
+  player.py                       its window on Linux (umm-manager --player)
+
+After changing open_recordings.html or unlock.js, run
+umm_manager/build_macos_app.sh on a Mac: the app has a copy of the page.
+
 Another way to keep them is another agent: listen to 5514's 106, 107 and 108,
 and answer 5515's Query for the tables recordings, finished and segments.
 
@@ -595,6 +615,7 @@ for that computer's own CameraDown.
     5514 CameraRecorder
                   101 Record  102 Stop  103 Settings  104 RecorderStatus
                   105 RecorderState  106 Recording  107 Recorded  108 Segment
+                  109 ToEncrypt
                   (their fields are at the top of recorder.py)
 
     5516 CameraControl    a state machine's: 103 Status, 104 StateInfo, 105 Set;
@@ -606,6 +627,9 @@ for that computer's own CameraDown.
     5517 RecordingFiles
                   101 Settings  Char[folder] Int[days] Int[gb] Int[always-gb]
                   102 FilesStatus  103 FilesState
+
+    5525 RecordingEncryption
+                  101 EncryptionStatus  102 EncryptionState
 
     5518 RecordingViewer  has no messages of its own: it asks 5515 (Recordings)
 

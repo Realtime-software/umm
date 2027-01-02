@@ -668,7 +668,7 @@ class RelayAgent(VersionMixin, ShutdownMixin, HeartbeatMixin):
                                                       r.spec.subtype, r.spec.to_mtype))]}
         await self.agent.asend(self.mtype, ST_STATUS_REPLY,
                                [TLV(type_id=TLV_STRING,
-                                    value=json.dumps(doc, indent=2).encode() + b'\x00')],
+                                    value=json.dumps(doc).encode() + b'\x00')],
                                channel=reply_channel(msg))
 
 

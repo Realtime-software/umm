@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>UMM Surveillance</title>
 <script src="/compat.js"></script>
+<script src="/unlock.js"></script>
 <style>
 :root{
   --bg:#f8f7f4;--surface:#ffffff;--surface2:#f1efe8;--border:rgba(0,0,0,0.12);--border2:rgba(0,0,0,0.25);
@@ -81,6 +82,12 @@ dialog{border:0;border-radius:12px;padding:0;width:min(96vw,1100px);background:v
 .btns{display:flex;gap:8px;margin-left:auto;flex:none}
 #cams.many .btn{font-size:13px;padding:3px 9px}#cams.many .what{padding:9px 11px}
 #sure{width:min(92vw,430px);padding:20px 22px}#sure p{margin:0 0 8px}#sure .row{display:flex;flex-direction:row-reverse;gap:8px;margin-top:18px}
+#crypt{background:var(--surface);border:1px solid var(--border);border-radius:11px;padding:12px 16px}#crypt label{display:flex;gap:10px;align-items:flex-start}#crypt input{margin:4px 0 0;flex:none;width:16px;height:16px;accent-color:var(--accent)}
+#crypt small,#cryptSay p{display:block;color:var(--text2);font-size:13px}#cryptMore{margin:8px 0 0 26px}#cryptMore p{margin:0 0 8px;color:var(--text2);font-size:13px}
+#lock{width:min(94vw,520px);padding:18px 22px 20px}#lock p{margin:0 0 10px}#lock h2{margin-bottom:10px}#lock label{display:block;font-weight:600;margin:10px 0 3px}#lock input:not([type=checkbox]){font:inherit;color:var(--text);background:var(--surface);border:1px solid var(--border2);border-radius:7px;padding:5px 9px;width:100%}
+#lock label.tick{display:flex;gap:10px;font-weight:400;align-items:flex-start;margin:14px 0 0}#lock .tick input{margin-top:4px;width:16px;height:16px;flex:none;accent-color:var(--accent)}#lock .row{display:flex;justify-content:flex-end;gap:8px;margin-top:18px}#lock .bad{color:var(--danger)}
+#words{font:600 20px/1.5 'SF Mono',Consolas,'DejaVu Sans Mono',monospace;text-align:center;background:var(--surface2);border-radius:9px;padding:12px;overflow-wrap:anywhere;-webkit-user-select:all;user-select:all}
+#sheet{display:none}@media print{body.sheet>*{display:none!important}body.sheet>#sheet{display:block!important;color:#000;background:#fff;font:13pt/1.5 var(--sans);padding:10mm}#sheet b.k{display:block;font:600 20pt/1.6 monospace;margin:6mm 0}}
 dialog::backdrop{background:#000a}dialog .head{padding:10px 14px;margin:0}dialog iframe{display:block;width:100%;height:min(80vh,820px);border:0}
 footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:center;flex-wrap:wrap}footer span{flex:1;min-width:240px}
 @media (max-width:560px){header{flex-wrap:wrap;gap:10px;padding:12px 14px}h1{display:none}main{padding:14px}}
@@ -105,6 +112,8 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
   <section id="two" hidden><details id="twoMore"><summary>A second computer <span class="empty" id="twoSay"></span></summary>
     <p class="empty" style="margin-top:8px">Another computer, with cameras of its own, can keep a copy of everything recorded here, and this one a copy of what is recorded there. If one stops or is stolen, the other goes on, and has what both recorded until then. Number the cameras differently on the two, and do this on both, each with the other&rsquo;s address.</p>
     <form class="head" style="margin:10px 0 0" id="twoForm"><label for="twoAt">Its address</label><input id="twoAt" placeholder="192.168.1.50" autocomplete="off" autocapitalize="off" spellcheck="false"><button class="btn p" id="twoSave">Connect</button><button class="btn" type="button" id="twoOff" hidden>Disconnect</button><button class="btn" type="button" id="twoWarn" hidden>If it stops answering&hellip;</button></form></details></section>
+  <section id="crypt" hidden><label><input type="checkbox" id="cryptOn"><span><b>Encrypt the recordings</b><small>So that someone who takes this computer, its disk or a copy of the recordings can&rsquo;t watch them without your password. What is recorded before you turn this on stays as it is.</small></span></label>
+    <div id="cryptMore" hidden><p>You are asked for the password in the recordings&rsquo; window, once each time you open this one. Save makes an ordinary video. When each was made, on which camera and what set it off are not hidden.</p><p id="openMode" hidden>UMM is in Open mode, so other programs on your network can still watch the cameras live. Restricted mode stops that: choose it in the UMM Manager.</p><button class="btn" id="cryptNew">Choose a new password</button></div><div id="cryptSay"></div></section>
   <section id="auto" hidden><label><input type="checkbox" id="autoOn"><span><b>Start by itself when this computer starts</b><small>So surveillance comes back after a power cut. While it is on, the computer doesn&rsquo;t go to sleep.</small></span></label><div id="autoSay"></div></section>
   <footer><span id="closeSay">Closing this window doesn&rsquo;t stop surveillance.</span><button class="btn" id="manager">Open the UMM Manager</button></footer>
 </main>
@@ -114,6 +123,23 @@ footer{color:var(--text2);font-size:13px;display:flex;gap:12px;align-items:cente
 <dialog id="setup" aria-label="Settings"><div class="head"><h2 id="stitle">Settings</h2><button class="btn" id="sclose">Close</button></div>
   <div class="tabs" id="stabs"></div><div id="sbody"></div></dialog>
 <dialog id="add" aria-labelledby="addT"><div class="head"><h2 id="addT">Add a camera</h2><button class="btn" id="aclose">Close</button></div><form id="addForm"></form></dialog>
+<dialog id="lock" aria-labelledby="lockT">
+  <form id="lockOne"><h2 id="lockT">Choose a password for the recordings</h2>
+    <p id="lockNew" hidden>It is for recordings made from now on. Those made before still need the password they were made with, or its recovery key.</p>
+    <p>It is used only in this window, and is not kept anywhere. Several words that don&rsquo;t belong together are easy to remember, and hard to guess.</p>
+    <label for="pw1">Password</label><input type="password" id="pw1" autocomplete="new-password">
+    <label for="pw2">The same again</label><input type="password" id="pw2" autocomplete="new-password">
+    <p id="lockSay" role="status" style="margin-top:10px"></p>
+    <div class="row"><button class="btn" type="button" data-shut>Cancel</button><button class="btn p" id="lockGo">Next</button></div></form>
+  <form id="lockTwo" hidden><h2>Write down the recovery key</h2>
+    <p>It opens the recordings if you forget the password. Keep it somewhere safe, away from this computer. It is not shown again.</p>
+    <p id="words"></p>
+    <div class="head" style="margin:0"><button class="btn" type="button" id="wordsCopy">Copy</button><button class="btn" type="button" id="wordsPrint">Print&hellip;</button></div>
+    <p style="margin-top:12px"><b>Without the password and without this, nobody can open the recordings</b>, and that includes us.</p>
+    <label class="tick"><input type="checkbox" id="kept"><span>I have the recovery key on paper, or somewhere else that is safe</span></label>
+    <p id="lockSay2" role="status" class="bad" style="margin-top:10px"></p>
+    <div class="row"><button class="btn" type="button" data-shut>Cancel</button><button class="btn p" id="lockSave" disabled>Encrypt the recordings</button></div></form></dialog>
+<div id="sheet"></div>
 <dialog id="player" aria-label="Recordings"><div class="head"><h2 id="ptitle">Recordings</h2><button class="btn" id="pclose">Close</button></div><div id="pbody"></div></dialog>
 <script>
 const $ = id => document.getElementById(id);
@@ -479,7 +505,7 @@ function agents() {
   const of = JSON.stringify(rep.agents.map(a => [a.name, a.chosen]));
   if ($('agents').dataset.of !== of && !edited) {
     $('agents').dataset.of = of;
-    $('agents').innerHTML = rep.agents.map(a => `<div class="agent"><label><input type="checkbox" value="${esc(a.name)}"${a.chosen ? ' checked' : ''}><span><b>${esc(a.display_name)}</b><small>${esc(a.description)}</small></span></label><em data-of="${esc(a.name)}"></em><button class="btn" value="${esc(a.name)}" aria-label="Open ${esc(a.display_name)}">Open</button></div>`).join('');
+    $('agents').innerHTML = rep.agents.map(a => `<div class="agent"><label><input type="checkbox" value="${esc(a.name)}"${a.chosen ? ' checked' : ''}${a.name === 'recording-encryption' ? ' disabled' : ''}><span><b>${esc(a.display_name)}</b><small>${esc(a.description)}</small></span></label><em data-of="${esc(a.name)}"></em><button class="btn" value="${esc(a.name)}" aria-label="Open ${esc(a.display_name)}">Open</button></div>`).join('');
   }
   const st = new Map(rep.agents.map(a => [a.name, a.state]));
   document.querySelectorAll('#agents em').forEach(e => { const s = st.get(e.dataset.of); e.textContent = s === 'running' ? 'Running' : s === 'failed' ? 'Failed' : s === 'restarting' ? 'Restarting' : 'Not running'; });
@@ -529,7 +555,57 @@ function auto() {
 }
 $('autoOn').onchange = () => act({do: 'autostart', yes: $('autoOn').checked});
 
-function draw() { headline(); trouble(); cameras(); agents(); two(); auto(); }
+// ── encrypted recordings ────────────────────────────────────────────────────
+// the key is made here, and only the half that locks is given to UMM as it is:
+// the other half goes with it locked, by the password and by the recovery key
+let made = null, openKeys = [];
+function crypt() {
+  const c = rep && rep.encrypted;
+  $('crypt').hidden = !c || !c.here || typeof UMMLock === 'undefined'; if ($('crypt').hidden) return;
+  if (!$('lock').open && !(busy() && job.action === 'surveillance-encrypt')) $('cryptOn').checked = c.on;
+  $('cryptOn').disabled = $('cryptNew').disabled = busy();
+  $('cryptMore').hidden = !c.on; $('openMode').hidden = !c.open;
+}
+$('cryptOn').onchange = () => { const on = $('cryptOn').checked; if (on && !rep.encrypted.chosen) askLock(); else act({do: 'encrypt', yes: on}); };
+$('cryptNew').onclick = () => askLock();
+function askLock() {
+  made = null; for (const f of ['lockOne', 'lockTwo']) $(f).reset();
+  $('lockOne').hidden = false; $('lockTwo').hidden = true; $('lockNew').hidden = !rep.encrypted.chosen; $('lockSay').textContent = $('lockSay2').textContent = '';
+  $('lockGo').disabled = false; $('lockSave').disabled = true; $('lockSave').textContent = rep.encrypted.on ? 'Use the new password' : 'Encrypt the recordings'; $('lock').showModal(); $('pw1').focus();
+}
+$('lock').onclose = () => { made = null; $('words').textContent = $('sheet').textContent = $('pw1').value = $('pw2').value = ''; crypt(); };
+$('lock').onclick = e => { if (e.target.closest('[data-shut]')) $('lock').close(); };
+$('lockOne').onsubmit = async e => {
+  e.preventDefault(); const a = $('pw1').value, say = (t, bad) => { $('lockSay').textContent = t; $('lockSay').className = bad ? 'bad' : ''; };
+  if ($('lockGo').disabled) return;
+  if (a.length < 10) return say('Use at least 10 characters.', true);
+  if (a !== $('pw2').value) return say('The two are not the same.', true);
+  $('lockGo').disabled = true; say('Making the key\u2026');
+  try { const m = await UMMLock.make(a); if (!$('lock').open) return; made = m; } catch (x) { $('lockGo').disabled = false; return say(x.message || 'The key could not be made.', true); }
+  $('pw1').value = $('pw2').value = ''; $('words').textContent = made.recovery; $('lockOne').hidden = true; $('lockTwo').hidden = false;
+};
+$('kept').onchange = () => { $('lockSave').disabled = !$('kept').checked; };
+$('wordsCopy').onclick = () => { getSelection().selectAllChildren($('words')); try { if (document.execCommand('copy')) $('wordsCopy').textContent = 'Copied'; } catch (e) { /* it is selected */ } setTimeout(() => { $('wordsCopy').textContent = 'Copy'; }, 3000); };
+$('wordsPrint').onclick = () => {
+  $('sheet').innerHTML = `<h1>UMM Surveillance: recovery key</h1><p>For recordings made on ${esc(rep.node || 'this computer')} from ${esc(new Date().toLocaleDateString(undefined, {day: 'numeric', month: 'long', year: 'numeric'}))}.</p><b class="k">${esc(made.recovery)}</b><p>It opens the encrypted recordings if the password is forgotten. Keep it away from the computer.</p>`;
+  document.body.classList.add('sheet'); window.print();
+};
+addEventListener('afterprint', () => { document.body.classList.remove('sheet'); $('sheet').textContent = ''; });
+$('lockTwo').onsubmit = async e => {
+  e.preventDefault(); if (!made || !$('kept').checked || $('lockSave').disabled) return;
+  $('lockSave').disabled = true;
+  try { await api('/api/recording-key', {key: made.key}); } catch (x) { $('lockSave').disabled = false; $('lockSay2').textContent = x.message; return; }
+  const on = rep.encrypted.on; rep.encrypted.chosen = true; $('lock').close(); if (!on) act({do: 'encrypt', yes: true});
+};
+// the recordings' page asks for the password once: what it unlocked is kept in
+// this window's memory until it is closed, for the next time that page opens
+addEventListener('message', e => {
+  const from = base(rep && rep.replay), d = e.data, frame = $('pbody').querySelector('iframe');
+  if (!from || e.origin + '/' !== from || !d || d.umm !== 'recordings' || !frame || e.source !== frame.contentWindow) return;
+  if (Array.isArray(d.keys)) openKeys = d.keys; else if (d.want) e.source.postMessage({umm: 'recordings', keys: openKeys}, e.origin);
+});
+
+function draw() { headline(); trouble(); cameras(); agents(); two(); crypt(); auto(); }
 
 async function tick() {
   try {

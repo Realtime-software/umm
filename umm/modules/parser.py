@@ -99,6 +99,14 @@ class _Ansi:
     CYAN    = '\033[36m'
 
 
+# Characters that would move the cursor, break the line or colour it
+CONTROL = re.compile('[\x00-\x1f\x7f-\x9f\u2028\u2029]')
+
+
+def _visible(m) -> str:
+    return m.group().encode('unicode_escape').decode('ascii')
+
+
 def _stdout_is_tty() -> bool:
     try:
         return bool(sys.stdout.isatty())
@@ -341,7 +349,8 @@ class MessageFormatter:
             parts.append(self._format_flags(msg.flags))
         if tlv_str:
             parts.append(tlv_str)
-        line = '  '.join(parts)
+        # one line, whatever is in it: a line break in a text is shown as \n
+        line = CONTROL.sub(_visible, '  '.join(parts))
 
         # Truncate to the terminal width so a single bulky message (e.g. the
         # agentsResponse JSON) can't wrap over many lines and push the header

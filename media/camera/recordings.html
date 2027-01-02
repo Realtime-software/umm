@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>UMM Recordings</title>
-<script src="/compat.js"></script>
+<script src="/compat.js"></script><script src="/unlock.js"></script>
 <style>
  :root{--bg:#f6f7f9;--fg:#1d2330;--dim:#5b6475;--line:#dde1e8;--pick:#e4ebfb;--link:#2b5fd9;--bad:#a3271d;--ctl:#fff}
  @media (prefers-color-scheme:dark){:root{--bg:#14171d;--fg:#e3e6ec;--dim:#98a1b3;--line:#2b313d;--pick:#22304f;--link:#7aa2ff;--bad:#ff9a8f;--ctl:#1f242e}}
@@ -21,7 +21,8 @@
  #empty{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;padding:1rem;text-align:center}
  .card{position:absolute;left:0;right:0;bottom:.9rem;margin:auto;width:min(92%,calc((min(66vh,40rem) - 7.6rem)*16/9));aspect-ratio:16/9;background:#05070b;border-radius:8px;overflow:hidden;
   box-shadow:0 6px 28px #000a;transform-origin:50% 0;transition:transform .35s ease,opacity .35s ease,filter .35s ease;cursor:pointer;border:1px solid #ffffff2e}
- .card video{width:100%;height:100%;object-fit:contain;display:block;background:#05070b}
+ .card .pic{width:100%;height:100%;object-fit:contain;display:block;background:#05070b}
+ .card .dot{position:absolute;left:0;bottom:0;width:2px;height:2px;opacity:.01}
  .card .when{position:absolute;left:0;right:0;top:0;padding:.1rem .6rem;font-size:.8rem;background:#0b0e16d9;color:#e6eaf2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;border-top:3px solid var(--c)}
  .card.front{cursor:default} .card.front.playing .when{display:none}
  .card .go{position:absolute;top:0;right:0;bottom:0;left:0;margin:auto;width:4.2rem;height:4.2rem;border-radius:50%;border:2px solid #fff;background:#0b0e16a6;color:#fff;font-size:1.5rem;padding:0 0 0 .3rem}
@@ -38,10 +39,18 @@
  table{border-collapse:collapse;width:100%} td,th{text-align:left;padding:.35rem .6rem;border-bottom:1px solid var(--line);font-variant-numeric:tabular-nums}
  th{color:var(--dim);font-weight:500;font-size:.87rem} tr.day td{color:var(--dim);font-weight:600;border:0;padding-top:.9rem}
  tr.on td{background:var(--pick)} td button{color:var(--link);background:none;border:0;padding:0;text-decoration:underline} .n{text-align:right}
+ .card .shut{position:absolute;top:0;right:0;bottom:0;left:0;display:flex;align-items:center;justify-content:center;background:#10141d;color:#98a3b8;font-size:.9rem;padding-top:7.5rem;pointer-events:none}
+ .card.playing .shut{display:none}
+ dialog{border:0;border-radius:10px;width:min(92vw,27rem);padding:1rem 1.2rem;background:var(--bg);color:var(--fg)} dialog::backdrop{background:#000a} dialog p{margin:0 0 .7rem}
+ dialog input{font:inherit;color:inherit;background:var(--ctl);border:1px solid var(--line);border-radius:6px;padding:.3rem .6rem;width:100%} dialog .bad{color:var(--bad)} dialog .row{display:flex;justify-content:flex-end;gap:.6rem;margin-top:.9rem}
  body.embed{margin:0;max-width:none;padding:0 .4rem .4rem} body.embed h1{display:none}
+ /* WebKit on Linux paints with the processor: nothing more to paint than is needed */
+ .plain .card{box-shadow:none;border-radius:0;transition:none;filter:none!important} .plain #stage{background:#141926}
+ .plain #stage.on .card:not(.playing){display:none} .plain #stage.on .playing{border:0;transform:none!important}
+ .plain.asking #travel,.plain.asking #foot{visibility:hidden} .plain dialog::backdrop{background:var(--bg)}
  @media (max-width:34rem){#travel{grid-template-columns:minmax(0,1fr) 5.6rem} #line{margin-left:2.6rem} #line .h{left:-2.7rem;width:2.4rem} #line .m.on{width:2.6rem}}
  @media (prefers-reduced-motion:reduce){.card{transition:none}}
- @supports not (aspect-ratio:1){.card::before{content:'';display:block;padding-top:56.25%} .card video{position:absolute;top:0;left:0}}
+ @supports not (aspect-ratio:1){.card::before{content:'';display:block;padding-top:56.25%} .card .pic{position:absolute;top:0;left:0}}
 </style></head><body>
 <script>if(new URLSearchParams(location.search).has('embed'))document.body.className='embed';</script>
 <div class="bar"><h1>UMM Recordings</h1>
@@ -56,9 +65,13 @@
   <button id="down" title="Later (down arrow)">&#9660; Later</button>
   <div class="key"><div class="movement"><i></i>Movement</div><div class="sound"><i></i>Sound</div><div class="hand"><i></i>Other</div></div></div>
 </div>
-<div class="bar" id="foot"><span id="cap" aria-live="polite"></span><button id="play">Play</button><a id="save" href="#" download>Save</a></div>
+<div class="bar" id="foot"><span id="cap" aria-live="polite"></span><button id="shutAll" hidden title="Forget the password">Lock</button><button id="play">Play</button><a id="save" href="#" download>Save</a></div>
+<dialog id="ask" aria-labelledby="askT"><form id="askForm"><p><b id="askT">This recording is encrypted</b></p><p id="askOf"></p>
+ <p><label for="word">The password, or the recovery key</label><input type="password" id="word" autocomplete="off" autocapitalize="off" spellcheck="false"></p><p id="askSay" role="status"></p>
+ <div class="row"><button type="button" id="askNo">Cancel</button><button id="askGo">Unlock</button></div></form></dialog>
 <table id="table" hidden><thead><tr><th>Time</th><th>Camera</th><th>Recorded for</th><th class="n">Length</th><th class="n">Size</th><th></th></tr></thead><tbody id="list"></tbody></table>
 <script>
+const PLAIN=/Linux/.test(navigator.userAgent)&&!/Chrome|Firefox|Android/.test(navigator.userAgent); if(PLAIN)document.body.classList.add('plain');
 const $=id=>document.getElementById(id), stage=$('stage'), MS=window.ManagedMediaSource||window.MediaSource, DEEP=6;
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 // all: every recording, newest first; seen: those of the camera chosen; cur: the key of the one in front
@@ -105,12 +118,26 @@ function draw(){
  const day=dayOf(x), those=seen.filter(y=>dayOf(y)===day); $('day').value=day;
  $('up').disabled=i===seen.length-1; $('down').disabled=i===0;
  $('cap').innerHTML=esc(dayName(day)+', '+time(x))+': '+(those.length-those.indexOf(x))+' of '+those.length+
-  '<small>Camera '+x.camera+' \u00b7 '+esc(why(x))+' \u00b7 '+(x.ms===null?'still recording':len(x.ms))+(END[x.why]?' ('+END[x.why]+')':'')+'</small>';
- $('save').href='/recording.mp4?key='+x.key;
+  '<small>Camera '+x.camera+' \u00b7 '+esc(why(x))+' \u00b7 '+(x.ms===null?'still recording':len(x.ms))+(END[x.why]?' ('+END[x.why]+')':'')+(x.encrypted?' \u00b7 encrypted':'')+'</small>';
+ link($('save'),x);
  $('play').textContent=playing===x.key?'Stop':'Play';}
 
 function make(x){const el=document.createElement('div'); el.className='card '+kind(x); el.dataset.k=x.key;
- el.innerHTML='<video muted playsinline preload="auto" disableremoteplayback tabindex="-1" src="'+still(x)+'"></video><div class="when"></div><button class="go" aria-label="Play">\u25b6</button>'; return el;}
+ el.innerHTML='<div class="pic"></div><div class="when"></div><button class="go" aria-label="Play">\u25b6</button>'; if(x.encrypted)reveal(el,x); else picture(el,still(x)); return el;}
+// its picture is drawn once from a second of its video, which is a dot in the
+// corner until then, and then closed: even at rest, half a dozen videos of full
+// size keep a whole core of a Raspberry Pi busy
+const later=[];                                         // where painting is slow, the pictures wait until nothing is played
+function rest(){if(!first&&!playing&&!$('ask').open)for(const f of later.splice(0))f();}
+function picture(el,src,shown){if(PLAIN&&(first||playing||$('ask').open)){later.push(()=>el.isConnected&&picture(el,src,shown)); return;}
+ const v=document.createElement('video'), at=el.querySelector('.pic'), shut=()=>{v.onloadeddata=v.onerror=null; v.remove(); v.removeAttribute('src'); v.load();}; let n=0;
+ v.className='dot'; v.muted=v.playsInline=true; v.preload='auto'; v.disableRemotePlayback=true; v.tabIndex=-1;
+ const draw=()=>{if(!at.isConnected)return shut();      // it is being played, or has gone
+  try{const c=document.createElement('canvas'), w=Math.min(1280,v.videoWidth); c.className='pic'; c.width=w; c.height=Math.round(w*v.videoHeight/v.videoWidth);
+   const g=c.getContext('2d'); g.drawImage(v,0,0,c.width,c.height);
+   if(g.getImageData(w>>1,c.height>>1,1,1).data[3]){at.replaceWith(c); return shut();}}catch(e){return shut();}
+  if(n++<20)setTimeout(draw,150); else shut();};                     // some have no picture to give just yet
+ v.onloadeddata=()=>{if(shown)shown(); draw();}; v.onerror=shut; at.after(v); v.src=src;}
 // its picture: a moment after what set it off, which is some seconds in
 const still=x=>'/recording/still?key='+x.key+'&at='+(x.ms===null?0:Math.max(0,Math.min(5500,x.ms-600)))+'#t=0.01';
 function place(el,d){                                   // d: how many behind the front one; -1 has gone past
@@ -132,8 +159,8 @@ function drawLine(x){const line=$('line'); if(!x){line.innerHTML=''; return;}
 function drawList(){let day=null, out='';
  for(const x of seen){const d=dayOf(x); if(d!==day){day=d; out+='<tr class="day"><td colspan="6">'+esc(dayName(d))+'</td></tr>';}
   out+='<tr'+(x.key===cur?' class="on"':'')+'><td><button data-k="'+x.key+'" title="Play">'+esc(time(x))+'</button></td><td>'+x.camera+
-   '</td><td>'+esc(why(x))+(END[x.why]?' <small>('+END[x.why]+')</small>':'')+'</td><td class="n">'+(x.ms===null?'not ended':len(x.ms))+
-   '</td><td class="n">'+(x.kb===null?'':(x.kb/1000).toFixed(1)+' MB')+'</td><td><a href="/recording.mp4?key='+x.key+'" download>Save</a></td></tr>';}
+   '</td><td>'+esc(why(x))+(END[x.why]?' <small>('+END[x.why]+')</small>':'')+(x.encrypted?' <small>(encrypted)</small>':'')+'</td><td class="n">'+(x.ms===null?'not ended':len(x.ms))+
+   '</td><td class="n">'+(x.kb===null?'':(x.kb/1000).toFixed(1)+' MB')+'</td><td><a href="'+(x.encrypted?'#':'/recording.mp4?key='+x.key)+'" data-s="'+x.key+'" download>Save</a></td></tr>';}
  $('list').innerHTML=out||'<tr><td colspan="6">No recordings yet.</td></tr>';}
 
 async function load(quiet){if(!quiet)say('Looking\u2026');
@@ -145,7 +172,7 @@ async function load(quiet){if(!quiet)say('Looking\u2026');
  const c=$('cam').value, cams=[...new Set(all.map(x=>x.camera))].sort((a,b)=>a-b);
  $('cam').innerHTML='<option value="">every camera</option>'+cams.map(n=>'<option'+(String(n)===c?' selected':'')+'>'+n+'</option>').join('');
  choose();
- if(first){first=false; if(cur===asked.get('key'))play();}}
+ if(first){first=false; if(cur===asked.get('key'))play(); rest();}}
 
 // how long they are kept, and what Save is for
 async function kept(){
@@ -180,24 +207,81 @@ document.addEventListener('keydown',e=>{if($('travel').hidden||e.metaKey||e.ctrl
  else if(k==='Escape')stop();
  else if((k==='Enter'||k===' ')&&!/^(BUTTON|A|VIDEO)$/.test(e.target.tagName)){e.preventDefault(); playing?stop():play();}});
 
-function stop(){gen++; if(!playing)return; const el=cards.get(playing), x=all.find(y=>y.key===playing); playing=null; $('play').textContent='Play';
- if(el&&x){const n=make(x); el.classList.remove('playing'); el.querySelector('video').replaceWith(n.querySelector('video')); noMsg(el);}}
+// encrypted ones: this page unlocks them, and the keys it has are only in its
+// memory, and in the UMM Surveillance window's if it is in that one
+const keys=new Map(), openers=new Map();
+const over=(()=>{try{const o=new URL(document.referrer).origin; return parent!==window&&/^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(o)?o:null;}catch(e){return null;}})();
+const tell=m=>{if(over)parent.postMessage({umm:'recordings',...m},over);};
+let waited=new Promise(ok=>{if(!over)return ok(); addEventListener('message',e=>{if(e.source!==parent||e.origin!==over||!e.data||e.data.umm!=='recordings'||!Array.isArray(e.data.keys))return;
+ for(const [id,k] of e.data.keys)if(k instanceof CryptoKey)keys.set(id,k); unlocked(); ok();}); tell({want:true}); setTimeout(ok,600);});
+function unlocked(){$('shutAll').hidden=!keys.size; if(keys.size)for(const [k,el] of cards){const x=all.find(y=>y.key===k); if(x&&x.encrypted&&playing!==k&&el.querySelector('.shut'))reveal(el,x);}}
+$('shutAll').onclick=()=>{stop(); keys.clear(); openers.clear(); tell({keys:[]}); for(const el of cards.values())el.remove(); cards.clear(); $('shutAll').hidden=true; draw(); say('Locked.');};
+async function way(first,x){                            // the key for a recording, asked for if need be; null: cancelled
+ const k=keys.get(first.id); if(k||!x)return k||null;
+ if(!first.key)throw new Error('This recording is damaged.');
+ return new Promise(ok=>{const d=$('ask'); $('askOf').textContent='Made '+dayName(dayOf(x)).replace(/^(Today|Yesterday)$/,t=>t.toLowerCase())+' at '+time(x)+(first.key.node?', with the password chosen on '+first.key.node:'')+'. Nothing is sent anywhere, and the password is forgotten when you close this.';
+  $('word').value=''; $('askSay').textContent=''; $('askSay').className=''; let busy=false;
+  $('askForm').onsubmit=async e=>{e.preventDefault(); const word=$('word').value; if(!word||busy)return; busy=true; $('askGo').disabled=true; $('askSay').className=''; $('askSay').textContent='Unlocking\u2026';
+   let k=null, why='That is not its password or its recovery key.'; try{k=await UMMLock.unlock(first.key,word);}catch(x){why=x.message;}
+   busy=false; $('askGo').disabled=false; if(!k){$('askSay').className='bad'; $('askSay').textContent=why; $('word').select(); return;}
+   keys.set(first.id,k); tell({keys:[...keys]}); d.onclose=null; d.close(); $('word').value=''; $('askSay').textContent=''; ok(k); unlocked();};
+  $('askNo').onclick=()=>d.close(); d.onclose=()=>{$('word').value=''; ok(null);}; document.body.classList.add('asking'); d.showModal();});}
+async function opened(x,quiet){                         // {init, all(bytes), pieces(bytes)} for a recording
+ await waited; if(openers.has(x.key))return openers.get(x.key);
+ const b=new Uint8Array(await (await get('/recording/init?key='+x.key)).arrayBuffer()), first=UMMLock.pieces(b).find(p=>p.what==='I');
+ if(!first||first.camera+'-'+first.number!==x.key)throw new Error('This recording is damaged.');
+ const k=await way(first,quiet?null:x); if(!k)return null;
+ const open=await UMMLock.opener(k,first), init=await open(first);
+ const some=async buf=>{const out=[]; for(const p of UMMLock.pieces(new Uint8Array(buf)))if(p.what==='V')out.push([p.position,await open(p)]); return out;};
+ const o={init,some,all:async buf=>new Uint8Array(await new Blob((await some(buf)).map(y=>y[1])).arrayBuffer())};
+ if(openers.size>50)openers.clear(); openers.set(x.key,o); return o;}
+function atZero(b){                                     // one piece, as if the recording began there
+ const v=new DataView(b.buffer,b.byteOffset,b.byteLength), end=v.getUint32(0);
+ for(let i=8;i+16<=end;i++)if(v.getUint32(i)===0x74666474)b.fill(0,i+8,i+(b[i+4]?16:12));   // tfdt
+ return b;}
+async function reveal(el,x){                            // its picture, if it can be unlocked without asking
+ if(!el.querySelector('.shut')){const s=document.createElement('div'); s.className='shut'; s.textContent='Encrypted'; el.querySelector('.pic').after(s);}
+ await waited; if(!keys.size)return;
+ try{const o=await opened(x,true); if(!o)return; const u=new URL(still(x),location.href), b=new Uint8Array(await (await get(u.pathname+u.search)).arrayBuffer());
+  const got=await o.some(b); if(!got.length||playing===x.key||!el.isConnected)return;
+  const src=URL.createObjectURL(new Blob([o.init,atZero(got[0][1])],{type:'video/mp4'})); picture(el,src+'#t=0.01',()=>{URL.revokeObjectURL(src); const s=el.querySelector('.shut'); if(s)s.remove();});}catch(e){}}
+function link(a,x){a.href=x.encrypted?'#':'/recording.mp4?key='+x.key; a.dataset.s=x.key;}
+$('ask').addEventListener('close',()=>{document.body.classList.remove('asking'); rest();});
+let saving=false;
+document.addEventListener('click',async e=>{const a=e.target.closest('a[data-s]'), x=a&&all.find(y=>y.key===a.dataset.s); if(!x||!x.encrypted)return;
+ e.preventDefault(); if(saving)return;
+ if(!Array.prototype.at)return say('This computer is too old to save an encrypted one from here: open \u201cOpen encrypted recordings\u201d, in the recordings\u2019 folder, in Firefox or Chrome.',true);
+ saving=true;
+ try{const o=await opened(x); if(!o){saving=false; return;}
+  const info=await (await get('/recording.json?key='+x.key)).json(), parts=[o.init]; let from=info.first, last=-1;
+  for(;;){const r=await get('/recording/part?key='+x.key+'&from='+from), ends=+r.headers.get('X-Ends'), got=await o.some(await r.arrayBuffer());
+   if(!got.length)break; for(const [p,b] of got)if(p>last){parts.push(b); last=p;}
+   if(!(ends>from))break; from=ends; say('Unlocking it to save: '+Math.min(99,Math.round(100*from/Math.max(1,info.length)))+'%');}
+  const url=URL.createObjectURL(new Blob(parts,{type:'video/mp4'})), b=document.createElement('a'); b.href=url; b.download=info.name; document.body.append(b); b.click(); b.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),120000); say('What you save is an ordinary video: it is not encrypted.');
+ }catch(e){say(e.message||'It could not be saved.',true);} saving=false;});
+
+function stop(){gen++; if(!playing)return; const el=cards.get(playing), x=all.find(y=>y.key===playing); playing=null; $('play').textContent='Play'; stage.classList.remove('on');
+ if(el&&x){const n=make(x); el.classList.remove('playing'); el.querySelector('.pic').replaceWith(n.querySelector('.pic')); noMsg(el); if(x.encrypted)reveal(el,x); else if(PLAIN)picture(el,still(x));} rest();}
 const noMsg=el=>{const m=el.querySelector('.msg'); if(m)m.remove();};
-async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.get(x.key); playing=x.key; $('play').textContent='Stop'; el.classList.add('playing'); noMsg(el);
+async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.get(x.key); playing=x.key; $('play').textContent='Stop'; el.classList.add('playing'); stage.classList.add('on'); noMsg(el);
  const fail=t=>{if(g!==gen)return; stop(); const m=document.createElement('div'); m.className='msg'; m.textContent=t; el.append(m);};
  let info; try{info=await (await get('/recording.json?key='+x.key)).json();}catch(e){return fail(e.message);}
  if(g!==gen)return;
  const type='video/mp4; codecs="'+info.mime+'"';
+ let open=null;
+ if(info.encrypted){x.encrypted=true; try{open=await opened(x);}catch(e){return fail(e.message);} if(g!==gen)return; if(!open)return stop();}
+ const clear=async b=>open?open.all(b):b;
  if(!MS||!MS.isTypeSupported(type))return fail('This browser cannot play it: use Save, and open the file.'+(/Linux/.test(navigator.userAgent)&&!/Chrome|Firefox/.test(navigator.userAgent)?' On Ubuntu and Debian: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad, then close this window and open it again. Or use Firefox.':''));
  const v=document.createElement('video'), ms=new MS(), q='key='+x.key, total=info.length/1000; v.controls=v.playsInline=true; v.disableRemotePlayback=true;
- el.querySelector('video').replaceWith(v); v.src=URL.createObjectURL(ms);
+ v.className='pic'; el.querySelector('.pic').replaceWith(v); v.src=URL.createObjectURL(ms);
  ms.addEventListener('sourceopen',async()=>{
   URL.revokeObjectURL(v.src);
   const sb=ms.addSourceBuffer(type); ms.duration=total;
   const put=b=>new Promise((ok,no)=>{sb.onupdateend=ok; sb.onerror=no; sb.appendBuffer(b);});
   const range=t=>{for(let i=0;i<v.buffered.length;i++)if(t>=v.buffered.start(i)-.05&&t<v.buffered.end(i)-.05)return [v.buffered.start(i),v.buffered.end(i)];};
   let busy=true, ended=-1;                       // ended: nothing more from there
-  try{await put(await (await get('/recording/init?'+q)).arrayBuffer());}catch(e){return fail(e.message||'It could not be played.');}
+  try{await put(open?open.init:await (await get('/recording/init?'+q)).arrayBuffer());}catch(e){return fail(e.message||'It could not be played.');}
   busy=false; if(info.first)v.currentTime=info.first/1000;
   const timer=setInterval(async()=>{
    if(g!==gen)return clearInterval(timer);
@@ -206,7 +290,7 @@ async function play(){const g=++gen, x=seen[at()]; if(!x)return; const el=cards.
    if(from>=total-.15||from===ended){if(ms.readyState==='open'&&r)try{ms.endOfStream();}catch(e){} return;}
    if(r&&from-t>12)return;
    busy=true;
-   try{const b=await (await get('/recording/part?'+q+'&from='+Math.round(from*1000))).arrayBuffer();
+   try{const b=await clear(await (await get('/recording/part?'+q+'&from='+Math.round(from*1000))).arrayBuffer());
     if(g!==gen)return;
     if(!b.byteLength)ended=from;
     else{await put(b); if(v.buffered.length&&v.buffered.start(0)<t-90){await new Promise(ok=>{sb.onupdateend=ok; sb.remove(0,t-60);});}

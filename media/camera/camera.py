@@ -1381,8 +1381,9 @@ def main() -> None:
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
     for sub, cb in ((START, cam.on_start), (STOP, cam.on_stop), (SETTINGS, cam.on_settings),
-                    (CAMERA_STATUS, cam.on_status), (SNAPSHOT, cam.on_snapshot)):
+                    (SNAPSHOT, cam.on_snapshot)):
         agent.register(mtype=args.type, subtype=sub, callback=cb)
+    agent.register_request(args.type, CAMERA_STATUS, cam.on_status)     # the app bus and SERVICE
 
     def ticker():
         while True:

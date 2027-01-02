@@ -4,6 +4,7 @@ import contextlib
 import copy
 import io
 import json
+import os
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -14,6 +15,7 @@ import umm_ctl
 from media.camera import surveillance as S
 
 ROOT = Path(__file__).resolve().parent.parent
+os.environ['UMM_RECORDING_KEY'] = os.path.join(tempfile.gettempdir(), 'umm-no-key.json')   # not the one in keys/
 GROUP = {'camera', 'camera-viewer', 'observer', 'camera-recorder', 'recording-files',
          'recording-viewer', 'camera-control', 'camera-alarm', 'camera-notify', 'camera-down', 'speaker', 'notify'}
 
@@ -667,6 +669,30 @@ class ReportTest(unittest.TestCase):
         agent.register.side_effect = range(100)
         S.ask(agent, wait=0)
         self.assertEqual(agent.unregister.call_count, agent.register.call_count)
+
+    def test_asked_on_the_service_channel(self):
+        """What does not answer there is from before it listened: the app bus."""
+        from umm.core.messages import UMMMsg
+        agent, on, sent = mock.Mock(), {}, []
+
+        def register(mtype, subtype, callback, channel):
+            on[mtype, subtype, channel] = callback
+
+        def send(mtype, subtype, tlvs, channel):
+            sent.append((mtype, channel))
+            new = mtype in (S.MT_OBSERVER, S.MT_CAMERA)
+            for who in (1, 2) if mtype == S.MT_CAMERA else (1,):
+                if channel == 1 or (new and who == 1):       # camera 2 is an older one
+                    m = UMMMsg(mtype=mtype)
+                    m.origin.id = who
+                    on[mtype, subtype + 1, channel](m)
+        agent.register.side_effect, agent.send.side_effect = register, send
+        with mock.patch.multiple(S, CAMERA_STATE=S.CAMERA_STATUS + 1, OBS_STATE=S.OBS_STATUS + 1,
+                                 REC_STATE=S.REC_STATUS + 1, FILES_STATE=S.FILES_STATUS + 1, ENC_STATE=S.ENC_STATUS + 1):
+            got = S.ask(agent, wait=0, there=[S.MT_CAMERA, S.MT_CAMERA, S.MT_OBSERVER, S.MT_RECORDER, 4, None])
+        self.assertEqual({mt for mt, ch in sent if ch == 8}, {mt for mt, ch in sent})
+        self.assertEqual([mt for mt, ch in sent if ch == 1], [S.MT_CAMERA, S.MT_RECORDER])
+        self.assertEqual((len(got['cameras']), got['recorder'], got['encryption']), (2, {}, None))
 
 
 if __name__ == '__main__':

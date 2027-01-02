@@ -851,11 +851,11 @@ def main() -> None:
                     (SKIP, lambda m: obs.skip(fields(m))),
                     (EXPECT, lambda m: obs.expect(fields(m))),
                     (OBS_SETTINGS, obs.on_settings),
-                    (OBS_STATUS, lambda m: obs.send_state(reply_channel(m, 1))),
                     (VIEW, lambda m: obs.view(fields(m).get(('Int', INT_META_INDEX), 1),
                                               reply_channel(m, 1))),
                     (OBS_START, lambda m: obs.turn(True)), (OBS_STOP, lambda m: obs.turn(False))):
         agent.register(mtype=args.type, subtype=sub, callback=cb)
+    agent.register_request(args.type, OBS_STATUS, lambda m: obs.send_state(reply_channel(m, 1)))
     agent.send(MT_CAMERA, CAMERA_STATUS)       # which are there, and stopped on purpose
 
     def ticker():

@@ -10,7 +10,8 @@ It has nothing to do with watching a camera live, which is the camera viewer's
 (viewer.py): either works without the other.  It opens no files.  It asks
 whoever keeps the recordings (Query, to 5515), here or on another computer,
 and fetches a recording a few seconds at a time as the page plays it: see
-recordings.py.  The page is recordings.html.
+recordings.py.  The page is recordings.html; it unlocks those that are
+encrypted itself (unlock.js), so this agent never has the password.
 
     python3 -m media.camera.recording_viewer [--http 8911]
 """
@@ -35,6 +36,7 @@ from media.camera.common import MT_REC_VIEWER
 from media.camera.recordings import Recordings, NotThere, PAGE
 
 COMPAT = Path(__file__).resolve().parents[2] / 'umm_gui' / 'compat.js'
+UNLOCK = Path(__file__).with_name('unlock.js')
 
 
 def handler(rec: Recordings):
@@ -44,8 +46,10 @@ def handler(rec: Recordings):
         def log_message(self, *a):
             pass
 
-        def reply(self, body: bytes, kind: str, status: int = 200) -> None:
+        def reply(self, body: bytes, kind: str, status: int = 200, more=()) -> None:
             self.send_response(status)
+            for name, value in more:
+                self.send_header(name, value)
             self.send_header('Content-Type', kind)
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
@@ -78,6 +82,8 @@ def handler(rec: Recordings):
                     self.reply(PAGE.encode(), 'text/html; charset=utf-8')
                 elif url.path == '/compat.js':       # for older browsers
                     self.reply(COMPAT.read_bytes(), 'application/javascript; charset=utf-8')
+                elif url.path == '/unlock.js':
+                    self.reply(UNLOCK.read_bytes(), 'application/javascript; charset=utf-8')
                 elif url.path == '/recordings.json':
                     self.reply(json.dumps(rec.list(known='known' in query)).encode(), 'application/json')
                 elif url.path == '/kept.json':
@@ -87,7 +93,8 @@ def handler(rec: Recordings):
                 elif url.path == '/recording/init':
                     self.reply(rec.opened(key)['init'], 'video/mp4')
                 elif url.path == '/recording/part':
-                    self.reply(rec.part(key, number('from')), 'video/mp4')
+                    data, end = rec.part(key, number('from'))
+                    self.reply(data, 'video/mp4', more=(('X-Ends', str(end)),))
                 elif url.path == '/recording/still':
                     self.ranged(rec.still(key, number('at')))
                 elif url.path == '/recording.mp4':

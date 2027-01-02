@@ -41,6 +41,12 @@ cut the file plays up to there.  The times in a file start at 0, as players
 expect; each fragment's own are kept, and put back when it is asked for, so
 what is sent back is byte for byte what the recorder sent.
 
+A recording that came encrypted (encryption.py) is kept as it came, in a file
+ending .ummv with the same boxes of ours, and beside them a page that opens
+them without UMM.  The recording viewer plays it, given
+the password; this agent cannot.  When, which camera and what set it off can
+be read by anybody, as they can in the file's name.
+
 It deletes only files with its own box in them.
 
     python3 -m media.camera.files
@@ -68,15 +74,17 @@ from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.core.tlv import decode_all
 from umm.modules import database as db
 from umm.types.builtin import BoolType, JsonType
+from media.camera.locked import NAME as LOCKED, OPENER, is_locked, opener
 from media.camera.common import (
     fields, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_FILES, RECORDING, RECORDED,
     REC_SEGMENT, FILES_SETTINGS, FILES_STATUS, FILES_STATE, META_GB, META_ALWAYS_GB, META_DURATION, META_WIDTH,
     META_HEIGHT, META_MIME, META_INIT, META_VIDEO, META_AREA, META_POSITION, META_KB,
-    mp4_scales, mp4_times)
+    META_ENCRYPTED, mp4_scales, mp4_times)
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER, META_FOLDER, META_DAYS
 
 BOOL, JSON = BoolType(), JsonType()
 DEFAULTS = {'folder': '~/umm/Recordings', 'days': 7, 'gb': 10, 'always_gb': 20}
+ENDINGS = ('.mp4', '.ummv')             # ordinary, and encrypted
 QUIET = 15.0            # a recording with nothing new for this long is not going on
 LOOK_EVERY = 10.0       # seconds between looks for files that came or went, and old ones
 MARK, HEAD, PIECE, TAIL = b'UMM1', b'H', b'P', b'E'
@@ -129,6 +137,10 @@ class File:
         self.size = 0                  # bytes that are whole
 
     @property
+    def encrypted(self) -> bool:
+        return self.path.suffix == '.ummv'
+
+    @property
     def key(self) -> tuple:
         return self.head['camera'], self.head['number']
 
@@ -140,10 +152,11 @@ class File:
                                       else ''))
         day = folder / time.strftime('%Y-%m-%d', t)
         day.mkdir(parents=True, exist_ok=True)
-        path = day / f"{name}{' ' + what if what else ''}.mp4"
+        ending = ENDINGS[is_locked(init)]
+        path = day / f"{name}{' ' + what if what else ''}{ending}"
         n = 2
         while path.exists():           # another recording's: the clock went back
-            path, n = day / f"{name} ({n}).mp4", n + 1
+            path, n = day / f"{name} ({n}){ending}", n + 1
         f = cls(path, head, len(init))
         f.pieces = []
         f.write(0, init + our_box(HEAD, json.dumps(head).encode(), HEAD_SIZE))
@@ -164,7 +177,7 @@ class File:
                     f = cls(path, json_of(content), at)
                     break
                 size = int.from_bytes(box[:4], 'big')
-                if size < 8 or box[4:8] not in (b'ftyp', b'moov'):
+                if size < 8 or box[4:8] not in (b'ftyp', b'moov', LOCKED):
                     return None
                 at += size
             else:
@@ -223,6 +236,8 @@ class File:
         pieces = self.look()
         if pieces and position <= pieces[-1].position:
             return                                  # it has it
+        if is_locked(video) != self.encrypted:
+            raise ValueError('a recording is encrypted or it is not: this piece differs from the rest')
         scales, times = mp4_scales(init), mp4_times(video)
         values = [int.from_bytes(video[i:i + n], 'big') for _, i, n in times]
         if 'zero' not in self.head:                 # the picture's time where the file starts
@@ -236,10 +251,14 @@ class File:
             moved[i:i + n] = max(0, v).to_bytes(n, 'big')
         box = our_box(PIECE, struct.pack(PIECE_FORM, position, duration, start, len(video), len(values))
                       + struct.pack(f'!{len(values)}Q', *values), PIECE_SIZE)
-        at = self.size
+        # one that comes after Recorded (it went by way of the encryption agent)
+        # goes before what was written at the end, which is written again
+        end, at = self.end, self.size - (TAIL_SIZE if self.end is not None else 0)
         self.write(at, box + bytes(moved))
         self.end = None
         pieces.append(Piece(position, duration, start, len(video), values, at + PIECE_SIZE))
+        if end is not None:
+            self.finish(end)
 
     def rewrite_head(self) -> None:
         with open(self.path, 'r+b') as fh:
@@ -330,7 +349,7 @@ class Files:
         """Find files that have been put there, and miss those that have gone."""
         known = {f.path: f for f in self.files.values()}
         seen = set()
-        for path in sorted(self.folder.glob('*/*.mp4')) if self.folder.is_dir() else []:
+        for path in sorted(p for e in ENDINGS for p in self.folder.glob('*/*' + e)) if self.folder.is_dir() else []:
             seen.add(path)
             if path in known:
                 continue
@@ -432,6 +451,8 @@ class Files:
                             mime=f.get(('Char', META_MIME), ''))
                 file = self.files[key] = File.create(self.folder, head, init)
                 self.say(f"camera {key[0]}: {file.path.name}")
+                if file.encrypted:
+                    self.put_opener()
             first = not file.look()
             file.add(position, f.get(('Int', META_DURATION), 0), start, init, video)
             if first:
@@ -444,6 +465,16 @@ class Files:
             self.trouble(f'Not saved in {self.folder}: {why}')
             self.agent.send(MT_DATABASE, db.ST_RECORD_ERROR, [
                 CHAR.make_tlv('segments'), CHAR.make_tlv(self.note)], channel=1)
+
+    def put_opener(self) -> None:
+        """The page that opens encrypted recordings without UMM, beside them: a
+        copy of the folder is then all anyone needs, with the password."""
+        path, page = self.folder / OPENER, opener()
+        try:
+            if not path.exists() or path.read_text(encoding='utf-8') != page:
+                path.write_text(page, encoding='utf-8')
+        except (OSError, UnicodeError) as exc:
+            self.say(f'{OPENER}: {exc}')            # the recording matters more
 
     def on_recorded(self, msg) -> None:
         f = fields(msg)
@@ -514,7 +545,8 @@ class Files:
     def recordings(self, file, _passes, _newest):
         yield lambda: self.about(file, 'recordings', file.head['start']) + [
             CHAR.make_tlv(file.head['cause'], meta=META_CAUSE),
-            CHAR.make_tlv(file.head['area'], meta=META_AREA)], 0
+            CHAR.make_tlv(file.head['area'], meta=META_AREA)] + (
+                [BOOL.make_tlv(True, meta=META_ENCRYPTED)] if file.encrypted else []), 0
 
     def finished(self, file, _passes, _newest):
         end = file.end
@@ -641,9 +673,10 @@ def main() -> None:
                              (MT_RECORDER, REC_SEGMENT, files.on_segment),
                              (MT_RECORDER, RECORDED, files.on_recorded),
                              (MT_DATABASE, db.ST_QUERY, files.on_query),
-                             (args.type, FILES_SETTINGS, files.on_settings),
-                             (args.type, FILES_STATUS, lambda m: files.send_state(reply_channel(m, 1)))):
+                             (args.type, FILES_SETTINGS, files.on_settings)):
         agent.register(mtype=mtype, subtype=sub, callback=lambda m, what=what: files.put(what, m))
+    agent.register_request(args.type, FILES_STATUS, lambda m: files.put(
+        lambda q: files.send_state(reply_channel(q, 1)), m))
     print(f"[FILES] {args.name} (mtype {args.type}): {len(files.files)} recordings in {files.folder}", flush=True)
     try:
         agent.run()

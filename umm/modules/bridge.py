@@ -737,7 +737,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                 'keepalive': self._sides['A'].keepalive}
 
     def _on_status(self, msg: UMMMsg, side: RouterSide) -> None:
-        payload = json.dumps(self.status(), indent=2).encode() + b'\x00'
+        payload = json.dumps(self.status()).encode() + b'\x00'
         side.send_async(side.mtype, ST_STATUS_REPLY, [TLV(type_id=TLV_STRING, value=payload)],
                         reply_channel(msg, APP_CH))
 

@@ -7,11 +7,13 @@ value; the parser used to read those 8 bytes as a value of the field's type.
 import contextlib
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -55,6 +57,24 @@ class CopyFieldTest(unittest.TestCase):
                         'Msg{5100,101 Int[index] 1 Bool true}')
         self.assertIn('Float[level]{>=} 90', out)
         self.assertIn('Int[index] 1', out)
+
+
+class OneLineTest(unittest.TestCase):
+    """A message is one line, and as wide as it is counted, whatever its text."""
+
+    def test_line_breaks_are_shown(self):
+        from umm.core.messages import UMMMsg
+        from umm.core.tlv import TLV_STRING
+        text = TLV(type_id=TLV_STRING, value='{\n  "a": 1\r\n}\t\x1b[2J caf\u00e9\0'.encode())
+        msg = UMMMsg(mtype=5522, subtype=104, tdata=TLV(type_id=TLV_MSG, value=text.encode()))
+        f = MessageFormatter()
+        f.use_color, f.truncate = False, False
+        line = f.format(msg)
+        self.assertIn('{\\n  "a": 1\\r\\n}\\t\\x1b[2J caf\u00e9', line)
+        f.truncate = True
+        with mock.patch('umm.modules.parser.shutil.get_terminal_size', lambda *a: os.terminal_size((100, 24))):
+            line = f.format(msg)
+        self.assertEqual((len(line), line[-1]), (100, '\u2026'))
 
 
 class LongRawTest(unittest.TestCase):

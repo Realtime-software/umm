@@ -20,6 +20,9 @@ answers every question, and it does not matter how many do:
 
 A recording is fetched a few Segments at a time, as the page needs them.  Its
 times are moved to start at 0 (mp4_shift), so it plays as a file would.
+
+One that is encrypted is given to the page as it is, and the page unlocks it
+(unlock.js): the password, and what it unlocks, never come here.
 """
 
 from __future__ import annotations
@@ -35,9 +38,10 @@ from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.modules import database as db
 from umm.types._base import MatchOp
 from umm.types.builtin import BoolType
+from media.camera.locked import is_locked
 from media.camera.common import (
     fields, INT, CHAR, MT_DATABASE, MT_FILES, FILES_STATUS, FILES_STATE, MT_RECORDER, RECORDING, RECORDED, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
-    META_VIDEO, META_AREA, META_POSITION, META_KB, mp4_time, mp4_shift)
+    META_VIDEO, META_AREA, META_POSITION, META_KB, META_ENCRYPTED, mp4_time, mp4_shift)
 from media.radio.common import META_CAUSE, META_WHY, META_NUMBER
 
 BOOL = BoolType()
@@ -295,9 +299,12 @@ class Recordings:
                      'cause': f.get(('Char', META_CAUSE), ''), 'area': f.get(('Char', META_AREA), ''),
                      'ms': ms if end else None,
                      'kb': end.get(('Int', META_KB)) if end else None,
-                     'why': end.get(('Char', META_WHY), '') if end else ''}
+                     'why': end.get(('Char', META_WHY), '') if end else '',
+                     'encrypted': bool(f.get(('Bool', META_ENCRYPTED)))}
                 if key in out:                     # the one that knows more, or has more of it
+                    encrypted = x['encrypted'] or out[key]['encrypted']
                     x = max(out[key], x, key=lambda x: (x['why'] not in ('', 'lost'), x['ms'] or 0, x['cause'] != ''))
+                    x['encrypted'] = encrypted
                 out[key] = x
         return sorted(out.values(), key=lambda x: (-x['start'], x['key']))[:LISTED]
 
@@ -314,11 +321,12 @@ class Recordings:
             raise NotThere('That recording has been deleted: it was among the oldest.')
         f = min(found, key=position)
         init, video, first = f[('Raw', META_INIT)], f[('Raw', META_VIDEO)], position(f)
-        known = {'init': init, 'mime': f.get(('Char', META_MIME), ''), 'first': first,
+        locked = is_locked(init)
+        known = {'init': init, 'encrypted': locked, 'mime': f.get(('Char', META_MIME), ''), 'first': first,
                  'width': f.get(('Int', META_WIDTH), 0), 'height': f.get(('Int', META_HEIGHT), 0),
                  'start': f.get(('UTime', UTIME_META_START), 0) - first / 1000,
                  'segment': f.get(('Int', META_DURATION), 1000),
-                 'zero': mp4_time(init, video) - first / 1000}    # its 0 on the camera's clock
+                 'zero': 0.0 if locked else mp4_time(init, video) - first / 1000}    # its 0 on the camera's clock
         with self.cond:
             while len(self.open) > 50:
                 self.open.pop(next(iter(self.open)))
@@ -330,15 +338,20 @@ class Recordings:
             self.open.pop(key, None)           # its start may have been deleted since
         known = self.opened(key)
         last = [ends_at(r[-1]) for r in self.ask('segments', *self.of(key), newest=True).values() if r]
-        return {**{k: known[k] for k in ('mime', 'width', 'height', 'first', 'start')},
-                'length': max(last, default=known['first'])}
+        return {**{k: known[k] for k in ('mime', 'width', 'height', 'first', 'start', 'encrypted')},
+                'length': max(last, default=known['first']), 'name': self.file_name(key)}
 
-    def part(self, key: str, start: int) -> bytes:
+    def part(self, key: str, start: int) -> tuple:
         """A few Segments from the one that is showing at start (ms), or, over a
-        gap, from the next there is; b'' at the end."""
+        gap, from the next there is; b'' at the end.  And where they end (ms)."""
         known = self.opened(key)
-        return b''.join(mp4_shift(known['init'], f[('Raw', META_VIDEO)], known['zero'])
-                        for f in self.segments(key, int(start - 1.5 * known['segment'] - 50), start))
+        rows = self.segments(key, int(start - 1.5 * known['segment'] - 50), start)
+        return (b''.join(self.moved(known, f[('Raw', META_VIDEO)], known['zero']) for f in rows),
+                ends_at(rows[-1]) if rows else start)
+
+    @staticmethod
+    def moved(known: dict, video: bytes, seconds: float) -> bytes:
+        return video if known['encrypted'] else mp4_shift(known['init'], video, seconds)
 
     def still(self, key: str, at: int) -> bytes:
         """An MP4 of the Segment at a time (ms), for the recording's picture."""
@@ -350,7 +363,7 @@ class Recordings:
         if not rows:
             raise NotThere('There is no picture there.')
         video = rows[0][('Raw', META_VIDEO)]
-        made = known['init'] + mp4_shift(known['init'], video, mp4_time(known['init'], video))
+        made = known['init'] + self.moved(known, video, mp4_time(known['init'], video))
         with self.cond:
             while len(self.stills) >= STILLS:
                 self.stills.pop(next(iter(self.stills)))
@@ -360,6 +373,9 @@ class Recordings:
     def whole(self, key: str):
         """The recording as an MP4 file, piece by piece."""
         known = self.opened(key)
+        if known['encrypted']:
+            raise NotThere('That recording is encrypted: save it from the Recording Viewer\'s page, '
+                           'which unlocks it.')
         yield known['init']
         zero, after, end = known['zero'] + known['first'] / 1000, -1, known['first']
         while True:

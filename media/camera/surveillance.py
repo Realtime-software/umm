@@ -17,9 +17,10 @@ import threading
 import time
 from typing import List, Optional
 
+from umm.core.messages import Channel
 from umm.core.meta import INT_META_INDEX
 from media.camera.common import (
-    fields, MT_CAMERA, MT_OBSERVER, MT_RECORDER, MT_FILES, CAMERA_STATUS, CAMERA_STATE, label_of,
+    fields, MT_ENCRYPTION, ENC_STATUS, ENC_STATE, MT_CAMERA, MT_OBSERVER, MT_RECORDER, MT_FILES, CAMERA_STATUS, CAMERA_STATE, label_of,
     OBS_STATUS, OBS_STATE, REC_STATUS, REC_STATE, FILES_STATUS, FILES_STATE, META_STATE)
 
 MT_CONTROL = 5516                  # [agent.camera-control]'s; a second one has its own
@@ -27,14 +28,20 @@ FSM_STATUS, FSM_STATE = 103, 104
 WHEN = {'movement': 'when something moves', 'sound': 'when there is a sound'}
 
 
-def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5) -> dict:
-    """The answers of everything that answers within WAIT seconds."""
-    got = {'cameras': {}, 'observer': None, 'recorder': None, 'files': [], 'controls': {}}
-    lock = threading.Lock()
+def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5, there=None) -> dict:
+    """The answers of everything that answers within WAIT seconds.
+
+    It asks on the SERVICE channel, as it is housekeeping.  One from before
+    they listened there is asked again on the app bus: THERE is the mtype of
+    every agent on the router, once for each, and says which did not answer."""
+    got = {'cameras': {}, 'observer': None, 'recorder': None, 'files': [], 'controls': {}, 'encryption': None}
+    lock, answered = threading.Lock(), {}
 
     def heard(put):
         def on(msg):
             f = fields(msg)
+            with lock:
+                answered.setdefault(msg.mtype, set()).add(str(msg.origin))
             try:
                 doc = json.loads(f.get(('JSON', 0)) or '{}')
             except ValueError:
@@ -56,15 +63,24 @@ def ask(agent, controls=(MT_CONTROL,), wait: float = 1.5) -> dict:
             (MT_OBSERVER, OBS_STATUS, OBS_STATE, lambda m, f, d: got.update(
                 observer={'on': f.get(('Char', META_STATE)) != 'off', **d})),
             (MT_RECORDER, REC_STATUS, REC_STATE, lambda m, f, d: got.update(recorder=d)),
-            (MT_FILES, FILES_STATUS, FILES_STATE, lambda m, f, d: got.update(files=[d]))]
+            (MT_FILES, FILES_STATUS, FILES_STATE, lambda m, f, d: got.update(files=[d])),
+            (MT_ENCRYPTION, ENC_STATUS, ENC_STATE, lambda m, f, d: got.update(encryption=d))]
     subs += [(int(mt), FSM_STATUS, FSM_STATE, control) for mt in sorted(set(controls))]
-    regs = [agent.register(mtype=mt, subtype=answer, callback=heard(put))
-            for mt, _, answer, put in subs]
+    service, app = int(Channel.SERVICE), int(Channel.APP)
+    regs = [agent.register(mtype=mt, subtype=answer, callback=heard(put), channel=ch)
+            for mt, _, answer, put in subs for ch in (service, app)]
     try:
         time.sleep(0.2)
         for mt, question, _, _ in subs:
-            agent.send(mt, question, [])
+            agent.send(mt, question, [], channel=service)
         time.sleep(wait)
+        there = list(there or ())
+        with lock:
+            older = [(mt, q) for mt, q, _, _ in subs if len(answered.get(mt, ())) < there.count(mt)]
+        for mt, question in older:
+            agent.send(mt, question, [], channel=app)
+        if older:
+            time.sleep(wait)
     finally:
         for reg in regs:                     # it is asked again and again
             agent.unregister(reg)
@@ -103,9 +119,10 @@ def bridge(agent, mtype: int, wait: float = 1.0) -> Optional[dict]:
             heard.set()
         except Exception:
             pass
-    reg = agent.register(mtype=mtype, subtype=104, callback=on)
+    ch = int(Channel.SERVICE)
+    reg = agent.register(mtype=mtype, subtype=104, callback=on, channel=ch)
     try:
-        agent.send(mtype, 103, [])
+        agent.send(mtype, 103, [], channel=ch)
         heard.wait(wait)
     finally:
         agent.unregister(reg)
@@ -114,7 +131,7 @@ def bridge(agent, mtype: int, wait: float = 1.0) -> Optional[dict]:
 
 def running(agent, wait: float = 2.0) -> list:
     """Every agent on the router: (name, mtype or None)."""
-    from umm.core.messages import Channel, MType, UMMSubType
+    from umm.core.messages import MType, UMMSubType
     from umm.core.tlv import decode_all
     heard, found = threading.Event(), []
 
@@ -137,11 +154,12 @@ def running(agent, wait: float = 2.0) -> list:
     return list(found)
 
 
-def report(got: dict, on: bool = True, database: bool = False, expected=()) -> dict:
+def report(got: dict, on: bool = True, database: bool = False, expected=(), encrypted: bool = False) -> dict:
     """What works and what does not: {'ok', 'cameras': [... each with its
     'problems'], 'problems': [...], 'recordings'}.  DATABASE: a database
     that keeps recordings is running.  EXPECTED: the numbers of the cameras
-    there should be; one that does not answer is among 'cameras', missing."""
+    there should be; one that does not answer is among 'cameras', missing.
+    ENCRYPTED: recordings are to be."""
     obs, rec = got.get('observer'), got.get('recorder')
     problems: List[str] = []
     if obs is None:
@@ -150,6 +168,15 @@ def report(got: dict, on: bool = True, database: bool = False, expected=()) -> d
         problems.append('The Observer is stopped: press Start on its tab.')
     if rec is None:
         problems.append('The CameraRecorder does not answer: nothing can be recorded.')
+    if encrypted:
+        enc = got.get('encryption')
+        if rec is not None and not rec.get('encrypted'):
+            problems.append('Recordings are still being saved without encryption: the CameraRecorder that is running '
+                            'is from before it was added. Turn surveillance off and on again.')
+        elif enc is None:
+            problems.append('Nothing is being saved: recordings are to be encrypted, and RecordingEncryption does not answer.')
+        elif enc.get('note'):
+            problems.append(enc['note'])
     if not got.get('files') and not database:
         problems.append('Nothing is keeping the recordings: RecordingFiles does not answer.')
     controls = [c for c in (got.get('controls') or {}).values() if c]

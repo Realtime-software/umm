@@ -1538,6 +1538,7 @@ CAMERA_MODULE = 'media.camera.camera'
 OBSERVER_MODULE = 'media.camera.observer'
 SURVEILLANCE = 'surveillance'               # the group, the section and the command
 OTHER, OTHER_DOWN = 'surveillance-bridge', 'other-down'      # with a second surveillance computer
+ENCRYPTION = 'recording-encryption'          # started while recordings are to be encrypted
 OTHER_LINK = 5522                           # the bridge's mtype here
 _ADDRESS = re.compile(r'([A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?)(?::(\d{1,5}))?')
 
@@ -1560,7 +1561,25 @@ def _surveillance_agents(cfg: Config, only: List[str], without: List[str]) -> tu
         chosen = chosen + [cfg.agents[n] for n in (OTHER, OTHER_DOWN)
                            if n in cfg.agents and cfg.agents[n] not in chosen]
     leave = {known[n.lower()].name for n in without if n.lower() in known}
-    return [a for a in chosen if a.name not in leave], unknown
+    chosen = [a for a in chosen if a.name not in leave]
+    if _encrypting(cfg) and any(a.name == RECORDER for a in chosen) and cfg.agents[ENCRYPTION] not in chosen:
+        chosen.append(cfg.agents[ENCRYPTION])      # whoever was left out: without it nothing is saved
+    return chosen, unknown
+
+
+RECORDER = 'camera-recorder'
+RECORDING_KEY = Path(__file__).resolve().parent / 'keys' / 'recordings.json'      # media/camera/locked.py's
+
+
+def _encrypting(cfg: Config) -> bool:
+    """Whether recordings made here are to be encrypted (keys/recordings.json)."""
+    if ENCRYPTION not in cfg.agents:
+        return False
+    try:
+        from media.camera import locked
+    except ImportError:
+        return False                               # the example is not here
+    return locked.Watch().on
 
 
 def _lan_needs_terminal(system: str = sys.platform) -> bool:
@@ -3829,7 +3848,7 @@ def _project_venv_python(root: Path) -> str:
 def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
                      debug: bool = False) -> int:
     """runumm surveillance [start [AGENT ...] [without AGENT ...] | stop | status
-    | choose AGENT ... | add DEVICE | remove CAMERA | record CAMERA HOW | forget CAMERA | other [ADDRESS | off] | autostart [on | off]
+    | choose AGENT ... | add DEVICE | remove CAMERA | record CAMERA HOW | forget CAMERA | other [ADDRESS | off] | encrypt [on | off] | autostart [on | off]
     | setup [check] | controls | watch | ask | resume | keep].
     start: UMM if it is not running, this machine's surveillance agents, the
     cameras turned on; then whether it is all working.  It stays on: UMM
@@ -3846,6 +3865,8 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     Surveillance page, the report as a line of JSON again and again.
     other: a second surveillance computer, with cameras of its own, whose
     recordings are kept here too; set up the same on both.
+    encrypt: whether recordings are encrypted from now on, once a password has
+    been chosen in UMM Surveillance.
     ask: for that page, umm_dialog asks whether to turn it off, and the answer
     is a line of JSON.
     autostart: whether it starts when the computer does.  resume: what then
@@ -3857,11 +3878,11 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
     if what == 'remove' and len(rest) == 1 and not cfg.mode_error:
         return _surveillance_remove(cfg, rest[0], debug)
     if what not in ('start', 'stop', 'status', 'choose', 'controls', 'watch', 'record', 'forget',
-                    'autostart', 'resume', 'keep', 'setup', 'other', 'ask') \
-            or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep', 'setup', 'other')) \
+                    'autostart', 'resume', 'keep', 'setup', 'other', 'encrypt', 'ask') \
+            or (rest and what not in ('start', 'choose', 'record', 'forget', 'autostart', 'keep', 'setup', 'other', 'encrypt')) \
             or (what in ('choose', 'record', 'forget') and not rest):
         err("runumm surveillance start [AGENT ...] [without AGENT ...], choose AGENT ..., "
-            "add DEVICE, remove CAMERA, record CAMERA HOW, forget CAMERA, other ADDRESS or off, autostart on or off, stop, status or open")
+            "add DEVICE, remove CAMERA, record CAMERA HOW, forget CAMERA, other ADDRESS or off, encrypt on or off, autostart on or off, stop, status or open")
         return 2
     if cfg.mode_error:
         err(cfg.mode_error)
@@ -3878,6 +3899,8 @@ def cmd_surveillance(cfg: Config, words: List[str], as_json: bool = False,
         return _surveillance_setup(cfg, rest, as_json)
     if what == 'other':
         return _surveillance_other(cfg, rest, debug)
+    if what == 'encrypt':
+        return _surveillance_encrypt(cfg, rest, debug)
     if what == 'keep':
         return _surveillance_keep(cfg, resume=rest == ['resume'])
     if what == 'resume':
@@ -4051,6 +4074,65 @@ def _surveillance_other(cfg: Config, words: List[str], debug: bool = False) -> i
         ok(f"It answers{', with ' + _cameras_said(look['cameras']) if look['cameras'] else ', with no camera on it yet'}")
     info("Do the same on that computer, with this one's address, for it to keep this one's recordings")
     return 0
+
+
+def _surveillance_encrypt(cfg: Config, words: List[str], debug: bool = False) -> int:
+    """runumm surveillance encrypt [on | off]: whether what is recorded from
+    now on is encrypted.  The password is chosen in UMM Surveillance: it is
+    never given to runumm."""
+    from media.camera import locked
+    try:
+        doc = locked.load()
+    except (OSError, ValueError) as exc:
+        err(f"{locked.key_file()} cannot be read, so nothing is being recorded: {exc}")
+        return 1
+    if not words:
+        info('Recordings are encrypted' if doc and doc['on'] else 'Recordings are not encrypted')
+        return 0
+    if len(words) > 1 or words[0].lower() not in ('on', 'off'):
+        err("runumm surveillance encrypt on, or off")
+        return 2
+    want = words[0].lower() == 'on'
+    if not router_here(cfg):
+        err(f"This computer is joined to the one at {cfg.router}, which records: do this there")
+        return 1
+    if want and not doc:
+        err("Choose a password first: in UMM Surveillance, under Encrypt the recordings")
+        return 1
+    if want and ENCRYPTION not in cfg.agents:
+        err(f"umm.conf has no [agent.{ENCRYPTION}]")
+        return 1
+    pm = ProcessManager(cfg, debug=debug)
+    if want:
+        try:
+            locked.aes(bytes(32), bytes(16))
+        except OSError as exc:
+            err(f"This computer cannot encrypt: {exc}")
+            return 1
+        # first the agent, so that nothing is lost in between
+        if cfg.surveillance_on and pm.check_router() and cfg.agents[ENCRYPTION].status() != 'running':
+            pm.start(cfg.agents[ENCRYPTION], wait=2.0)
+    if doc:
+        locked.turn(want)
+    cfg = _read_again(cfg)
+    _reload_settings(cfg)
+    if not want and ENCRYPTION in cfg.agents and cfg.agents[ENCRYPTION].status() == 'running':
+        time.sleep(3)                              # what it has is saved first
+        pm.stop(cfg.agents[ENCRYPTION])
+        cfg.agents[ENCRYPTION].forget_exit()
+    ok('Recordings are encrypted from now on. Those made before stay as they are' if want else
+       'Recordings are not encrypted from now on. Those that are stay so, and still need the password')
+    return 0
+
+
+def _encryption_report(cfg: Config) -> dict:
+    """What the Surveillance page says about it; no part of the key."""
+    from media.camera import locked
+    w = locked.Watch()
+    doc = w.look() or {}
+    return {'on': w.on, 'chosen': bool(doc), 'open': cfg.mode == 'open', 'made': doc.get('made'), 'wrong': w.wrong,
+            'here': router_here(cfg) and ENCRYPTION in cfg.agents
+            and any(a.name == RECORDER and a.surveillance for a in cfg.agents.values())}
 
 
 def _cameras_said(numbers) -> str:
@@ -4624,8 +4706,9 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
             names = S.running(agent)
             controls = {a.agent_type for a in _controls(cfg).values() if a.agent_type}
             controls |= {mt for n, mt in names if n.startswith('CameraControl') and mt}
-            rep = S.report(S.ask(agent, controls or (S.MT_CONTROL,)), cfg.surveillance_on,
-                           any(n.startswith('CameraDatabase') for n, _ in names), cfg.cameras_expected)
+            rep = S.report(S.ask(agent, controls or (S.MT_CONTROL,), there=[mt for _, mt in names]), cfg.surveillance_on,
+                           any(n.startswith('CameraDatabase') for n, _ in names), cfg.cameras_expected,
+                           router_here(cfg) and _encrypting(cfg))
             sets = cfg.surveillance_on and _starts_recordings(cfg)
             for c in rep['cameras']:                  # for its tab: several are the same program
                 c['control_name'] = next((n for n, mt in names if mt and mt == c['control']), None)
@@ -4664,6 +4747,7 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
     from umm.tools import autostart
     note = _keeper_note(cfg)
     rep['autostart'] = autostart.state(UMM_ROOT)
+    rep['encrypted'] = _encryption_report(cfg)
     rep['resuming'] = note.get('state') if note.get('state') in ('starting', 'waiting') \
         and time.time() - note['at'] < 150 else None
     if not cfg.surveillance_on and len(down) == len(ours) and not rep['cameras']:
@@ -4771,7 +4855,7 @@ def _surveillance_keep(cfg: Config, resume: bool = False, every: float = 10) -> 
     ours = lambda: [a for a in cfg.agents.values() if a.surveillance]                       # noqa: E731
     # some disks (HFS+) keep the time to the second only
     stamp = lambda: [(p.stat().st_mtime_ns, p.stat().st_size) if p.exists() else 0           # noqa: E731
-                     for p in (cfg.config_files[0], _local_path(cfg))]
+                     for p in (cfg.config_files[0], _local_path(cfg), RECORDING_KEY)]
     try:
         held = awake.hold()
         say(f"keeping this computer awake ({', '.join(held)})" if held
@@ -4845,7 +4929,7 @@ def _tell_back(cfg: Config, off_since: float, say, waits=(0, 60, 120, 300, 600, 
     try:
         if not agent.connect():
             return
-        doc = S.ask(agent, (down.agent_type,)).get('controls', {}).get(str(down.agent_type)) or {}
+        doc = S.ask(agent, (down.agent_type,), there=[mt for _, mt in S.running(agent)]).get('controls', {}).get(str(down.agent_type)) or {}
         if S._setting(doc, 'tell') not in ('message', 'both'):
             return
         who, sent = S._setting(doc, 'who') or 'me', threading.Event()
@@ -5094,7 +5178,7 @@ def _surveillance_watch(cfg: Config, every: float = 2.0) -> int:
             os._exit(0)
     threading.Thread(target=gone, daemon=True).start()
     stamp = lambda: [p.stat().st_mtime_ns if p.exists() else 0             # noqa: E731
-                     for p in (cfg.config_files[0], _local_path(cfg))]
+                     for p in (cfg.config_files[0], _local_path(cfg), RECORDING_KEY)]
     read, agent, failed = stamp(), None, 0
     while True:
         try:
@@ -6716,7 +6800,9 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
         head("Launchers")
         files = [UMM_ROOT / 'runumm', UMM_ROOT / 'umm_manager' / 'umm-manager',
                  UMM_ROOT / 'UMM Manager for Linux and Pi',
-                 UMM_ROOT / 'UMM Manager for Mac.app' / 'Contents' / 'MacOS' / 'UMM Manager'] \
+                 UMM_ROOT / 'UMM Manager for Mac.app' / 'Contents' / 'MacOS' / 'UMM Manager',
+                 UMM_ROOT / 'UMM Player for Linux and Pi',
+                 UMM_ROOT / 'UMM Player for Mac.app' / 'Contents' / 'MacOS' / 'UMM Player'] \
             + sorted((UMM_ROOT / 'bin').glob('*')) + sorted(UMM_ROOT.glob('umm-*/**/*.sh'))
         fixed = []
         for f in files:
@@ -6756,6 +6842,11 @@ def cmd_setup(cfg: Config, target: Optional[str], extra: List[str]) -> int:
                 ok(f"Cleared the download's quarantine mark from {app.name}")
             else:
                 warn(f"Could not clear the quarantine mark from {app.name}")
+        # and recordings (.ummv) open in UMM Player without it having been opened
+        player, register = UMM_ROOT / 'UMM Player for Mac.app', Path(
+            '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister')
+        if sys.platform == 'darwin' and not check and player.is_dir() and register.exists():
+            subprocess.run([str(register), '-f', str(player)], capture_output=True)
 
     # 2b  System packages (Linux): all that needs sudo, so one password does
     # it: venv support where Python packages have to go into a .venv, the

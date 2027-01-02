@@ -23,6 +23,9 @@ Receives:
     102  Stop       [Int[index] camera: default every camera]
     103  Settings   [Int[pre] 5: the seconds of each camera it holds, 0 to 60]
                     [Int[minutes] 10: a longer recording goes on as another]
+                    [Bool[encrypted]: recordings are to be encrypted.  Only for
+                    a recorder on another computer than the key: one beside it
+                    sees that for itself (media/camera/locked.py)]
     104  RecorderStatus       the answer is RecorderState
 Sends:
     105  RecorderState  Char[state] ready or recording, JSON
@@ -34,6 +37,9 @@ Sends:
                     recording, Int[duration-ms], UTime[start], Int[width],
                     Int[height], Char[mime], Raw[init], Raw[video], as the
                     camera sent them (media/camera/common.py)
+    109  ToEncrypt  the same, in place of 108, when recordings are to be
+                    encrypted.  Nobody saves it: the encryption agent
+                    (encryption.py) sends the 108, encrypted
 
 Int[number] is the time a recording began, in seconds since 1970, so that no
 two of a camera's are the same, even when the recorder has been restarted.
@@ -67,20 +73,23 @@ from umm.capability import register_capability_handler
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from umm.core.tlv import decode_all
 from umm.modules import database as db
-from umm.types.builtin import JsonType
+from umm.types.builtin import BoolType, JsonType
 from media.radio.common import META_CAUSE, META_WHY, META_PRE, META_MINUTES, META_NUMBER
+from media.camera import locked
 from media.camera.common import (
     fields, Outbox, INT, CHAR, RAW, UTIME, segment_from, MT_CAMERA, SEGMENT, CAMERA_STATUS,
     CAMERA_STATE, META_STATE, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
     META_VIDEO, META_AREA, META_POSITION, META_KB, MT_RECORDER, MT_DATABASE, RECORD, REC_STOP,
-    REC_SETTINGS, REC_STATUS, REC_STATE, RECORDING, RECORDED, REC_SEGMENT)
+    REC_SETTINGS, REC_STATUS, REC_STATE, RECORDING, RECORDED, REC_SEGMENT, TO_ENCRYPT, META_ENCRYPTED)
 
-JSON = JsonType()
+JSON, BOOL = JsonType(), BoolType()
 LOST_AFTER = 10.0      # seconds without a Segment: the camera is lost
 STOP_WAIT  = 3.0       # seconds a Stop waits for the Segment it came in the middle of
 ASK_EVERY  = 4.0       # seconds between asking whether a recording is being saved
 NOT_SAVED  = ('Recordings are not being saved: start the recording-files agent (group '
               'recording), or its bridge if it is on another machine')
+NOT_ENCRYPTED = ('Recordings are not being saved: they are to be encrypted, and the '
+                 'recording-encryption agent or the recording-files agent is not running')
 
 
 class Camera:
@@ -103,6 +112,8 @@ class Recorder:
     def __init__(self, agent, mtype: int, quiet: bool = False) -> None:
         self.agent, self.mtype, self.quiet = agent, mtype, quiet
         self.settings = {'pre': 5, 'minutes': 10}
+        self.told = False              # to encrypt, by a message
+        self.key = locked.Watch()
         self.cameras = {}
         self.lock = threading.RLock()
         self.outbox = Outbox(agent, self.say)
@@ -115,6 +126,12 @@ class Recorder:
 
     def send(self, subtype: int, tlvs: list, channel: int = 1) -> None:
         self.outbox.send(mtype=self.mtype, subtype=subtype, tlvs=tlvs, channel=channel)
+
+    @property
+    def encrypted(self) -> bool:
+        """Whether recordings are to be encrypted.  Once the key's file says so,
+        no message can say otherwise."""
+        return self.told or self.key.on
 
     def camera(self, number: int) -> Camera:
         return self.cameras.setdefault(number, Camera(number))
@@ -142,6 +159,8 @@ class Recorder:
             if cam.rec and s['end'] - cam.rec['start'] > 60 * self.settings['minutes']:
                 self.finish(cam, 'long')
                 cam.want.update(since=s['start'], pre=0)
+            if cam.rec and cam.rec['encrypted'] != self.encrypted:
+                self.finish(cam, 'changed')    # one recording is all encrypted, or not at all
             if cam.rec:
                 self.save(cam, s)
             elif cam.want:
@@ -237,7 +256,7 @@ class Recorder:
         start = first[0]['start']
         cam.last = max(cam.last + 1, int(start))
         cam.rec = {'number': cam.last, 'start': start, 'end': start, 'bytes': 0,
-                   'cause': w['cause'], 'area': w['area'], 'saved': False,
+                   'cause': w['cause'], 'area': w['area'], 'saved': False, 'encrypted': self.encrypted,
                    'ask': time.time() + 1.0, 'asked': 0}
         self.say(f"camera {cam.number}: recording {cam.last} ({w['cause']})")
         self.announce(cam)
@@ -260,7 +279,7 @@ class Recorder:
         rec = cam.rec
         rec['end'] = s['end']
         rec['bytes'] += len(s['video'])
-        self.send(REC_SEGMENT, self.about(cam) + [
+        self.send(TO_ENCRYPT if rec['encrypted'] else REC_SEGMENT, self.about(cam) + [
             INT.make_tlv(round(1000 * (s['start'] - rec['start'])), meta=META_POSITION),
             INT.make_tlv(s['duration_ms'], meta=META_DURATION),
             UTIME.make_tlv(s['start'], meta=UTIME_META_START),
@@ -316,8 +335,9 @@ class Recorder:
     def ask(self, cam: Camera) -> None:
         rec = cam.rec
         if rec['asked']:                       # no answer, or it was not there
-            if self.note != NOT_SAVED:
-                self.note = NOT_SAVED
+            note = NOT_ENCRYPTED if rec['encrypted'] else NOT_SAVED
+            if self.note != note:
+                self.note = note
                 self.say(self.note)
                 self.send_state()
             self.announce(cam)                 # for one that has started since
@@ -334,7 +354,7 @@ class Recorder:
                 if cam.rec and cam.rec['asked'] and cam.rec['asked'] == f.get(('Int', db.META_REQUEST)) \
                         and f.get(('Int', db.META_ROWS), 0) > 0:
                     cam.rec['saved'] = True
-                    if self.note == NOT_SAVED:
+                    if self.note in (NOT_SAVED, NOT_ENCRYPTED):
                         self.note = ''
                     self.send_state()
 
@@ -360,6 +380,7 @@ class Recorder:
                 self.note = 'Int[minutes] must be 1 to 60'
             else:
                 self.settings, self.note = new, ''
+                self.told = bool(f.get(('Bool', META_ENCRYPTED), self.told))
             self.send_state()
 
     def send_state(self, channel: int = 1) -> None:
@@ -371,7 +392,7 @@ class Recorder:
                          'seconds': round(c.rec['end'] - c.rec['start'], 1),
                          'kb': round(c.rec['bytes'] / 1000)} if c.rec else {})}
                     for c in sorted(self.cameras.values(), key=lambda c: c.number)]
-            doc = {'settings': self.settings, 'cameras': cams, 'note': self.note}
+            doc = {'settings': self.settings, 'cameras': cams, 'note': self.note, 'encrypted': self.encrypted}
         busy = any(c['state'] == 'recording' for c in cams)
         self.send(REC_STATE, [CHAR.make_tlv('recording' if busy else 'ready', meta=META_STATE),
                               JSON.make_tlv(json.dumps(doc))], channel)
@@ -415,12 +436,14 @@ def capability(mtype: int, name: str):
                               maximum=60),
                             T(2, 'Int', 'A longer recording goes on as another.', unit='min',
                               meta=META_MINUTES, required=False, default='10', minimum=1,
-                              maximum=60)]),
+                              maximum=60),
+                            T(BOOL.TYPE_ID, 'Bool', 'Encrypt recordings (only when the key is on another '
+                                                    'computer).', meta=META_ENCRYPTED, required=False)]),
             SubtypeSpec(REC_STATUS, 'RecorderStatus', 'Ask what it is doing.', 'in',
                         response_subtype=REC_STATE),
             SubtypeSpec(REC_STATE, 'RecorderState', 'What it is doing, on every change.', 'out',
                         output_tlvs=[T(8, 'Char', 'ready or recording.', meta=META_STATE),
-                                     T(18, 'JSON', 'settings, cameras, note.')]),
+                                     T(18, 'JSON', 'settings, cameras, note, encrypted.')]),
             SubtypeSpec(RECORDING, 'Recording', 'A recording has started.', 'out',
                         output_tlvs=[camera('The camera.', True), number, start, cause, area]),
             SubtypeSpec(RECORDED, 'Recorded', 'A recording has ended.', 'out', output_tlvs=[
@@ -437,6 +460,9 @@ def capability(mtype: int, name: str):
                             T(8, 'Char', 'The codec for a browser.', meta=META_MIME),
                             T(1, 'Raw', 'The MP4\'s start-up part.', meta=META_INIT),
                             T(1, 'Raw', 'The video, and its sound.', meta=META_VIDEO)]),
+            SubtypeSpec(TO_ENCRYPT, 'ToEncrypt', 'A Segment, when recordings are to be encrypted: the '
+                        'encryption agent sends it on, encrypted, to be saved.', 'out',
+                        output_tlvs=[camera('The camera.', True), number]),
         ])
 
 
@@ -471,9 +497,9 @@ def main() -> None:
     agent.register(mtype=MT_DATABASE, subtype=db.ST_RECORD_ERROR, callback=rec.on_database_error)
     for sub, cb in ((RECORD, lambda m: rec.record(fields(m))),
                     (REC_STOP, lambda m: rec.stop(fields(m))),
-                    (REC_SETTINGS, rec.on_settings),
-                    (REC_STATUS, lambda m: rec.send_state(reply_channel(m, 1)))):
+                    (REC_SETTINGS, rec.on_settings)):
         agent.register(mtype=args.type, subtype=sub, callback=cb)
+    agent.register_request(args.type, REC_STATUS, lambda m: rec.send_state(reply_channel(m, 1)))
     agent.send(MT_CAMERA, CAMERA_STATUS)       # which cameras are there already
 
     def ticker():

@@ -47,6 +47,7 @@ MT_DATABASE = 5515           # what is asked of whoever keeps the recordings, an
 MT_REC_VIEWER = 5518         # recording_viewer.py's own
 MT_OTHER     = 5522           # SurveillanceBridge: the bridge to the other computer, if there is one
 MT_FILES    = 5517           # files.py's own (5516 is camera_control.fsm's)
+MT_ENCRYPTION = 5525         # encryption.py
 
 FRAME         = 101
 START         = 102
@@ -87,11 +88,16 @@ REC_STATE     = 105
 RECORDING     = 106
 RECORDED      = 107
 REC_SEGMENT   = 108
+TO_ENCRYPT    = 109          # a Segment for the encryption agent, which sends the 108
 
 # RecordingFiles (5517)
 FILES_SETTINGS = 101
 FILES_STATUS   = 102
 FILES_STATE    = 103
+
+# RecordingEncryption (5525)
+ENC_STATUS     = 101
+ENC_STATE      = 102
 
 # Application meta words (named in media/camera/camera.conf [meta] and
 # project.conf).  Int[seq], Int[duration-ms], Char[codec], Char[state] and
@@ -126,6 +132,7 @@ META_POSITION  = 1209   # Int: how far into the recording
 META_KB        = 1219   # Int: its size, in thousands of bytes
 META_GB        = 1220   # Int: how much to keep, in thousands of millions of bytes
 META_ALWAYS_GB = 1221   # Int: the same, for cameras that are always recorded
+META_ENCRYPTED = 1222   # Bool: recordings are, or are to be, encrypted
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,

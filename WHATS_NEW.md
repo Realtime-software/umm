@@ -12,6 +12,21 @@ UMM Manager Guide, section 1.4, has the details.
 
 ## Next release
 
+- Encrypted recordings. Tick Encrypt the recordings, in UMM Surveillance, and
+  choose a password: what is recorded from then on is encrypted before it
+  reaches the disk, here and on a second surveillance computer, so a stolen
+  computer or disk can't be used to watch it. You are asked for the password
+  when you play one. Save still makes an ordinary video, and a page beside the
+  recordings opens them in any browser without UMM. Write down the recovery
+  key it shows you: without that and the password, nobody can open them. It is
+  off until you turn it on. Update both computers first if you have two, and
+  copy the keys folder when you move to another release.
+- UMM Player opens encrypted recordings without UMM running: double-click a
+  .ummv file on a Mac, or on Linux and a Raspberry Pi once UMM Surveillance
+  has been opened there.  It lists a whole folder or USB stick by day, asks
+  for the password once, and saves several as ordinary videos.  The Mac app
+  can be copied to a Mac without UMM.  Elsewhere, the page beside the
+  recordings is the same player, in a browser.
 - A protected channel, number 9. Until now anybody could listen to any
   message: [permissions] says who may send, not who may hear. On channel 9
   only the identities you list may send or listen:
@@ -56,13 +71,23 @@ UMM Manager Guide, section 1.4, has the details.
   camera's video. The fault is in the Pi's hardware video decoder, so they now
   use the software one. If a window's page ever stops on Linux, it is loaded
   again by itself.
+- Fixed: on a Raspberry Pi, the recordings page kept a whole processor core
+  busy for as long as it was open, just to show its still pictures, so the
+  window was slow to answer. It now rests once they are drawn, a recording
+  you press Play on starts in about two seconds rather than eight, and nothing
+  behind the password box slows your typing.
 - Fixed: after you had changed between cameras about six times, the Camera
   Viewer could stop until its page was opened again.
 - Security fix: an agent attached with PERM_KEEP_CONN has its place, and the
   messages it missed, kept for it while it is away. Another agent using the
   same name could take that place, and with it the identity and tier of the
   first. Now only the same identity gets it back.
-
+- The parser shows every message on one line: a line break inside a text is
+  shown as \n. The bridge's, the relays' and the router's status messages no
+  longer have any.
+- UMM Surveillance asks its agents how they are on the Service channel (8), so
+  the parser no longer shows it, unless you start it with --show-service. An
+  agent from an earlier UMM is still asked on the app bus.
 
 ## 1.10.0 - 2 January 2027
 

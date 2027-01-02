@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>UMM Player</title>
+<!-- Plays recordings, encrypted or not.  One page, three ways: a file beside the
+     recordings, opened in any browser; inside UMM Player for Mac.app; and in
+     UMM Player's window on Linux (player.py).  The last two are its "host", which
+     gives it files and puts saved ones on the disk. -->
+<style>
+ :root{--bg:#f4f5f7;--fg:#1d2330;--dim:#5b6475;--line:#cfd4de;--link:#2b5fd9;--bad:#a3271d;--ctl:#fff;--pick:#dfe8fb}
+ @media (prefers-color-scheme:dark){:root{--bg:#14171d;--fg:#e3e6ec;--dim:#98a1b3;--line:#363d4b;--link:#7aa2ff;--bad:#ff9a8f;--ctl:#1f242e;--pick:#26344f}}
+ *{box-sizing:border-box} html,body{height:100%} body{font:15px/1.45 system-ui,-apple-system,sans-serif;margin:0;background:var(--bg);color:var(--fg);display:flex;flex-direction:column}
+ [hidden]{display:none!important} h1{font-size:1.15rem;margin:0 auto 0 0} p{margin:0 0 .8rem} .dim{color:var(--dim);font-size:.9rem} .bad{color:var(--bad)}
+ button,input[type=password]{font:inherit;color:inherit;background:var(--ctl);border:1px solid var(--line);border-radius:6px;padding:.3rem .75rem} button{cursor:pointer} button:disabled{opacity:.45;cursor:default}
+ button.p{background:var(--link);border-color:var(--link);color:#fff} @media (prefers-color-scheme:dark){button.p{color:#0d1626}}
+ :focus-visible{outline:2px solid var(--link);outline-offset:2px}
+ header{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.6rem .9rem;border-bottom:1px solid var(--line)}
+ main{flex:1;min-height:0;display:grid;grid-template-columns:19rem minmax(0,1fr)} body.one main{grid-template-columns:minmax(0,1fr)} body.one #side{display:none}
+ #side{display:flex;flex-direction:column;min-height:0;border-right:1px solid var(--line)} #list{flex:1;overflow:auto;padding:.3rem .5rem 1rem}
+ #list h2{font-size:.85rem;color:var(--dim);font-weight:600;margin:.8rem .3rem .2rem}
+ .row{display:flex;align-items:flex-start;gap:.5rem;border-radius:6px;padding:.3rem .4rem} .row.on{background:var(--pick)} .row input{margin:.3rem 0 0;flex:none}
+ .row button{flex:1;min-width:0;text-align:left;background:none;border:0;padding:0;border-radius:3px} .row small{display:block;color:var(--dim);overflow-wrap:anywhere}
+ #many{border-top:1px solid var(--line);padding:.5rem .7rem;display:flex;flex-wrap:wrap;gap:.5rem;align-items:center}
+ #right{display:flex;flex-direction:column;min-height:0;min-width:0;padding:.8rem} #stage{flex:1;min-height:12rem;display:flex;align-items:center;justify-content:center;background:#0b0e13;color:#d5dae4;border-radius:8px;overflow:hidden}
+ #stage video{width:100%;height:100%;object-fit:contain} #stage .in{max-width:30rem;padding:1.2rem;text-align:center} #stage .dim{color:#a3acbd}
+ #ask{text-align:left} #ask label{display:block;font-weight:600;margin:0 0 .3rem} #ask input{width:100%;color:#e3e6ec;background:#1f242e;border-color:#4a5468} #ask .bad{color:#ff9a8f} #askSay{min-height:1.4em;margin:.5rem 0}
+ #foot{display:flex;flex-wrap:wrap;gap:.4rem .7rem;align-items:center;padding-top:.6rem} #cap{flex:1 1 14rem;min-width:0} #cap b{display:block;overflow-wrap:anywhere} #foot label{color:var(--dim)}
+ #say{min-height:1.4em;padding-top:.3rem} body.drop #stage{outline:3px dashed var(--link);outline-offset:-8px}
+ @media (max-width:44rem){main{grid-template-columns:minmax(0,1fr);grid-template-rows:auto minmax(8rem,38%)} #side{order:2;border-right:0;border-top:1px solid var(--line)}}
+</style></head><body class="one">
+<header><h1>UMM Player</h1><button id="lock" hidden title="Forget the password">Lock</button><button id="openDir">Open a folder&hellip;</button><button id="open">Open recordings&hellip;</button></header>
+<input type="file" id="files" accept=".ummv,.mp4" multiple hidden><input type="file" id="dir" webkitdirectory hidden>
+<main>
+ <div id="side"><div id="list"></div><div id="many"><label><input type="checkbox" id="all"> All</label><button id="saveMany" disabled>Save the ticked ones&hellip;</button></div></div>
+ <div id="right">
+  <div id="stage">
+   <div class="in" id="none"><p>Open recordings made by UMM Surveillance, or a whole folder of them. You can also drop them here.</p>
+    <p class="dim">Encrypted ones (.ummv) need the password that was in use when they were made, or its recovery key. Everything happens on this computer: nothing is sent anywhere.</p></div>
+   <div class="in" id="wait" hidden></div>
+   <form class="in" id="ask" hidden><p id="askOf"></p><label for="word">The password, or the recovery key</label><input type="password" id="word" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p id="askSay" role="status"></p><button class="p" id="askGo">Unlock</button></form>
+   <video id="video" controls playsinline hidden></video>
+  </div>
+  <div id="foot" hidden><div id="cap" aria-live="polite"><b></b><span class="dim"></span></div><label id="goOn"><input type="checkbox" id="next" checked> Go on to the next</label><button id="before">Previous</button><button id="after">Next</button><button id="save" title="The saved video is not encrypted: anyone who has it can play it">Save as an ordinary video&hellip;</button></div>
+  <div id="say" role="status"></div>
+ </div>
+</main>
+<script>/*host*/</script>
+<script>/*unlock.js*/</script>
+<script>
+const $ = id => document.getElementById(id), video = $('video'), HOST = window.ummHost || null;
+const say = (t, bad) => { $('say').textContent = t; $('say').className = bad ? 'bad' : 'dim'; };
+
+// ── the host, if there is one ───────────────────────────────────────────────
+let asked = 0; const waiting = new Map();
+window.ummReply = (id, value) => { const ok = waiting.get(id); waiting.delete(id); if (ok) ok(value); };
+function host(what, more) {
+  const d = Object.assign({what}, more);
+  if (HOST.kind === 'mac') return new Promise(ok => { d.id = ++asked; waiting.set(d.id, ok); webkit.messageHandlers.umm.postMessage(d); });
+  return fetch('/do', {method: 'POST', headers: {'X-UMM-Token': HOST.token, 'Content-Type': 'application/json'}, body: JSON.stringify(d)}).then(r => r.json());
+}
+
+// ── the recordings ──────────────────────────────────────────────────────────
+// each: {id, name, folder, when (ms) or null, camera, why, locked, first, bytes(upTo)}
+let items = [], cur = null, turn = 0, shown = null, made = 0;       // shown: {item, blob, url}
+const unlocked = new Map();                                             // what has been unlocked, by the key's id; in memory only
+const bytesOf = blob => new Response(blob).arrayBuffer().then(b => new Uint8Array(b));
+const ofFile = f => ({name: f.name, folder: (f.webkitRelativePath || '').split('/').slice(0, -1).join('/'), time: f.lastModified, same: [f.webkitRelativePath || f.name, f.size, f.lastModified].join('|'),
+  bytes: n => bytesOf(n ? f.slice(0, n) : f)});
+const ofHost = f => ({name: f.name, folder: f.folder, time: f.time, same: f.path,
+  bytes: async n => { const r = await fetch(f.url + (n ? (f.url.indexOf('?') < 0 ? '?' : '&') + 'first=' + n : '')); if (!r.ok) throw new Error('It could not be read.'); return new Uint8Array(await r.arrayBuffer()); }});
+
+async function look(x) {                             // what it says about itself
+  x.id = ++made; x.locked = /\.ummv$/i.test(x.name);
+  const m = x.name.match(/^camera-(\d+) (?:(\d{4}-\d\d-\d\d) )?(\d\d)-(\d\d)-(\d\d) (.*)\.(?:ummv|mp4)$/i), day = m && (m[2] || (x.folder.match(/(\d{4}-\d\d-\d\d)$/) || [])[1]);
+  x.when = null; x.camera = m ? +m[1] : null; x.why = m ? m[6] : '';
+  if (m && day) { const d = day.split('-'); x.when = new Date(+d[0], d[1] - 1, +d[2], +m[3], +m[4], +m[5]).getTime(); }
+  if (x.locked) try {
+    x.first = UMMLock.pieces(await x.bytes(65536)).find(p => p.what === 'I') || UMMLock.pieces(await x.bytes(4194304)).find(p => p.what === 'I');
+    if (!x.first || !x.first.key) throw new Error('That is not an encrypted recording.');
+    x.camera = x.first.camera; if (x.when === null && x.first.number > 1e9 && x.first.number < 1e11) x.when = x.first.number * 1000;
+  } catch (e) { x.wrong = e.message; }
+  return x;
+}
+async function add(found, folder) {
+  const have = new Set(items.map(x => x.same)), fresh = found.filter(f => /\.(ummv|mp4)$/i.test(f.name) && !/^\._/.test(f.name) && !have.has(f.same));
+  if (!fresh.length) {
+    const was = found.length && items.find(x => x.same === found[0].same);
+    return was ? pick(was) : say(folder ? 'There are no recordings in that folder.' : 'That is not a recording made by UMM.', true);
+  }
+  say(fresh.length > 20 ? 'Looking at ' + fresh.length + ' recordings\u2026' : '');
+  for (let i = 0; i < fresh.length; i += 8) await Promise.all(fresh.slice(i, i + 8).map(look));
+  items = items.concat(fresh).sort((a, b) => (a.when || a.time) - (b.when || b.time) || a.id - b.id);
+  say(''); list();
+  pick(folder && !cur ? items[0] : folder ? cur : fresh[0]);
+}
+
+const dayName = t => { const d = new Date(t), n = new Date(), day = x => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime(), ago = Math.round((day(n) - day(d)) / 864e5);
+  return ago === 0 ? 'Today' : ago === 1 ? 'Yesterday' : d.toLocaleDateString(undefined, {weekday: 'long', day: 'numeric', month: 'long', year: d.getFullYear() === n.getFullYear() ? undefined : 'numeric'}); };
+const clock = t => new Date(t).toLocaleTimeString(), cap = t => t.charAt(0).toUpperCase() + t.slice(1);
+const title = x => x.when === null ? x.name : clock(x.when) + (x.camera === null ? '' : ' \u00b7 Camera ' + x.camera);
+const shut = x => x.locked && x.first && !unlocked.has(x.first.id);
+
+function list() {
+  const box = $('list'), ticked = new Set(Array.from(box.querySelectorAll('input:checked'), i => +i.value)); box.textContent = ''; let day = null;
+  document.body.classList.toggle('one', items.length < 2);
+  for (const x of items) {
+    const d = x.when === null ? 'Other videos' : dayName(x.when);
+    if (d !== day) { const h = document.createElement('h2'); h.textContent = day = d; box.append(h); }
+    const row = document.createElement('div'), tick = document.createElement('input'), b = document.createElement('button'), s = document.createElement('small');
+    row.className = 'row' + (x === cur ? ' on' : ''); tick.type = 'checkbox'; tick.value = x.id; tick.checked = ticked.has(x.id); tick.setAttribute('aria-label', 'Tick ' + title(x)); tick.onchange = ticks;
+    b.textContent = title(x); s.textContent = [cap(x.why), x.wrong ? 'cannot be opened' : shut(x) ? 'locked' : ''].filter(Boolean).join(' \u00b7 '); b.append(s); if (x === cur) b.setAttribute('aria-current', 'true');
+    b.onclick = () => pick(x); row.append(tick, b); box.append(row);
+  }
+  ticks();
+}
+const tickedOnes = () => { const on = new Set(Array.from($('list').querySelectorAll('input:checked'), i => +i.value)); return items.filter(x => on.has(x.id)); };
+function ticks() { const n = tickedOnes().length; $('saveMany').disabled = !n || saving; $('saveMany').textContent = n ? 'Save the ' + n + ' ticked\u2026' : 'Save the ticked ones\u2026'; $('all').checked = n > 0 && n === items.length; }
+$('all').onchange = () => { for (const i of $('list').querySelectorAll('input')) i.checked = $('all').checked; ticks(); };
+
+// ── one in the window ───────────────────────────────────────────────────────
+function show(id) { for (const k of ['none', 'wait', 'ask', 'video']) $(k).hidden = k !== id; }
+function drop() { video.pause(); video.removeAttribute('src'); video.load(); if (shown) URL.revokeObjectURL(shown.url); shown = null; }
+async function pick(x) {
+  const g = ++turn; cur = x; drop(); say(''); $('foot').hidden = false;
+  const i = items.indexOf(x); $('before').disabled = i <= 0; $('after').disabled = i >= items.length - 1; for (const k of ['before', 'after', 'goOn']) $(k).hidden = items.length < 2;
+  $('cap').firstChild.textContent = (x.when === null ? '' : dayName(x.when) + ', ') + title(x); $('cap').lastChild.textContent = [cap(x.why), x.locked && !x.wrong ? 'encrypted' : ''].filter(Boolean).join(' \u00b7 ');
+  $('save').hidden = !x.locked; list(); const on = $('list').querySelector('.on'); if (on && on.scrollIntoView) on.scrollIntoView({block: 'nearest'});
+  if (x.wrong) { $('wait').textContent = x.wrong; return show('wait'); }
+  if (shut(x)) {
+    $('askOf').textContent = 'This recording is encrypted' + (x.first.key.node ? ', with the password chosen on ' + x.first.key.node : '') + '.'; $('askSay').textContent = ''; $('askSay').className = '';
+    show('ask'); $('word').focus(); return;
+  }
+  $('wait').textContent = 'Opening it\u2026'; show('wait');
+  try {
+    const got = await plain(x); if (g !== turn) return;
+    shown = {item: x, blob: got.blob, url: URL.createObjectURL(got.blob)}; video.src = shown.url; show('video');
+    if (got.bad) say(got.bad + (got.bad === 1 ? ' part of it is' : ' parts of it are') + ' damaged, or changed since it was made, and left out.', true); else if (x.locked) say('It has not been changed since it was made.');
+    const p = video.play(); if (p) p.catch(() => {});
+  } catch (e) { if (g === turn) { $('wait').textContent = e.message || 'It could not be opened.'; show('wait'); } }
+}
+async function plain(x) {                            // {blob: an ordinary video, bad: how many parts could not be opened}
+  const b = await x.bytes(); if (!x.locked) return {blob: new Blob([b], {type: 'video/mp4'}), bad: 0};
+  const pieces = UMMLock.pieces(b), first = pieces.find(p => p.what === 'I'), k = first && unlocked.get(first.id);
+  if (!k) throw new Error(first ? 'It is locked.' : 'That is not an encrypted recording.');
+  const open = await UMMLock.opener(k, first), out = [await open(first)]; let bad = 0, last = -1;
+  for (const p of pieces) if (p.what === 'V' && p.position > last) { last = p.position; try { out.push(await open(p)); } catch (e) { bad++; } }
+  if (out.length < 2) throw new Error('There is no video in it that can be opened.');
+  return {blob: new Blob(out, {type: 'video/mp4'}), bad};
+}
+video.onerror = () => { if (video.getAttribute('src')) say('This video cannot be played here.' + (HOST && HOST.kind === 'local' ? ' On Ubuntu and Debian: sudo apt install gstreamer1.0-libav gstreamer1.0-plugins-bad, then open it again.' : ''), true); };
+video.onended = () => { const i = items.indexOf(cur); if ($('next').checked && i >= 0 && i < items.length - 1) pick(items[i + 1]); };
+$('before').onclick = () => pick(items[items.indexOf(cur) - 1]); $('after').onclick = () => pick(items[items.indexOf(cur) + 1]);
+
+// one password opens everything it can: each key among them is tried once
+$('ask').onsubmit = async e => {
+  e.preventDefault(); const word = $('word').value, x = cur; if (!word || $('askGo').disabled) return;
+  const tell = (t, bad) => { $('askSay').textContent = t; $('askSay').className = bad ? 'bad' : ''; };
+  $('askGo').disabled = true; tell('Unlocking\u2026');
+  try {
+    const k = await UMMLock.unlock(x.first.key, word);
+    if (!k) { tell('That is not its password or its recovery key.', true); $('word').select(); }
+    else {
+      unlocked.set(x.first.id, k); $('word').value = ''; $('lock').hidden = false; if (cur === x) pick(x); else list();
+      const others = new Map(); for (const y of items) if (shut(y)) others.set(y.first.id, y.first.key);
+      for (const [id, doc] of others) { const o = await UMMLock.unlock(doc, word).catch(() => null); if (o) { unlocked.set(id, o); list(); } }
+    }
+  } catch (x) { tell(x.message, true); }
+  $('askGo').disabled = false;
+};
+$('lock').onclick = () => { unlocked.clear(); $('lock').hidden = true; $('word').value = ''; if (cur && cur.locked) pick(cur); else list(); say('Locked.'); };
+
+// ── saving ordinary videos ──────────────────────────────────────────────────
+let saving = false;
+const two = n => String(n).padStart(2, '0');
+function nameFor(x) {                                // the day too: it was the folder's name
+  const d = x.when === null ? null : new Date(x.when), n = x.name.replace(/\.(ummv|mp4)$/i, '');
+  return (d && !/\d{4}-\d\d-\d\d/.test(n) ? n.replace(/^(camera-\d+) /, '$1 ' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + ' ') : n) + '.mp4';
+}
+const b64 = blob => new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.slice(r.result.indexOf(',') + 1)); r.onerror = () => no(new Error('It could not be read.')); r.readAsDataURL(blob); });
+async function write(to, blob) {
+  const STEP = 3145728; for (let i = 0; i === 0 || i < blob.size; i += STEP) { const r = await host('write', {to, data: await b64(blob.slice(i, i + STEP)), first: i === 0, last: i + STEP >= blob.size}); if (!r || r.why) throw new Error((r && r.why) || 'It could not be saved.'); }
+}
+async function save(all) {
+  if (saving || !all.length) return; const locked = all.filter(x => shut(x) || x.wrong), can = all.filter(x => !shut(x) && !x.wrong);
+  if (!can.length) return say('Unlock it first: play it, and type the password.', true);
+  saving = true; ticks(); $('save').disabled = true; let done = 0;
+  try {
+    let to = null; if (HOST && HOST.dialogs) { to = await host('where', {names: can.map(nameFor)}); if (!to || !to.to) { say(to && to.why ? to.why : 'Not saved.', !!(to && to.why)); return; } }
+    for (const x of can) {
+      say('Saving ' + (can.length > 1 ? (done + 1) + ' of ' + can.length : 'it') + '\u2026');
+      const blob = shown && shown.item === x ? shown.blob : (await plain(x)).blob;
+      if (to) await write(to.to[done], blob);
+      else { const a = document.createElement('a'), u = URL.createObjectURL(blob); a.href = u; a.download = nameFor(x); document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); if (can.length > 1) await new Promise(ok => setTimeout(ok, 700)); }
+      done++;
+    }
+    say((done === 1 ? 'Saved as an ordinary video' : done + ' saved as ordinary videos') + ': anyone who has ' + (done === 1 ? 'it' : 'them') + ' can play ' + (done === 1 ? 'it' : 'them') + '.' + (locked.length ? ' ' + locked.length + (locked.length === 1 ? ' was' : ' were') + ' not saved: still locked, or cannot be opened.' : ''), !!locked.length);
+  } catch (e) { say((done ? done + ' saved, then: ' : '') + (e.message || 'It could not be saved.'), true); } finally { saving = false; $('save').disabled = false; ticks(); }
+}
+$('save').onclick = () => cur && save([cur]); $('saveMany').onclick = () => save(tickedOnes());
+
+// ── opening ─────────────────────────────────────────────────────────────────
+window.ummOpen = (files, folder) => add(files.map(ofHost), folder);
+async function choose(folder) {
+  if (!HOST || !HOST.dialogs) return $(folder ? 'dir' : 'files').click();
+  const r = await host('pick', {folder}); if (r && r.files) window.ummOpen(r.files, folder);
+}
+$('open').onclick = () => choose(false); $('openDir').onclick = () => choose(true);
+for (const [id, folder] of [['files', false], ['dir', true]]) $(id).onchange = () => { const f = Array.from($(id).files, ofFile); $(id).value = ''; if (f.length) add(f, folder); };
+if (!('webkitdirectory' in $('dir')) && !(HOST && HOST.dialogs)) $('openDir').hidden = true;
+const inside = (entry, path) => new Promise(ok => {  // the files in something dropped here
+  if (entry.isFile) return entry.file(f => { const o = ofFile(f); o.folder = path; o.same = path + '/' + o.same; ok([o]); }, () => ok([]));
+  const r = entry.createReader(), all = []; const more = () => r.readEntries(async some => { if (!some.length) return ok([].concat(...await Promise.all(all.map(e => inside(e, (path ? path + '/' : '') + entry.name))))); all.push(...some); more(); }, () => ok([])); more(); });
+addEventListener('dragover', e => { e.preventDefault(); document.body.classList.add('drop'); });
+addEventListener('dragleave', e => { if (!e.relatedTarget) document.body.classList.remove('drop'); });
+addEventListener('drop', async e => {
+  e.preventDefault(); document.body.classList.remove('drop');
+  const got = Array.from(e.dataTransfer.items || [], i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean), files = Array.from(e.dataTransfer.files, ofFile);
+  if (got.length) add([].concat(...await Promise.all(got.map(x => inside(x, '')))), got.some(x => x.isDirectory)); else if (files.length) add(files, false);
+});
+if (HOST) host('ready').then(r => { if (r && r.files && r.files.length) window.ummOpen(r.files, r.folder); });
+</script></body></html>
