@@ -212,6 +212,11 @@ class ManagerTest(unittest.TestCase):
             del lib.settings                       # an older window library has none
             umm_manager.window_downloads()
 
+    def test_a_page_that_ends_is_loaded_again_but_not_for_ever(self):
+        ended = []
+        self.assertEqual([umm_manager.may_reload(ended, t) for t in (0, 5, 10, 15, 80)],
+                         [True, True, True, False, True])
+
     def test_the_open_windows_for_the_agents_menu(self):
         calls = []
 
@@ -806,6 +811,10 @@ foreground = true
         code, r = self.req('POST', '/api/open-web', {'path': '/surveillance'})
         self.assertEqual((code, r['window']), (200, False))
         self.assertTrue(r['url'].startswith(f'http://127.0.0.1:{self.port}/surveillance#token='))
+        # with one: the UMM Surveillance app, not a window of the Manager's
+        with mock.patch.dict(umm_manager.WINDOW, {'open': True}), mock.patch.object(umm_manager, 'open_app') as app:
+            self.assertTrue(umm_manager.open_web(mock.Mock(folder=self.d, config=None), '/surveillance')['window'])
+        app.assert_called_once_with(self.d, 'Surveillance')
         self.assertEqual(self.req('POST', '/api/front', {})[1], {'window': False})
 
     def test_listening_is_remembered(self):
@@ -1309,6 +1318,12 @@ foreground = true
         self.assertFalse(d['window'])                  # no window here: the page opens it
         self.assertRegex(d['url'], r'^http://localhost:\d+/agents$')
         self.assertEqual(self.req('POST', '/api/open-web', {'path': '/etc'})[0], 400)
+        # a page that a group links to, and only that one
+        mine = 'http://localhost:8080/till'
+        self.assertEqual(self.req('POST', '/api/open-web', {'path': mine})[0], 400)
+        with mock.patch.object(umm_manager, 'group_links', return_value={mine: 'My shop'}):
+            self.assertEqual(self.req('POST', '/api/open-web', {'path': mine})[1], {'window': False, 'url': mine})
+            self.assertEqual(self.req('POST', '/api/open-web', {'path': mine + '/x'})[0], 400)
         # one agent's panel, for Own window; nothing else after the address
         code, d = self.req('POST', '/api/open-web', {'path': '/agents?embed=1&agent=timer&mtype=2'})
         self.assertEqual(code, 200, d)

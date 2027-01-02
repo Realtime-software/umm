@@ -18,6 +18,8 @@ asked:
   can set up both directions.  It lasts that many seconds (0 or none =
   until cancelled).  Any agent may send one and any agent may cancel one
   (ForwardCancel, same fields); repeating a request renews it.
+  Int[index] narrows it to the messages that carry that Int[index] (one
+  camera's, of several): the far router sends the bridge no others.
 
 - The forwards a system always wants go in a [startup.bridge-pi] section
   (one message per line, named after the bridge's [agent.NAME]): the
@@ -31,7 +33,8 @@ asked:
 Each forwarded copy is published on the destination router's channel 7
 (BRIDGE), or on the channel the ForwardRequest's Int[channel] gives: 1, the
 app bus, delivers it to the agents there as if sent there, with no relay
-rule (7 to 255 are allowed too; 0 and 2-6 are the system's and refused).
+rule (7 to 255 are allowed too, but not 9, the protected channel;
+0 and 2-6 are the system's and refused).
 Its fields are as sent, followed by the source router's RouterId, named
 "source-router" (meta 1).  Receivers that match or read fields by position
 see the message as it was sent; one that cares where it came from looks at
@@ -149,31 +152,43 @@ def _outgoing(msg: UMMMsg) -> bool:
 
 
 def _ints(msg: UMMMsg) -> List[int]:
-    """The Ints given by position: mtype, subtype, seconds (Int[channel] is not one)."""
-    from ..core.meta import INT_META_CHANNEL
+    """The Ints given by position: mtype, subtype, seconds (Int[channel] and
+    Int[index] are not)."""
+    from ..core.meta import INT_META_CHANNEL, INT_META_INDEX
     out: List[int] = []
     if msg.tdata.value:
         for t in decode_all(msg.tdata.value):
-            if t.type_id == TLV_INT and len(t.value) >= 4 and t.meta != INT_META_CHANNEL:
+            if t.type_id == TLV_INT and len(t.value) >= 4 and t.meta not in (INT_META_CHANNEL, INT_META_INDEX):
                 out.append(struct.unpack_from('!i', t.value)[0])
     return out
+
+
+def _named_int(msg: UMMMsg, meta: int) -> Optional[int]:
+    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
+        if t.type_id == TLV_INT and t.meta == meta and len(t.value) >= 4:
+            return struct.unpack_from('!i', t.value)[0]
+    return None
 
 
 def _channel(msg: UMMMsg) -> Optional[int]:
     """Int[channel]: the channel forwarded copies are published on (None: not given)."""
     from ..core.meta import INT_META_CHANNEL
-    for t in decode_all(msg.tdata.value) if msg.tdata.value else []:
-        if t.type_id == TLV_INT and t.meta == INT_META_CHANNEL and len(t.value) >= 4:
-            return struct.unpack_from('!i', t.value)[0]
-    return None
+    return _named_int(msg, INT_META_CHANNEL)
+
+
+def _index(msg: UMMMsg) -> Optional[int]:
+    """Int[index]: forward only the messages that carry it (None: all of them)."""
+    from ..core.meta import INT_META_INDEX
+    return _named_int(msg, INT_META_INDEX)
 
 
 def channel_ok(ch: int) -> bool:
     """A channel copies may be delivered on: 1 (the app bus, where agents
     listen) or 7 and up (7, the bridge's own, is the default).  0 is not a
     channel to send on, and 2-6 are the system's (confirmations, debug,
-    capabilities, heartbeats, the supervisor)."""
-    return ch == APP_CH or BRIDGE_CH <= ch <= 255
+    capabilities, heartbeats, the supervisor).  Nor is 9, the protected
+    channel: what a bridge copies has been on an open one."""
+    return ch == APP_CH or (BRIDGE_CH <= ch <= 255 and ch != int(Channel.PROTECTED))
 
 
 
@@ -373,15 +388,16 @@ class Forward:
     expires: Optional[float] = None  # monotonic time; None = until cancelled
     reg_id:  Optional[int] = None    # the bridge's subscription on the other side
     channel: int = BRIDGE_CH         # where the copies are published: 7, or 1 (the app bus)
+    index:   Optional[int] = None    # only messages with this Int[index]; None = all
 
     @property
-    def key(self) -> Tuple[str, int, int]:
-        return (self.to, self.mtype, self.subtype)
+    def key(self) -> Tuple[str, int, int, Optional[int]]:
+        return (self.to, self.mtype, self.subtype, self.index)
 
     def describe(self) -> dict:
         left = None if self.expires is None else max(0, round(self.expires - time.monotonic()))
         return {'to': self.to, 'mtype': self.mtype, 'subtype': self.subtype,
-                'channel': self.channel,
+                'channel': self.channel, 'index': self.index,
                 'from': self.source, 'seconds_left': left, 'active': self.reg_id is not None}
 
 
@@ -420,7 +436,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         self._sides['A'].trusted = bool(identity_a) or not open_a
         self._sides['B'].trusted = bool(identity_b)
         self._lock = threading.RLock()
-        self._forwards: Dict[Tuple[str, int, int], Forward] = {}
+        self._forwards: Dict[Tuple[str, int, int, Optional[int]], Forward] = {}
         for to, specs in (('A', forwards_to_a or []), ('B', forwards_to_b or [])):
             for mt, st in specs:
                 f = Forward(to, mt, st, 'program')
@@ -527,10 +543,16 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         src = self._sides[self._other(f.to)]
         if f.reg_id is not None or not src.connected:
             return
+        only = None
+        if f.index is not None:
+            from ..core.meta import INT_META_INDEX
+            from ..types._base import MatchOp
+            from ..types.builtin import IntType
+            only = [IntType().make_subscription_tlv(f.index, MatchOp.EQ, meta=INT_META_INDEX)]
         try:
             f.reg_id = src.agent.register(f.mtype, f.subtype,
                                           lambda m, ff=f: self._forward(ff, m),
-                                          channel=APP_CH)
+                                          channel=APP_CH, match_tlvs=only)
             logger.info("Bridge: forwarding %d,%d from %s to %s (%s)", f.mtype, f.subtype,
                         src.label, f.to, f.source)
         except Exception as exc:
@@ -549,12 +571,13 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
         f.reg_id = None
 
     def add_forward(self, to: str, mtype: int, subtype: int, seconds: int = 0,
-                    source: str = 'request', channel: int = BRIDGE_CH) -> Forward:
+                    source: str = 'request', channel: int = BRIDGE_CH,
+                    index: Optional[int] = None) -> Forward:
         with self._lock:
-            f = self._forwards.get((to, mtype, subtype))
+            f = self._forwards.get((to, mtype, subtype, index))
             expires = time.monotonic() + seconds if seconds > 0 else None
             if f is None:
-                f = Forward(to, mtype, subtype, source, expires, channel=channel)
+                f = Forward(to, mtype, subtype, source, expires, channel=channel, index=index)
                 self._forwards[f.key] = f
                 self._activate(f)
             elif f.source == 'request':
@@ -562,9 +585,10 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                 f.channel = channel                       # and says where the copies go
             return f
 
-    def cancel_forward(self, to: str, mtype: int, subtype: int) -> bool:
+    def cancel_forward(self, to: str, mtype: int, subtype: int,
+                       index: Optional[int] = None) -> bool:
         with self._lock:
-            f = self._forwards.get((to, mtype, subtype))
+            f = self._forwards.get((to, mtype, subtype, index))
             if f is None or f.source != 'request':
                 return False
             self._deactivate(f)
@@ -582,10 +606,10 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             channel = BRIDGE_CH
         elif not channel_ok(channel):
             logger.warning("Bridge: ForwardRequest %d,%d refused: Int[channel] %d is the "
-                           "system's; give 1 (the app bus) or 7 to 255", mtype, subtype, channel)
+                           "system's; give 1 (the app bus) or 7 to 255, but not 9", mtype, subtype, channel)
             return
         to = self._other(label) if _outgoing(msg) else label
-        self.add_forward(to, mtype, subtype, seconds, channel=channel)
+        self.add_forward(to, mtype, subtype, seconds, channel=channel, index=_index(msg))
         far = self._sides[self._other(label)]
         side = self._sides[label]
         side.send_async(side.mtype, ST_FORWARD_ACK,
@@ -595,7 +619,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
     def _on_forward_cancel(self, label: str, msg: UMMMsg) -> None:
         ints = _ints(msg) + [0, 0]
         to = self._other(label) if _outgoing(msg) else label
-        if not self.cancel_forward(to, ints[0], ints[1]):
+        if not self.cancel_forward(to, ints[0], ints[1], _index(msg)):
             logger.info("Bridge: ForwardCancel %d,%d to %s — no such request (forwards from "
                         "the bridge's options stay)", ints[0], ints[1], label)
 
@@ -704,7 +728,8 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
                  for label, s in self._sides.items()}
         with self._lock:
             forwards = [f.describe() for f in sorted(self._forwards.values(),
-                                                     key=lambda x: x.key)]
+                                                     key=lambda x: (x.to, x.mtype, x.subtype,
+                                                                    -1 if x.index is None else x.index))]
             seen = {'%d.%d' % r: {'via': v, 'age': round(time.monotonic() - t, 1)}
                     for r, (t, v) in self._seen.items()}
         return {'sides': sides, 'forwards': forwards, 'seen_routers': seen,

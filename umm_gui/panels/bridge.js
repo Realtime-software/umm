@@ -180,13 +180,13 @@ UMM.panel({
         const out = here ? f.to !== here : false;
         // a side by what a reader knows it as: "this router", or the far one's address
         const where = label => label === here ? 'this router' : placeOf((st.sides || {})[label], `side ${label}`);
-        const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}</td>
+        const tr = h(`<tr><td class="mono" title="${esc(f.mtype)},${esc(f.subtype)}">${esc(ctx.typeText(f.mtype, f.subtype))}${f.index == null ? '' : ` <span class="hint">only Int[index] ${esc(f.index)}</span>`}</td>
           <td>${esc(where(f.to === 'A' ? 'B' : 'A'))}</td><td>→ ${esc(where(f.to))}${f.active ? '' : ' <span class="pill warn">waiting</span>'}</td>
           <td>channel ${esc(f.channel == null ? 7 : f.channel)}</td><td>${f.seconds_left == null ? 'until cancelled' : esc(f.seconds_left + ' s more')}</td>
           <td>${f.from === 'request' ? '<button class="btn sm d">Cancel</button>' : '<span class="hint">set in its options</span>'}</td></tr>`);
         const b = tr.querySelector('button');
         if (b) b.onclick = async () => {
-          const r = await ctx.send(`${M},108 Int ${f.mtype} Int ${f.subtype}` + (out ? ' Bool[outgoing] true' : ''));
+          const r = await ctx.send(`${M},108 Int ${f.mtype} Int ${f.subtype}` + (out ? ' Bool[outgoing] true' : '') + (f.index == null ? '' : ` Int[index] ${f.index}`));
           if (!r.ok) ctx.toast(r.msg, true);
           setTimeout(ask, 400);
         };

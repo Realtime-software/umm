@@ -611,6 +611,7 @@ class GroupDef:
     # cancel each relay the group's startup_msg lines made when it stops
     cancel_relays:    bool  = True
     description:      str   = ''    # what it is for, in a line: shown by the Manager
+    link:             tuple = ()    # (words, page): a link to its page, in the Manager
 
     def stop_lines(self) -> List[str]:
         """What stopping the group sends: its stop_msg lines, then a
@@ -623,6 +624,20 @@ class GroupDef:
     def uses_relay(self) -> bool:
         """Whether its start-up lines give rules to the relay agent."""
         return any(_cancel_line(m.raw_line) for m in self.startup_messages)
+
+
+LINK_PAGE = re.compile(r'(?:/|https?://[^\s/?#"<>]+)[^\s"<>]*')
+
+
+def _group_link(text: str) -> tuple:
+    """link = WORDS PAGE, as (words, page): PAGE one of the console's (/chess),
+    or an http address.  () for none; ValueError if it is not that."""
+    *words, page = text.split() or ['']
+    if not page:
+        return ()
+    if not words or not LINK_PAGE.fullmatch(page) or page.startswith('//'):
+        raise ValueError('the words to show, then a page (/chess) or an http address')
+    return ' '.join(words), page
 
 
 # ── config parser ─────────────────────────────────────────────────────────────
@@ -656,6 +671,7 @@ class Config:
     # [surveillance], written by runumm surveillance
     surveillance_on:   bool      = False      # its agents start with UMM, its cameras turned on
     surveillance_issues: List[str] = field(default_factory=list)
+    link_issues: List[str] = field(default_factory=list)   # [group.NAME] link lines that are wrong
     surveillance_other: str      = ''         # the other surveillance computer, HOST[:PORT]
     cameras_expected:  List[int] = field(default_factory=list)   # there should be these
     cameras_unwatched: List[int] = field(default_factory=list)   # the Observer leaves these out
@@ -896,7 +912,7 @@ class Config:
     def ignored_in_open(self) -> List[str]:
         """The Restricted settings present here that Open mode leaves unenforced."""
         out = []
-        if self.permissions is not None and self.permissions.active:
+        if self.permissions is not None and (self.permissions.active or self.permissions.protected):
             out.append('[permissions]')
         if (self.config_files and (self.config_files[0].parent / 'identities.conf').exists()) \
                 or any(a.identity for a in self.agents.values()):
@@ -973,18 +989,32 @@ class Config:
                     out.append(f"ERROR  {fname}:{n}: {where} {line!r}: {exc}")
         return out
 
+    def _protected_issues(self) -> List[str]:
+        """Names on [permissions] protected that no identity has."""
+        names = self.permissions.protected if self.permissions is not None else []
+        if not names or not self.config_files:
+            return []
+        from umm.core.identity import load_identities
+        try:
+            known = load_identities(self.config_files[0].parent / 'identities.conf')
+        except (OSError, ValueError):
+            return []                           # reported with the identities
+        return [f"WARN   [permissions] protected: no identity is called {n!r}, so nothing can "
+                f"use the protected channel as it" for n in names if n not in known]
+
     def validate(self) -> List[str]:
         """Return list of error/warning strings. Empty = valid."""
         issues = []
         if self.mode_error:
             issues.append(f"ERROR  {self.mode_error}")
         issues += self._mode_issues()
-        issues += self.surveillance_issues
+        issues += self.surveillance_issues + self.link_issues
         issues += self._message_section_issues()
         if self.permissions_error:
             issues.append(f"ERROR  {self.permissions_error}")
         issues += self._startup_msg_issues()
         issues += self._identity_issues()
+        issues += self._protected_issues()
         issues += self._file_issues()
         issues += self._key_grant_issues()
 
@@ -1426,6 +1456,10 @@ def parse_config(path: Path, local: Optional[Path] = None) -> Config:
         gdef.cancel_relays = s.get('cancel_relays', 'yes').strip().lower() not in (
             'no', 'false', 'off', '0')
         gdef.description = s.get('description', '').strip()
+        try:
+            gdef.link = _group_link(s.get('link', '') or '')
+        except ValueError as exc:
+            cfg.link_issues.append(f"WARN   [{section}] link: {exc}, not '{s['link']}'")
 
         # startup_msg lines — same syntax as the Send tool interactive mode:
         #   mtype subtype [TLV spec]
@@ -1842,7 +1876,8 @@ class ProcessManager:
         """['--permissions', FILE] for the router, writing the compiled rules
         from [permissions] into the pid directory; [] if nothing is restricted."""
         perms = self.cfg.permissions
-        if self.cfg.mode == 'open' or perms is None or not perms.active \
+        if self.cfg.mode == 'open' or perms is None \
+                or not (perms.active or perms.protected) \
                 or '--permissions' in agent.options:
             return []
         path = self.cfg.pid_dir / 'permissions'
@@ -3228,7 +3263,8 @@ def own_descriptions(cfg: Config) -> Dict[str, str]:
 def _group_data(cfg: Config, name: str, with_state: bool = True) -> dict:
     gdef = cfg.groups.get(name)
     state = {'on': _group_is_on(cfg, name)} if with_state and _message_group(cfg, name) else {}
-    return {**state, 'name': name, 'agents': [a.name for a in cfg.get_group(name)],
+    link = {'link': dict(zip(('label', 'page'), gdef.link))} if gdef and gdef.link else {}
+    return {**state, **link, 'name': name, 'agents': [a.name for a in cfg.get_group(name)],
             'description': gdef.description if gdef else '',
             'startup_messages': len(gdef.startup_messages) if gdef else 0,
             'stop_messages': len(gdef.stop_lines()) if gdef else 0}
@@ -4056,6 +4092,21 @@ def _other_report(cfg: Config, rep: dict, link: Optional[dict]) -> None:
         rep['ok'] = False
 
 
+def _others_live(live: Optional[str]) -> list:
+    """The other computer's cameras that the viewer at LIVE can show:
+    [{'key', 'name', 'off'}].  Only the viewer knows, on a Mac: macOS may keep
+    this program from the other computer."""
+    import urllib.request
+    try:
+        ask = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with ask.open(live + 'status', timeout=1.0) as r:
+            found = json.load(r)['cameras']
+        return [{'key': c['key'], 'name': c['name'], 'off': bool(c.get('off'))}
+                for c in found if str(c['key']).startswith('o')]
+    except Exception:                         # it has just started, or is an older one
+        return []
+
+
 def _read_again(cfg: Config) -> Config:
     """The settings as they are now, umm.local.conf having changed."""
     new = parse_config(cfg.config_files[0], _local_path(cfg))
@@ -4138,6 +4189,48 @@ restart_delay = 3
     return need
 
 
+def _first_camera(cfg: Config):
+    """umm.conf's own camera agent, which is not one that surveillance add made."""
+    return next((a for a in cfg.agents.values() if a.module == CAMERA_MODULE and not a.copy_of), None)
+
+
+def _with_agent(text: str, cfg: Config, agent, wanted: bool) -> str:
+    """TEXT (umm.local.conf) with AGENT one of surveillance's here, or not."""
+    section = re.search(r'(?ims)^\[surveillance\][^\[]*', text)
+    for key, there in (('agents', wanted), ('without', not wanted)):
+        line = re.search(rf'(?im)^{key}\s*[=:][ \t]*(.*?)$', section.group(0)) if section else None
+        words = line.group(1).replace(',', ' ').split() if line else []
+        if key == 'agents' and not words:
+            continue                          # the usual ones
+        left = [w for w in words if w.lower() not in (agent.name.lower(), agent.display_name.lower())]
+        text = _with_setting(text, key, ' '.join(left + [agent.name] * there) or None, SURVEILLANCE)
+    return text
+
+
+def _first_camera_back(cfg: Config, debug: bool = False) -> int:
+    """runumm surveillance add default, when the first camera was removed."""
+    base, local = _first_camera(cfg), _local_path(cfg)
+    text = _with_agent(local.read_text(encoding='utf-8'), cfg, base, True)
+    if _write_local_checked(cfg, text, "This computer's first camera is back, as it was set"):
+        return 1
+    cfg = _read_again(cfg)
+    _reload_settings(cfg)
+    cmd_start(cfg, None, ProcessManager(cfg, debug=debug), missing=True, only={base.name})
+    end, it = time.time() + 20, None
+    while time.time() < end:
+        rep = _surveillance_now(cfg)
+        it = next((c for c in rep['cameras'] if c.get('first')), None)
+        if it and it['state'] == 'on':
+            break
+        time.sleep(1)
+    else:
+        warn('It is not on yet: ' + (' '.join(it['problems'][:1]) if it else 'it does not answer'))
+    if _remember_cameras(cfg, rep):
+        cfg = _read_again(cfg)
+    _add_controls(cfg, rep, debug)
+    return 0
+
+
 def _surveillance_add(cfg: Config, device: str, debug: bool = False) -> int:
     """runumm surveillance add DEVICE: another camera on this computer, as
     an [agent.camera-N] of umm.local.conf with the next free number, its
@@ -4147,6 +4240,8 @@ def _surveillance_add(cfg: Config, device: str, debug: bool = False) -> int:
     if base is None or not cfg.surveillance_on:
         err('Turn surveillance on first: runumm surveillance')
         return 1
+    if device.lower() == 'default' and not base.surveillance:
+        return _first_camera_back(cfg, debug)
     if not device or len(device) > 200 or re.search(r'[\x00-\x1f]', device) or ('"' in device and "'" in device):
         err("runumm surveillance add DEVICE: a network camera's name in cameras.local.conf, or a camera's name")
         return 2
@@ -4256,14 +4351,21 @@ def _without_sections(text: str, names: set) -> str:
 
 
 def _surveillance_remove(cfg: Config, number: str, debug: bool = False) -> int:
-    """runumm surveillance remove CAMERA: one that surveillance add added, and
-    what records it.  Its recordings stay."""
-    a = cfg.agents.get(f'camera-{number}') if number.isdigit() else None
-    if a is None or a.module != CAMERA_MODULE or not a.copy_of:
-        err(f"Camera {number} is not one that was added here (runumm surveillance add)")
-        return 1
-    n = int(number)
+    """runumm surveillance remove CAMERA: one that surveillance add added, or
+    this computer's first ('first', or its number), and what records it.  Its
+    recordings stay."""
+    base = _first_camera(cfg)
+    a = cfg.agents.get(f'camera-{number}') if number.isdigit() else base if number == 'first' else None
     rep = _surveillance_now(cfg)
+    if a is None and any(c.get('first') and str(c['camera']) == number for c in rep['cameras']):
+        a = base
+    if a is None or a.module != CAMERA_MODULE or not a.surveillance:
+        err(f"Camera {number} is not one of this computer's (runumm surveillance status)")
+        return 1
+    if a is base and not router_here(cfg):
+        err("This camera is all that surveillance does on this computer: turn it off instead (runumm surveillance stop)")
+        return 1
+    n = int(number) if number.isdigit() else None
     it = next((c for c in rep['cameras'] if c['name'] == a.display_name and c['node'] in ('', rep['node'])), None)
     if it and isinstance(it['camera'], int):
         n = it['camera']                      # its number may have been changed since
@@ -4279,15 +4381,20 @@ def _surveillance_remove(cfg: Config, number: str, debug: bool = False) -> int:
     _surveillance_stop(ProcessManager(cfg, debug=debug), cfg, gone)
     local = _local_path(cfg)
     text = local.read_text(encoding='utf-8')
-    text = _without_sections(text, {f'{kind}.{x.name.lower()}' for x in gone for kind in ('agent', 'startup')})
+    # the first one is umm.conf's: left out, and its settings kept for its return
+    text = _without_sections(text, {f'{kind}.{x.name.lower()}' for x in gone if x is not base for kind in ('agent', 'startup')})
+    if a is base:
+        text = _with_agent(text, cfg, base, False)
     chosen = re.search(r'(?ims)^\[surveillance\][^\[]*?^agents\s*[=:]\s*(.*?)$', text)
     if chosen and chosen.group(1).strip():
         left = [w for w in chosen.group(1).replace(',', ' ').split() if w not in {x.name for x in gone}]
         text = _with_setting(text, 'agents', ' '.join(left) or None, SURVEILLANCE)
     if n in cfg.cameras_unwatched:
         text = _with_setting(text, 'unwatched', ' '.join(str(x) for x in cfg.cameras_unwatched if x != n) or None, SURVEILLANCE)
-    if _write_local_checked(cfg, text, f"Camera {n} is removed; what it recorded is kept"):
+    if _write_local_checked(cfg, text, f"Camera {'' if n is None else f'{n} '}is removed; what it recorded is kept"):
         return 1
+    if not [c for c in rep['cameras'] if c is not it and c['state'] != 'missing']:
+        warn("That was the only camera: nothing is recorded here until you add one")
     cfg = _read_again(cfg)
     _reload_settings(cfg)
     return _know_cameras(cfg, sorted(set(cfg.cameras_expected) - {n})) if n in cfg.cameras_expected else 0
@@ -4483,7 +4590,8 @@ def _cameras_to_add(cfg: Config, cams: list) -> list:
     from media.camera import network
     here = [c for c in cams if c['node'] in ('', node_name(cfg)) and c['state'] != 'missing']
     used = {c['device'].lower() for c in here}
-    usb = []
+    base = _first_camera(cfg)
+    usb = ['default'] if base is not None and not base.surveillance and not here else []
     for c in here:
         usb += [d for d in c['devices'] if d not in usb and not d.startswith('Capture screen')]
     if 'default' in used and len(usb) == 1:
@@ -4523,14 +4631,24 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
                 c['control_name'] = next((n for n, mt in names if mt and mt == c['control']), None)
                 c['new'] = sets and c['state'] == 'on' and isinstance(c['camera'], int) \
                     and c['camera'] not in cfg.cameras_expected
+            first = _first_camera(cfg)
             added = {a.display_name for a in cfg.agents.values() if a.module == CAMERA_MODULE and a.copy_of
                      and a.name.startswith('camera-')}
             for c in rep['cameras']:                  # those that surveillance remove takes out
                 mine = c['name'] in added and c['node'] in ('', node_name(cfg))
                 c['added'] = next((a.name[len('camera-'):] for a in cfg.agents.values()
                                    if mine and a.display_name == c['name']), None)
+                c['first'] = bool(first and first.surveillance and c['name'] == first.display_name
+                                  and c['state'] != 'missing' and c['node'] in ('', node_name(cfg)))
             rep['to_add'] = _cameras_to_add(cfg, rep['cameras']) if cfg.surveillance_on else []
             rep['router'] = bool(names)
+            rep['no_camera'] = cfg.surveillance_on and not rep['cameras'] and not any(
+                a.surveillance and a.module == CAMERA_MODULE for a in cfg.agents.values())
+            if rep['no_camera']:              # its cameras were removed
+                rep['problems'] = [p for p in rep['problems'] if not p.startswith('No camera answers')]
+                if not cfg.surveillance_other:
+                    rep['problems'].append('There is no camera: add one.')
+                rep['ok'] = not rep['problems']
             _other_report(cfg, rep, S.bridge(agent, OTHER_LINK) if cfg.surveillance_other else None)
             rep['mtypes'] = sorted({mt for _, mt in names if mt})
         finally:
@@ -4541,6 +4659,8 @@ def _surveillance_now(cfg: Config, agent=None) -> dict:
                sets_recording=_starts_recordings(cfg), console=_console_page(cfg),
                live=_web_page(cfg, 'media.camera.viewer', 8910),
                replay=_web_page(cfg, 'media.camera.recording_viewer', 8911))
+    if rep.get('other') and rep['live']:
+        rep['other']['watch'] = _others_live(rep['live'])
     from umm.tools import autostart
     note = _keeper_note(cfg)
     rep['autostart'] = autostart.state(UMM_ROOT)

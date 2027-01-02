@@ -955,6 +955,11 @@ struct UMMRouter {
     PermRule  *perm_rules;
     int        perm_count;
 
+    /* The identities allowed on the protected channel (CHAN_PROTECTED).
+     * None unless listed: then, as in Open mode, nobody may use it. */
+    char     (*protected_names)[FACT_VAL_LEN];
+    int        protected_count;
+
     /* scratch buffer: the largest message, with its headers */
     uint8_t send_buf[FRAME_HDR + UMM_MAX_MSG_SIZE];
 };
@@ -975,6 +980,7 @@ UMMRouter *umm_router_create(uint32_t router_id, const char *name) {
 void umm_router_destroy(UMMRouter *r) {
     if (!r) return;
     free(r->perm_rules);
+    free(r->protected_names);
     for (int i = 0; i < r->listener_count; i++) {
         r->listeners[i]->stop(r->listeners[i]);
         umm_listener_destroy(r->listeners[i]);
@@ -1010,16 +1016,24 @@ bool umm_router_load_permissions(UMMRouter *r, const char *path) {
     char line[256];
     int n = 0, def = TIER_OPEN, count = 0, cap = 0;
     PermRule *rules = NULL;
+    char (*names)[FACT_VAL_LEN] = NULL;
+    int ncount = 0;
     bool ok = true;
     while (fgets(line, sizeof line, f)) {
         n++;
         char *hash = strchr(line, '#');
         if (hash) *hash = '\0';
-        char a[32], b[32], c[32], d[32], extra[2];
-        int k = sscanf(line, "%31s %31s %31s %31s %1s", a, b, c, d, extra);
+        char a[32], b[FACT_VAL_LEN], c[32], d[32], extra[2], fmt[48];
+        snprintf(fmt, sizeof fmt, "%%31s %%%ds %%31s %%31s %%1s", FACT_VAL_LEN - 1);
+        int k = sscanf(line, fmt, a, b, c, d, extra);
         if (k <= 0) continue;
         if (k == 2 && strcmp(a, "default") == 0 && tier_from_name(b) >= 0) {
             def = tier_from_name(b);
+        } else if (k == 2 && strcmp(a, "protected") == 0) {
+            char (*nn)[FACT_VAL_LEN] = realloc(names, (size_t)(ncount + 1) * sizeof *nn);
+            if (!nn) { ok = false; break; }
+            names = nn;
+            snprintf(names[ncount++], FACT_VAL_LEN, "%s", b);
         } else if (k == 4 && tier_from_name(d) >= 0) {
             if (count == cap) {
                 cap = cap ? cap * 2 : 16;
@@ -1040,8 +1054,11 @@ bool umm_router_load_permissions(UMMRouter *r, const char *path) {
         }
     }
     fclose(f);
-    if (!ok) { free(rules); return false; }
+    if (!ok) { free(rules); free(names); return false; }
     free(r->perm_rules);
+    free(r->protected_names);
+    r->protected_names = names;
+    r->protected_count = ncount;
     r->perm_rules   = rules;
     r->perm_count   = count;
     r->perm_default = def;
@@ -1080,6 +1097,51 @@ static int attach_tier(const AttachInfo *a) {
             return t < 0 ? TIER_OPEN : t;
         }
     return TIER_OPEN;
+}
+
+/* The value of one of a connection's facts, or NULL. */
+static const char *attach_fact(const AttachInfo *a, const char *key) {
+    for (int i = 0; i < a->fact_count; i++)
+        if (strcmp(a->fact_key[i], key) == 0) return a->fact_val[i];
+    return NULL;
+}
+
+/* Why this connection may not use the protected channel (written to why), or
+ * false if it may.  Only an identity proven through a link counts.  relayed:
+ * a message a bridge passes on for an open sender is refused too.  As
+ * UMMRouter._protected_refusal. */
+static bool protected_refused(const UMMRouter *r, const AttachInfo *a, int relayed,
+                              char *why, size_t cap) {
+    if (r->protected_count == 0) {
+        snprintf(why, cap, "this router lets nobody use it (UMM is in Open mode, or "
+                           "[permissions] has no protected line)");
+        return true;
+    }
+    const char *name = attach_fact(a, "identity");
+    if (!name || !*name) {
+        snprintf(why, cap, "this agent has not proved an identity");
+        return true;
+    }
+    bool listed = false;
+    for (int i = 0; i < r->protected_count && !listed; i++)
+        listed = strcmp(r->protected_names[i], name) == 0;
+    if (!listed) {
+        snprintf(why, cap, "%.64s is not on the protected line of [permissions]", name);
+        return true;
+    }
+    if (attach_tier(a) == TIER_OPEN || relayed - 1 == TIER_OPEN) {
+        snprintf(why, cap, "it was sent by an agent with no identity");
+        return true;
+    }
+    return false;
+}
+
+static void protected_text(const UMMRouter *r, const AttachInfo *a, char *out, size_t cap) {
+    char why[160];
+    if (protected_refused(r, a, 0, why, sizeof why))
+        snprintf(out, cap, "protected=no, %s", why);
+    else
+        snprintf(out, cap, "protected=yes");
 }
 
 void umm_router_set_limits(UMMRouter *r, int max_queue, double write_timeout) {
@@ -1253,6 +1315,7 @@ static void router_publish(UMMRouter *r,
     /* route through subscription table */
     /* collect candidates (channel=0 wildcard + exact channel) */
     for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0 && channel == CHAN_PROTECTED) continue;
         int ch = (pass == 0) ? 0 : channel;
         unsigned cb = CHAN_BUCKET(ch);
 
@@ -1398,12 +1461,20 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
             if (!(old->attach_flags & ATTACH_PERM_KEEP)) continue;
             if (!(old->status & EAS_OFFLINE)) continue;
             if (strcmp(old->process_name, a->process_name) != 0) continue;
+            /* its place is for the same identity only */
+            const char *was = attach_fact(old, "identity"), *is = attach_fact(a, "identity");
+            if (strcmp(was ? was : "", is ? is : "") != 0) continue;
 
             /* migrate: transfer client from temp slot to old slot */
             if (old->client) old->client->destroy(old->client);
             old->client       = a->client;
             old->attach_flags = a->attach_flags;
             old->agent_mtype  = a->agent_mtype;
+            /* what is known of this connection, not of the last one */
+            old->via          = a->via;
+            old->fact_count   = a->fact_count;
+            memcpy(old->fact_key, a->fact_key, sizeof old->fact_key);
+            memcpy(old->fact_val, a->fact_val, sizeof old->fact_val);
             memcpy(old->process_name, a->process_name, UMM_MAX_NAME_LEN);
             old->status       = EAS_INUSE | EAS_RUNNING | EAS_REATTACH;
             old->attached     = true;
@@ -1435,10 +1506,13 @@ static void handle_attach(UMMRouter *r, int attach_idx, const UMMHeader *hdr,
     }
 
     /* send ATTACH_CONFIRM */
-    uint8_t pay[32]; size_t plen = 0;
+    uint8_t pay[320]; size_t plen = 0;
+    char answer[200];
+    protected_text(r, a, answer, sizeof answer);
     tlv_encode_attid(pay, sizeof pay, &plen,
                      r->router_id, a->attach_id);
     tlv_encode_int(pay, sizeof pay, &plen, (int32_t)conf_flag, MWORD_NONE, META_NONE);
+    tlv_encode_string(pay, sizeof pay, &plen, answer, MWORD_NONE, META_NONE);
     router_send_to(r, attach_idx, MTYPE_UMM, ST_ATTACH_CONFIRM,
                    CHAN_APP, (int32_t)conf_flag, 0, pay, plen);
 
@@ -1655,6 +1729,8 @@ static void handle_attach_facts(UMMRouter *r, int attach_idx,
         send_denied(r, attach_idx, text);
         return;
     }
+    char was[200], now[200];
+    protected_text(r, dev, was, sizeof was);
     for (int i = 0; i < n; i++) {
         if (tlvs[i].type_id != TLV_STRING) continue;
         char text[FACT_KEY_LEN + FACT_VAL_LEN + 2];
@@ -1664,6 +1740,13 @@ static void handle_attach_facts(UMMRouter *r, int attach_idx,
         *eq = '\0';
         if (strlen(text) >= FACT_KEY_LEN) continue;
         set_fact(dev, text, eq + 1);
+    }
+    protected_text(r, dev, now, sizeof now);
+    if (dev->attached && strcmp(was, now) != 0) {     /* told at attach, and changed since */
+        uint8_t note[240]; size_t nlen = 0;
+        tlv_encode_string(note, sizeof note, &nlen, now, MWORD_NONE, META_NONE);
+        router_send_to(r, (int)(dev - r->attaches), MTYPE_UMM, ST_PROTECTED_ACCESS,
+                       CHAN_APP, 0, 0, note, nlen);
     }
     uint8_t pay[16 + MAX_FACTS * (16 + FACT_KEY_LEN + FACT_VAL_LEN + 8)]; size_t plen = 0;
     tlv_encode_attid(pay, sizeof pay, &plen, r->router_id, dev->attach_id);
@@ -1915,54 +1998,58 @@ static const char *const ROUTER_SUBTYPES_JSON[] = {
     "name\": \"request\", \"description\": \"Correlates the reply with the request.\", \"required\": true, \"repeat",
     "ed\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 8, \"name\": \"version\", \"descriptio",
     "n\": \"JSON version document.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"not",
-    "es\": \"\"}], \"response_subtype\": null, \"responds_to\": 53, \"notes\": \"\"}, {\"subtype\": 100, \"name\": \"SysE",
-    "rror\", \"description\": \"An error sent to one client — including why one of its messages was refused b",
-    "y the basic checks.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 8, \"name\": \"",
-    "text\", \"description\": \"The error.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": []",
-    ", \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 110, \"name",
-    "\": \"ListAgents\", \"description\": \"Ask for the attached agents.\", \"direction\": \"in\", \"input_tlvs\": [],",
-    " \"output_tlvs\": [], \"response_subtype\": 111, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 111, \"na",
-    "me\": \"ListAgentsResponse\", \"description\": \"The attached agents.\", \"direction\": \"out\", \"input_tlvs\": ",
-    "[], \"output_tlvs\": [{\"type_id\": 8, \"name\": \"agents\", \"description\": \"JSON list of attached agents.\",",
-    " \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\"",
-    ": null, \"responds_to\": 110, \"notes\": \"\"}, {\"subtype\": 114, \"name\": \"ListSubs\", \"description\": \"Ask f",
-    "or the subscription table, or one agent's subscriptions.\", \"direction\": \"in\", \"input_tlvs\": [{\"type_",
-    "id\": 2, \"name\": \"attach_id\", \"description\": \"Only this agent's subscriptions; echoed in the reply.\",",
-    " \"required\": false, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"output_tlvs\": []",
-    ", \"response_subtype\": 115, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 115, \"name\": \"ListSubsResp",
-    "onse\", \"description\": \"Subscriptions: reg_id, attach_id, agent_name, agent_mtype, channel, mtype, su",
-    "btype, match_hex.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 18, \"name\": \"s",
-    "ubscriptions\", \"description\": \"JSON subscription table.\", \"required\": true, \"repeated\": false, \"unit",
-    "\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 114, \"notes\": \"\"}, {",
-    "\"subtype\": 119, \"name\": \"ReceiverCount\", \"description\": \"Sent to the sender of a message sent with S",
-    "END_RCVS: its receivers by kind (MONITOR = observer, PERM_KEEP_CONN = critical).\", \"direction\": \"out",
-    "\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 16, \"name\": \"message\", \"description\": \"The message ",
-    "counted.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id",
-    "\": 2, \"name\": \"critical\", \"description\": \"Receivers attached with PERM_KEEP_CONN.\", \"required\": true",
-    ", \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"non_critical",
-    "\", \"description\": \"Other receivers.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": ",
-    "[], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"observers\", \"description\": \"Receivers attached with MONITO",
-    "R.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subt",
-    "ype\": null, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 120, \"name\": \"ReceiverQuery\", \"descriptio",
-    "n\": \"Ask who would receive a message, by kind; nothing is delivered. Any further TLVs are the messag",
-    "e fields.\", \"direction\": \"in\", \"input_tlvs\": [{\"type_id\": 2, \"name\": \"mtype\", \"description\": \"The me",
-    "ssage type.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type",
-    "_id\": 2, \"name\": \"subtype\", \"description\": \"The subtype.\", \"required\": true, \"repeated\": false, \"uni",
-    "t\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"channel\", \"description\": \"The channel",
-    " (default 1).\", \"required\": false, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"o",
-    "utput_tlvs\": [], \"response_subtype\": 121, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 121, \"name\"",
-    ": \"ReceiverCounts\", \"description\": \"Who would receive the message, by kind.\", \"direction\": \"out\", \"i",
-    "nput_tlvs\": [], \"output_tlvs\": [{\"type_id\": 2, \"name\": \"mtype\", \"description\": \"As asked.\", \"require",
-    "d\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"subt",
-    "ype\", \"description\": \"As asked.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], ",
-    "\"notes\": \"\"}, {\"type_id\": 2, \"name\": \"channel\", \"description\": \"As asked.\", \"required\": true, \"repea",
-    "ted\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"critical\", \"descript",
-    "ion\": \"Receivers attached with PERM_KEEP_CONN.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"o",
-    "perators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"non_critical\", \"description\": \"Other receivers.",
-    "\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"n",
-    "ame\": \"observers\", \"description\": \"Receivers attached with MONITOR.\", \"required\": true, \"repeated\": ",
-    "false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 120, \"no",
-    "tes\": \"\"}]",
+    "es\": \"\"}], \"response_subtype\": null, \"responds_to\": 53, \"notes\": \"\"}, {\"subtype\": 60, \"name\": \"Prote",
+    "ctedAccess\", \"description\": \"Whether an agent may use the protected channel (9), sent to it alone if",
+    " the answer given in AttachConfirm changes.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [",
+    "{\"type_id\": 8, \"name\": \"answer\", \"description\": \"protected=yes, or protected=no, and why.\", \"require",
+    "d\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"",
+    "responds_to\": null, \"notes\": \"\"}, {\"subtype\": 100, \"name\": \"SysError\", \"description\": \"An error sent",
+    " to one client — including why one of its messages was refused by the basic checks.\", \"direction\": \"",
+    "out\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 8, \"name\": \"text\", \"description\": \"The error.\", ",
+    "\"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\":",
+    " null, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 110, \"name\": \"ListAgents\", \"description\": \"Ask",
+    " for the attached agents.\", \"direction\": \"in\", \"input_tlvs\": [], \"output_tlvs\": [], \"response_subtyp",
+    "e\": 111, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 111, \"name\": \"ListAgentsResponse\", \"descript",
+    "ion\": \"The attached agents.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 8, \"",
+    "name\": \"agents\", \"description\": \"JSON list of attached agents.\", \"required\": true, \"repeated\": false",
+    ", \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 110, \"notes\":",
+    " \"\"}, {\"subtype\": 114, \"name\": \"ListSubs\", \"description\": \"Ask for the subscription table, or one ag",
+    "ent's subscriptions.\", \"direction\": \"in\", \"input_tlvs\": [{\"type_id\": 2, \"name\": \"attach_id\", \"descri",
+    "ption\": \"Only this agent's subscriptions; echoed in the reply.\", \"required\": false, \"repeated\": fals",
+    "e, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"output_tlvs\": [], \"response_subtype\": 115, \"responds",
+    "_to\": null, \"notes\": \"\"}, {\"subtype\": 115, \"name\": \"ListSubsResponse\", \"description\": \"Subscriptions",
+    ": reg_id, attach_id, agent_name, agent_mtype, channel, mtype, subtype, match_hex.\", \"direction\": \"ou",
+    "t\", \"input_tlvs\": [], \"output_tlvs\": [{\"type_id\": 18, \"name\": \"subscriptions\", \"description\": \"JSON ",
+    "subscription table.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}",
+    "], \"response_subtype\": null, \"responds_to\": 114, \"notes\": \"\"}, {\"subtype\": 119, \"name\": \"ReceiverCou",
+    "nt\", \"description\": \"Sent to the sender of a message sent with SEND_RCVS: its receivers by kind (MON",
+    "ITOR = observer, PERM_KEEP_CONN = critical).\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": ",
+    "[{\"type_id\": 16, \"name\": \"message\", \"description\": \"The message counted.\", \"required\": true, \"repeat",
+    "ed\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"critical\", \"descripti",
+    "on\": \"Receivers attached with PERM_KEEP_CONN.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"op",
+    "erators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"non_critical\", \"description\": \"Other receivers.\"",
+    ", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"na",
+    "me\": \"observers\", \"description\": \"Receivers attached with MONITOR.\", \"required\": true, \"repeated\": f",
+    "alse, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": null, \"no",
+    "tes\": \"\"}, {\"subtype\": 120, \"name\": \"ReceiverQuery\", \"description\": \"Ask who would receive a message",
+    ", by kind; nothing is delivered. Any further TLVs are the message fields.\", \"direction\": \"in\", \"inpu",
+    "t_tlvs\": [{\"type_id\": 2, \"name\": \"mtype\", \"description\": \"The message type.\", \"required\": true, \"rep",
+    "eated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"subtype\", \"descrip",
+    "tion\": \"The subtype.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"",
+    "}, {\"type_id\": 2, \"name\": \"channel\", \"description\": \"The channel (default 1).\", \"required\": false, \"",
+    "repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}], \"output_tlvs\": [], \"response_subtype\":",
+    " 121, \"responds_to\": null, \"notes\": \"\"}, {\"subtype\": 121, \"name\": \"ReceiverCounts\", \"description\": \"",
+    "Who would receive the message, by kind.\", \"direction\": \"out\", \"input_tlvs\": [], \"output_tlvs\": [{\"ty",
+    "pe_id\": 2, \"name\": \"mtype\", \"description\": \"As asked.\", \"required\": true, \"repeated\": false, \"unit\":",
+    " \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"subtype\", \"description\": \"As asked.\", \"r",
+    "equired\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\":",
+    " \"channel\", \"description\": \"As asked.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\"",
+    ": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"critical\", \"description\": \"Receivers attached with PERM_",
+    "KEEP_CONN.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_",
+    "id\": 2, \"name\": \"non_critical\", \"description\": \"Other receivers.\", \"required\": true, \"repeated\": fal",
+    "se, \"unit\": \"\", \"operators\": [], \"notes\": \"\"}, {\"type_id\": 2, \"name\": \"observers\", \"description\": \"R",
+    "eceivers attached with MONITOR.\", \"required\": true, \"repeated\": false, \"unit\": \"\", \"operators\": [], ",
+    "\"notes\": \"\"}], \"response_subtype\": null, \"responds_to\": 120, \"notes\": \"\"}]",
     NULL
 };
 /* END GENERATED */
@@ -2076,8 +2163,10 @@ static int route_message_ex(UMMRouter *r, int from_attach,
 {
     int delivered = 0;
 
-    /* iterate channel=0 (wildcard) AND exact channel */
+    /* iterate channel=0 (wildcard) AND exact channel; the protected channel
+     * goes to its own subscriptions only, and only to agents still allowed */
     for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0 && hdr->channel == CHAN_PROTECTED) continue;
         int ch = (pass == 0) ? 0 : (int)hdr->channel;
         unsigned cb = CHAN_BUCKET(ch);
 
@@ -2101,6 +2190,12 @@ static int route_message_ex(UMMRouter *r, int from_attach,
                 if (!tlv_content_match(payload, pay_len,
                                         e->match_tlvs, e->match_len))
                     continue;
+
+                if (hdr->channel == CHAN_PROTECTED) {
+                    char why[160];
+                    if (protected_refused(r, &r->attaches[e->attach_idx], 0, why, sizeof why))
+                        continue;
+                }
 
                 kinds_add(r, kinds, e->attach_idx);
                 if (dry_run) { delivered++; continue; }
@@ -2233,7 +2328,7 @@ static bool router_only_subtype(int32_t st) {
     case ST_SYS_ERROR: case ST_SYS_INFO: case ST_SYS_WARN: case ST_SYS_DENIED:
     case ST_LIST_AGENTS_RESPONSE: case ST_LIST_TYPES_RESPONSE:
     case ST_LIST_SUBS_RESPONSE: case ST_AGENT_FACTS: case ST_MESSAGE_DENIED:
-    case ST_RECEIVER_COUNT: case ST_RECEIVER_COUNTS:
+    case ST_RECEIVER_COUNT: case ST_RECEIVER_COUNTS: case ST_PROTECTED_ACCESS:
         return true;
     default:
         return false;
@@ -2299,6 +2394,30 @@ static void deny_message(UMMRouter *r, int attach_idx, const UMMHeader *h,
     tlv_encode_int(pay, sizeof pay, &plen, h->mtype, MWORD_NONE, META_NONE);
     tlv_encode_int(pay, sizeof pay, &plen, h->subtype, MWORD_NONE, META_NONE);
     tlv_encode_string(pay, sizeof pay, &plen, TIER_NAMES[need], MWORD_NONE, META_NONE);
+    router_publish(r, MTYPE_UMM, ST_MESSAGE_DENIED, CHAN_APP, 0, pay, plen);
+}
+
+/* Refuse a message or a subscription on the protected channel.  As
+ * UMMRouter._deny_message with protected_why. */
+static void deny_protected(UMMRouter *r, int attach_idx, const UMMHeader *h, const char *why)
+{
+    AttachInfo *a = &r->attaches[attach_idx];
+    uint32_t n = ++a->denied;
+    if (n <= 10 || n % 100 == 0) {
+        fprintf(stderr, "[UMMRouter] DENIED %s (attach %u): mtype=%d subtype=%d on the "
+                        "protected channel: %s [%u so far]\n",
+                a->process_name[0] ? a->process_name : "anon", a->attach_id,
+                h->mtype, h->subtype, why, n);
+        char text[240];
+        snprintf(text, sizeof text, "message (%d,%d) refused: channel %d is protected, and %s",
+                 h->mtype, h->subtype, CHAN_PROTECTED, why);
+        send_denied(r, attach_idx, text);
+    }
+    uint8_t pay[128]; size_t plen = 0;
+    tlv_encode_attid(pay, sizeof pay, &plen, r->router_id, a->attach_id);
+    tlv_encode_int(pay, sizeof pay, &plen, h->mtype, MWORD_NONE, META_NONE);
+    tlv_encode_int(pay, sizeof pay, &plen, h->subtype, MWORD_NONE, META_NONE);
+    tlv_encode_string(pay, sizeof pay, &plen, "protected", MWORD_NONE, META_NONE);
     router_publish(r, MTYPE_UMM, ST_MESSAGE_DENIED, CHAN_APP, 0, pay, plen);
 }
 
@@ -2399,6 +2518,18 @@ static void dispatch(UMMRouter *r, int attach_idx,
     if (problem) {
         report_violation(r, attach_idx, &stamped, problem);
         if (!r->checks_warn) return;
+    }
+
+    /* The protected channel: listed identities only, to send or to subscribe
+     * (a REGISTER travels on the channel it asks for). */
+    if (stamped.channel == CHAN_PROTECTED &&
+        !(stamped.mtype == MTYPE_UMM && stamped.subtype == ST_UNREGISTER)) {
+        char why[160];
+        int relayed = (int)(((uint32_t)stamped.flags & MSG_RELAY_TIER) >> MSG_RELAY_SHIFT);
+        if (protected_refused(r, a, stamped.mtype == MTYPE_UMM ? 0 : relayed, why, sizeof why)) {
+            deny_protected(r, attach_idx, &stamped, why);
+            return;
+        }
     }
 
     /* Permissions: the sender's tier against [permissions]. */

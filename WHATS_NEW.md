@@ -10,6 +10,60 @@ own files (umm.local.conf, identities.conf and keys/, and any agents or
 UMM Manager Guide, section 1.4, has the details.
 
 
+## Next release
+
+- A protected channel, number 9. Until now anybody could listen to any
+  message: [permissions] says who may send, not who may hear. On channel 9
+  only the identities you list may send or listen:
+
+      [permissions]
+      protected = camera, recorder
+
+  With no list, or in Open mode, nobody may use it. A subscription on channel
+  0, which hears every other channel, does not hear this one. Nothing uses the
+  channel yet: it is there for agents you write, and for the cameras later.
+- The message version is now 1.5. An agent refuses to use the protected
+  channel through an older router, which would pass the message to anybody.
+  Otherwise old and new agents and routers work together as before.
+- Two surveillance computers: each can now watch the other's cameras live. UMM
+  Surveillance shows them beside its own, with a Watch button, and the Camera
+  Viewer lists them, such as "Camera 1, front-door (on mac-mini)". A camera's
+  pictures cross your network only while somebody is
+  watching it, and they are not encrypted.
+- A bridge can forward one camera's messages out of several: a ForwardRequest
+  with Int[index] brings only the messages that have that Int[index].
+- The Manager has links to the Chess, Parcel sorting and Tank demos: one press
+  starts the demo and opens its page. Any group can have one, with a line in
+  its section of umm.conf or umm.local.conf:
+
+      [group.myproject]
+      link = Greenhouse http://localhost:8080/
+
+- The Manager's Surveillance link is no longer there to begin with, as many
+  people use UMM for other things. If you used it, put it back with this in
+  umm.local.conf; it now opens the UMM Surveillance app itself:
+
+      [group.surveillance]
+      link = Surveillance /surveillance
+
+- UMM Surveillance: Remove camera now works for a computer's first camera too,
+  with a warning if it is the only one. A computer with no camera of its own
+  can keep the other's recordings without being reported as faulty.
+- Fixed: on a Raspberry Pi, Add a camera listed a dozen of the Pi's own video
+  converters (/dev/video10 and so on) as cameras. On any Linux machine, a USB
+  camera is now listed once, not twice.
+- Fixed: on a Raspberry Pi, UMM's windows could freeze as they began to play a
+  camera's video. The fault is in the Pi's hardware video decoder, so they now
+  use the software one. If a window's page ever stops on Linux, it is loaded
+  again by itself.
+- Fixed: after you had changed between cameras about six times, the Camera
+  Viewer could stop until its page was opened again.
+- Security fix: an agent attached with PERM_KEEP_CONN has its place, and the
+  messages it missed, kept for it while it is away. Another agent using the
+  same name could take that place, and with it the identity and tier of the
+  first. Now only the same identity gets it back.
+
+
 ## 1.10.0 - 2 January 2027
 
 The main thing in this release is network cameras, which UMM Surveillance now

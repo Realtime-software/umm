@@ -236,6 +236,14 @@ int umm_agent_register(UMMAgent *ag,
  */
 bool umm_agent_unregister(UMMAgent *ag, int reg_id);
 
+/* ── the protected channel (CHAN_PROTECTED, 9) ────────────────────────────── */
+
+/** May this agent send and subscribe on CHAN_PROTECTED?  Only if the router is
+ *  UMM 1.5 or later and said so at attach.  If not, umm_agent_send() and
+ *  umm_agent_register() there fail and nothing leaves this agent: an older
+ *  router would hand the message to anyone.  umm_agent_last_error() says why. */
+bool umm_agent_protected(const UMMAgent *ag);
+
 /* ── sending ──────────────────────────────────────────────────────────────── */
 
 /**

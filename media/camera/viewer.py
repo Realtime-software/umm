@@ -6,8 +6,17 @@ the videos the video agent plays, with their sound, on a small web page, live,
 wherever the messages reach: the camera can be on another computer, behind a
 bridge.
 
-mtype = 5511  (CameraViewer) - its mtype names it; it sends nothing but
-questions to whoever keeps the recordings (Query, to 5515)
+mtype = 5511  (CameraViewer) - its mtype names it; it sends only
+    5510,105  CameraStatus    which cameras are there?
+    5522,101  ForwardRequest  to SurveillanceBridge, for a camera of the other
+                              surveillance computer, while somebody watches it
+
+The other computer's cameras: SurveillanceBridge brings their CameraState
+here on channel 7, and this lists them after the cameras here ("Camera 1,
+front-door (on mac-mini)", ?camera=o1).  Their Frames and Segments are asked
+for one camera at a time, for FETCH seconds at once, renewed while a page shows
+that camera, and they too come on channel 7, which the observer and the
+recorder here do not listen to: a camera is watched and recorded where it is.
 
 Receives:
     5510,101  Frame     every camera's (or one, with --only)
@@ -50,11 +59,12 @@ sys.path.insert(0, str(Path(__file__).parent.parent.parent))
 
 from umm.agent import UMMAgent
 from umm.cli import standard_parser, parse_standard, apply_permanent
+from umm.core.messages import Channel
 from umm.core.meta import INT_META_INDEX
 from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
 from media.camera.common import (label_of, CAMERA_STATUS, CAMERA_STATE,
-                                 MT_CAMERA, MT_VIEWER, FRAME, PICTURE, SEGMENT, INT,
+                                 MT_CAMERA, MT_VIEWER, MT_OTHER, FRAME, PICTURE, SEGMENT, INT,
                                     fields, frame_from, segment_from)
 from media.video.common import MT_VIDEO, SEGMENT as V_SEGMENT, VIDEO_STATE, META_FILE
 from media.camera.common import META_STATE
@@ -106,9 +116,14 @@ async function start(v,has){if(hold)return;
  try{await v.play();}catch(e){                    // a page not clicked yet may only play silently
   if(!v.muted&&e.name==='NotAllowedError'){v.muted=true; v.play().catch(()=>{});}}
  soundButton(v,has);}
+const esc=t=>String(t).replace(/&/g,'&amp;').replace(/</g,'&lt;');
+let getting=null;                                 // the video being fetched: let go of when another is shown,
+                                                  // as a browser has only six connections for this page
 function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; const g=++gen;
+ if(getting)getting.abort(); getting=new AbortController(); const signal=getting.signal;
  const q='camera='+encodeURIComponent(camera)+'&t='+Date.now();
- if(codec!=='h264'){view.innerHTML='<img alt="Camera '+camera+'" src="'+(share?'/frame.jpg?':'/stream?')+q+'">';
+ if(!codec)view.innerHTML='<span>Fetching the picture from the other computer\u2026</span>';   // the next /status asks for it
+ else if(codec!=='h264'){view.innerHTML='<img alt="Camera '+camera+'" src="'+(share?'/frame.jpg?':'/stream?')+q+'">';
   if(share){const i=view.querySelector('img'), next=ms=>setTimeout(()=>{if(g===gen)i.src='/frame.jpg?camera='+encodeURIComponent(camera)+'&t='+Date.now();},ms);
    i.onload=()=>next(150); i.onerror=()=>next(1500);}}
  else if(!MS||!MS.isTypeSupported('video/mp4; codecs="'+mime+'"')){
@@ -138,10 +153,10 @@ function show(c,codec,mime){camera=String(c); showing=camera; kind=codec+mime; c
      if(v.paused&&!hold)start(v,has);
      if(!sb.updating&&end>60&&v.buffered.start(0)<end-30){try{sb.remove(0,end-30);}catch(e){}}}});
    try{for(let after=0;share&&g===gen;){
-     const r=await fetch('/new?'+q+'&after='+after); if(!r.ok||r.headers.get('X-Again'))break;
+     const r=await fetch('/new?'+q+'&after='+after,{signal}); if(!r.ok||r.headers.get('X-Again'))break;
      const b=await r.arrayBuffer(); after=r.headers.get('X-Upto'); if(b.byteLength){queue.push(b); pump();}
      await rest(250);}
-    if(!share){const r=await fetch('/video?'+q); const rd=r.body.getReader();
+    if(!share){const r=await fetch('/video?'+q,{signal}); const rd=r.body.getReader();
     for(;;){const {value,done}=await rd.read(); if(done||g!==gen)break; queue.push(value); pump();}}
    }catch(e){}
    if(g===gen)setTimeout(()=>{if(g===gen)show(camera,'h264',mime)},video?100:1000);   // the stream ended: again
@@ -152,7 +167,7 @@ let last=[];
 async function poll(){try{
  const s=await (await fetch('/status?camera='+encodeURIComponent(camera||''))).json();
  if(s.cameras.length>1||camera){sel.hidden=false;
-  sel.innerHTML=s.cameras.map(x=>'<option value="'+x.key+'">'+x.name.replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</option>').join('');}
+  sel.innerHTML=s.cameras.map(x=>'<option value="'+x.key+'">'+esc(x.name)+'</option>').join('');}
  last=s.cameras;
  if(camera===null&&s.cameras.length){const x=s.cameras.find(x=>x.age<5)||s.cameras[0]; show(x.key,x.codec,x.mime);}   // one that is live
  const c=s.cameras.find(x=>String(x.key)===camera);
@@ -161,10 +176,13 @@ async function poll(){try{
   if(v&&hold&&!v.paused)v.pause(); else if(v&&!hold&&v.paused&&v.buffered.length)start(v,c.mime.includes('mp4a'));}
  if(c&&(showing===null||c.codec+c.mime!==kind))show(c.key,c.codec,c.mime);   // first, or it changed
  if(camera!==null)sel.value=camera;
- const save=document.getElementById('save');
- if(c){save.hidden=!c.picture; save.href='/frame.jpg?camera='+encodeURIComponent(camera);
+ const save=document.getElementById('save'), what=document.getElementById('what');
+ if(!c&&/^o/.test(camera||'')){save.hidden=true; what.textContent='The other computer, or that camera, is not answering.';}
+ else if(c&&!c.codec){save.hidden=true; what.textContent=c.name; const s=view.querySelector('span');
+  if(s)s.textContent=c.off?'This camera is turned off, on the other computer.':'Fetching the picture from the other computer\u2026';}
+ else if(c){save.hidden=!c.picture; save.href='/frame.jpg?camera='+encodeURIComponent(camera);
   save.download='camera'+camera+'-'+c.seq+'.jpg';
-  document.getElementById('what').textContent=c.name+(c.file?' \\u00b7 '+c.file:'')+' \\u00b7 '+c.width+'\\u00d7'+c.height+
+  what.textContent=c.name+(c.file?' \\u00b7 '+c.file:'')+' \\u00b7 '+c.width+'\\u00d7'+c.height+
    (c.codec==='h264'?' \\u00b7 H.264 \\u00b7 '+c.kbs+' KB/s':' \\u00b7 '+c.fps+' fps \\u00b7 '+Math.round(c.kb)+' KB a picture')+
    ' \\u00b7 '+(c.state||(c.age<5?'live':'last '+Math.round(c.age)+' s ago'))+' \\u00b7 '+c.frames+' received';}
  }catch(e){} setTimeout(poll,isVideo()?400:1000)}
@@ -193,8 +211,13 @@ def put_newest(q: queue.Queue, item) -> None:
 class Feed:
     """One camera: its latest picture, the times of recent ones, and who is watching."""
 
-    def __init__(self, key) -> None:
+    def __init__(self, key, place: str = '') -> None:
         self.key = key
+        # a camera of the other surveillance computer: key 'o1' is its camera 1
+        self.other = int(key[1:]) if isinstance(key, str) and key[0] == 'o' else None
+        self.place, self.off = place, False            # where it is, and whether it is off
+        self.wanted = self.fetched = float('-inf')     # when a page showed it, when it was asked for
+        self.unanswered = 0                            # CameraStatus since its last CameraState
         self.latest = None             # the frame_from() dict: the latest JPEG
         self.codec = 'jpeg'            # what it sends now: jpeg or h264
         self.segment = None            # the segment_from() dict: the latest H.264
@@ -204,8 +227,8 @@ class Feed:
         self.listeners = set()         # JPEG watchers' queues
         self.watchers = set()          # H.264 watchers' queues
         # a video (media/video), not a camera: key 'v1' is video 1
-        self.video = isinstance(key, str)
-        self.name = f'Video {key[1:]}' if self.video else f'Camera {key}'
+        self.video = isinstance(key, str) and self.other is None
+        self.name = f'Video {key[1:]}' if self.video else f'Camera {key if self.other is None else self.other}'
         self.recent = []               # its last few segments, for a browser that joins
         # the same for a page that asks for what is new: numbered from the time
         # it started, so that a page from before a restart is told to start again
@@ -213,6 +236,12 @@ class Feed:
         self.kept = collections.deque(maxlen=6)        # (its number, the segment)
         self.state = self.file = ''    # what the video agent says it is doing
 
+
+FETCH = 20             # seconds of another computer's camera asked for at a time
+RENEW = 5              # and how often it is asked again while it is watched
+ASK = 10               # seconds between asking which cameras there are, while a page is open
+SHOWN = 5              # a page asks /status every second: one that has not for this long is gone
+GONE = 3               # CameraStatus unanswered before the other's camera is no longer listed
 
 JOIN = 3               # segments of a video a browser that joins starts with
 
@@ -223,19 +252,107 @@ class Viewer:
         self.feeds = {}
         self.labels = {}               # camera number -> what that camera is called
         self.lock = threading.Lock()
+        self.agent = agent
+        self.page = float('-inf')      # when a page last asked /status
+        self.asked = float('-inf')     # when CameraStatus was last sent
+        self.wake = threading.Event()  # a page wants something now
 
     def what(self) -> str:
         return f'camera {self.args.only}' if self.args.only is not None else 'every camera'
 
-    def on_frame(self, msg) -> None:
+    # ── the other surveillance computer's cameras ─────────────────────────────
+
+    def on_other_state(self, msg) -> None:
+        """A CameraState that SurveillanceBridge brought: list that camera."""
+        f = fields(msg)
+        number = f.get(('Int', INT_META_INDEX))
+        try:
+            doc = json.loads(f.get(('JSON', 0)) or '{}')
+        except ValueError:
+            return
+        if number is None:
+            return
+        with self.lock:
+            key = f'o{number}'
+            feed = self.feeds.get(key)
+            if feed is None:
+                feed = self.feeds[key] = Feed(key)
+                feed.codec = ''
+            feed.place = str(doc.get('node') or '') or 'the other computer'
+            feed.off = f.get(('Char', META_STATE)) == 'off'
+            feed.unanswered = 0
+            self.labels[key] = label_of(doc)
+
+    def on_other_frame(self, msg) -> None:
+        self.on_frame(msg, other=True)
+
+    def on_other_segment(self, msg) -> None:
+        self.on_segment(msg, other=True)
+
+    def shown(self, camera: str) -> None:
+        """A page is open, and shows CAMERA (its key, or '' for none yet)."""
+        now = time.monotonic()
+        with self.lock:
+            new, self.page = now - self.page > SHOWN, now
+            feed = self.feeds.get(camera)
+            if feed is not None and feed.other is not None:
+                new, feed.wanted = new or now - feed.wanted > SHOWN, now
+        if new:
+            self.wake.set()
+
+    def tend(self, now: float) -> list:
+        """What to ask for now: (mtype, subtype, fields) of each message."""
+        out = []
+        with self.lock:
+            if now - self.page <= SHOWN and now - self.asked >= ASK:
+                self.asked = now
+                out.append((MT_CAMERA, CAMERA_STATUS, []))
+                for feed in [f for f in self.feeds.values() if f.other is not None]:
+                    feed.unanswered += 1
+                    if feed.unanswered > GONE:
+                        for q in list(feed.watchers):
+                            put_newest(q, None)
+                        del self.feeds[feed.key]
+            for feed in self.feeds.values():
+                if feed.other is None:
+                    continue
+                if now - feed.wanted <= SHOWN:
+                    if now - feed.fetched >= RENEW:
+                        feed.fetched = now
+                        out += [(MT_OTHER, 101, [INT.make_tlv(MT_CAMERA), INT.make_tlv(sub), INT.make_tlv(FETCH),
+                                                 INT.make_tlv(feed.other, meta=INT_META_INDEX)])
+                                for sub in (FRAME, SEGMENT)]
+                elif feed.codec and now - feed.fetched > FETCH + RENEW:
+                    # nobody has watched it for a while: what it has is old
+                    feed.codec, feed.latest, feed.segment, feed.recent = '', None, None, []
+                    feed.start = feed.count
+                    feed.kept.clear()
+                    for q in list(feed.watchers):
+                        put_newest(q, None)
+        return out
+
+    def tending(self) -> None:
+        while True:
+            self.wake.wait(1.0)
+            self.wake.clear()
+            for mtype, subtype, tlvs in self.tend(time.monotonic()):
+                try:
+                    self.agent.send(mtype, subtype, tlvs)
+                except Exception:          # no connection just now: it is asked again
+                    pass
+
+    def on_frame(self, msg, other: bool = False) -> None:
         f = frame_from(fields(msg))
         if f is None:
             return
         now = time.time()
         with self.lock:
-            feed = self.feeds.get(f['camera'])
+            key = f"o{f['camera']}" if other else f['camera']
+            feed = self.feeds.get(key)
+            if feed is None and other:
+                return                     # not one that has said what it is
             if feed is None:
-                feed = self.feeds[f['camera']] = Feed(f['camera'])
+                feed = self.feeds[key] = Feed(key)
                 if not self.args.quiet:
                     print(f"[VIEWER] camera {f['camera']}: {f['width']}x{f['height']}", flush=True)
             feed.latest, feed.received = f, feed.received + 1
@@ -253,14 +370,16 @@ class Viewer:
         while feed.sizes and feed.sizes[0][0] < now - 5:
             feed.sizes.pop(0)
 
-    def on_segment(self, msg, video: bool = False) -> None:
+    def on_segment(self, msg, video: bool = False, other: bool = False) -> None:
         f = segment_from(fields(msg))
         if f is None:
             return
         now = time.time()
-        key = f"v{f['camera']}" if video else f['camera']
+        key = f"{'v' if video else 'o'}{f['camera']}" if video or other else f['camera']
         with self.lock:
             feed = self.feeds.get(key)
+            if feed is None and other:
+                return
             if feed is None:
                 feed = self.feeds[key] = Feed(key)
                 if not self.args.quiet:
@@ -302,8 +421,9 @@ class Viewer:
                 feed.file = f.get(('Char', META_FILE), '')
 
     def keys(self) -> list:
-        """The cameras by number, then the videos."""
-        return sorted(self.feeds, key=lambda k: (isinstance(k, str), k))
+        """The cameras here by number, the other computer's, then the videos."""
+        return sorted(self.feeds, key=lambda k: (0, k) if isinstance(k, int) else
+                      ('ov'.index(k[0]) + 1, int(k[1:])))
 
     def find(self, camera: str):
         with self.lock:
@@ -324,7 +444,8 @@ class Viewer:
 
     def named(self, feed: Feed) -> str:
         label = '' if feed.video else self.labels.get(feed.key)
-        return f'{feed.name}, {label}' if label else feed.name
+        name = f'{feed.name}, {label}' if label else feed.name
+        return f'{name} (on {feed.place})' if feed.other is not None else name
 
     def status(self) -> dict:
         now = time.time()
@@ -332,19 +453,22 @@ class Viewer:
             out = []
             for k in self.keys():
                 feed = self.feeds[k]
-                f = feed.segment if feed.codec == 'h264' else feed.latest
+                f = (feed.segment if feed.codec == 'h264' else feed.latest) or {'seq': 0, 'width': 0, 'height': 0}
                 t, sz = feed.times, feed.sizes
                 fps = round((len(t) - 1) / (t[-1] - t[0]), 1) if len(t) > 1 and t[-1] > t[0] else 0
                 span = sz[-1][0] - sz[0][0] if len(sz) > 1 else 0
+                age = round(now - (t[-1] if t else 0), 1)
+                # the other computer's camera, turned off there: its last picture is not shown
+                codec = '' if feed.other is not None and feed.off and age > 5 else feed.codec
                 out.append({'key': k, 'name': self.named(feed), 'state': feed.state,
-                            'file': feed.file, 'codec': feed.codec,
-                            'mime': feed.segment['mime'] if feed.segment else '',
+                            'file': feed.file, 'codec': codec, 'off': feed.off,
+                            'mime': feed.segment['mime'] if feed.segment and codec else '',
                             'seq': f['seq'], 'width': f['width'], 'height': f['height'],
                             'kb': len(f.get('image') or f.get('video') or b'') / 1024,
                             'kbs': round(sum(n for _, n in sz[1:]) / 1024 / span) if span else 0,
                             'fps': fps, 'frames': feed.received,
                             'picture': feed.latest is not None,
-                            'age': round(now - (t[-1] if t else 0), 1)})
+                            'age': age})
         return {'what': self.what(), 'cameras': out}
 
     # ── the web page ──────────────────────────────────────────────────────────
@@ -384,6 +508,7 @@ class Viewer:
                 if url.path == '/':
                     self.reply(PAGE.encode(), 'text/html; charset=utf-8')
                 elif url.path == '/status':
+                    viewer.shown(camera)
                     self.reply(json.dumps(viewer.status()).encode(), 'application/json',
                                anyone=True)
                 elif url.path == '/video':
@@ -531,6 +656,11 @@ def main() -> None:
     if args.only is None:
         agent.register(mtype=MT_VIDEO, subtype=V_SEGMENT, callback=viewer.on_video)
         agent.register(mtype=MT_VIDEO, subtype=VIDEO_STATE, callback=viewer.on_video_state)
+        ch = int(Channel.BRIDGE)
+        agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=viewer.on_other_state, channel=ch)
+        agent.register(mtype=MT_CAMERA, subtype=FRAME, callback=viewer.on_other_frame, channel=ch)
+        agent.register(mtype=MT_CAMERA, subtype=SEGMENT, callback=viewer.on_other_segment, channel=ch)
+        threading.Thread(target=viewer.tending, daemon=True).start()
     viewer.serve()
     print(f"[VIEWER] {args.name}: showing {viewer.what()}", flush=True)
     try:

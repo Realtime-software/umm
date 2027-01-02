@@ -500,6 +500,31 @@ class LateCameraTest(unittest.TestCase):
         self.assertEqual((self.cam.cameras, self.cam.mics), (['Other'], ['Mic']))
 
 
+class LinuxCamerasTest(unittest.TestCase):
+    """Which of Linux's /dev/video* are cameras."""
+
+    def about(self, driver, everything, this=0):
+        import struct
+        return struct.pack('=16s32s32sIII12x', driver, b'', b'', 0, everything, this)
+
+    def test_which_are_cameras(self):
+        has = 0x80000000
+        for driver, everything, this, camera in (
+                (b'uvcvideo', has | 0x04A00001, 0x04200001, True),         # a USB camera's pictures
+                (b'uvcvideo', has | 0x04A00001, 0x04A00000, False),        # and its notes about them
+                (b'bcm2835-codec', has | 0x04004000, 0x04004000, False),
+                (b'bcm2835-isp', has | 0x04200001, 0x04200001, False),     # says that it captures
+                (b'rpi-hevc-dec', has | 0x04004000, 0x04004000, False),
+                (b'unicam', has | 0x04200001, 0x04200001, True),
+                (b'old', 0x04000001, 0, True)):                            # from before device_caps
+            with self.subTest(driver=driver, this=this):
+                self.assertEqual(K.is_camera('/dev/video0', lambda p: self.about(driver, everything, this)), camera)
+
+        def refuse(path):
+            raise PermissionError(13, 'Permission denied')
+        self.assertTrue(K.is_camera('/dev/video0', refuse))
+
+
 class OpenTest(unittest.TestCase):
 
     def open(self, *formats):
@@ -902,6 +927,67 @@ class ViewerTest(unittest.TestCase):
         for i in range(2, 6):
             v.on_frame(msg(C.frame_tlvs(1, i, float(i), 640, 360, 'jpeg', bytes([i]))))
         self.assertEqual([q.get_nowait(), q.get_nowait()], [b'\x04', b'\x05'])
+
+    def other(self, number=1, node='mac-mini', state='on', device='front-door'):
+        return msg([CHAR.make_tlv(state, meta=C.META_STATE), INT.make_tlv(number, meta=V.INT_META_INDEX),
+                    K.JSON.make_tlv(json.dumps({'node': node, 'settings': {'device': device}}))], channel=7)
+
+    def test_the_other_computers_cameras(self):
+        """Listed after those here, by where they are, and fetched only while watched."""
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        seg = lambda n: msg(C.segment_tlvs(1, n, 1.0 * n, 1000, 640, 360, 'avc1.64001F', b'I', b'V%d' % n))  # noqa: E731
+        v.on_other_segment(seg(1))                     # nobody has said what that is
+        self.assertEqual(v.feeds, {})
+        v.on_other_state(self.other())
+        v.on_segment(seg(7))                           # the camera 1 here is another
+        both = v.status()['cameras']
+        self.assertEqual([(c['key'], c['name'], c['codec']) for c in both],
+                         [(1, 'Camera 1', 'h264'), ('o1', 'Camera 1, front-door (on mac-mini)', '')])
+        self.assertEqual(v.tend(1000.0), [])           # no page is open
+
+        with mock.patch.object(V.time, 'monotonic', lambda: 1000.0):
+            v.shown('1')
+        self.assertTrue(v.wake.is_set())
+        self.assertEqual(v.tend(1000.0), [(5510, 105, [])])      # which there are, but no pictures
+        with mock.patch.object(V.time, 'monotonic', lambda: 1001.0):
+            v.shown('o1')
+        asked = [(m, s, [t.value[-1] for t in tl[1:]]) for m, s, tl in v.tend(1001.0)]
+        self.assertEqual(asked, [(5522, 101, [101, V.FETCH, 1]), (5522, 101, [109, V.FETCH, 1])])
+        self.assertEqual(v.tend(1002.0), [])           # asked already
+        self.assertEqual(len(v.tend(1006.0)), 2)       # renewed
+        v.on_other_segment(seg(2))
+        self.assertEqual(v.find('o1').segment['video'], b'V2')
+        self.assertEqual(v.find('1').segment['video'], b'V7')
+        self.assertEqual(v.status()['cameras'][1]['codec'], 'h264')
+        self.assertEqual(v.tend(1020.0), [])           # the page has gone: not renewed,
+        self.assertEqual(v.tend(1040.0), [])           # and what it had is forgotten
+        self.assertEqual(v.status()['cameras'][1]['codec'], '')
+        self.assertIsNone(v.find('o1').segment)
+
+    def test_another_computer_that_goes(self):
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        v.on_other_state(self.other(state='off'))
+        self.assertTrue(v.status()['cameras'][0]['off'])
+        t = 1000.0
+        for _ in range(V.GONE):
+            with mock.patch.object(V.time, 'monotonic', lambda: t):
+                v.shown('')
+            self.assertEqual(v.tend(t), [(5510, 105, [])])
+            t += V.ASK
+        self.assertEqual(len(v.feeds), 1)
+        v.on_other_state(self.other())                 # it answers: counted from 0 again
+        for _ in range(V.GONE + 1):
+            self.assertEqual(len(v.feeds), 1)
+            with mock.patch.object(V.time, 'monotonic', lambda: t):
+                v.shown('')
+            v.tend(t)
+            t += V.ASK
+        self.assertEqual(v.feeds, {})
+
+    def test_the_order_they_are_listed(self):
+        v = V.Viewer(SimpleNamespace(only=None, quiet=True))
+        v.feeds = {k: V.Feed(k) for k in ('v1', 'o10', 10, 'o2', 2)}
+        self.assertEqual(v.keys(), [2, 10, 'o2', 'o10', 'v1'])
 
     def test_only_this_computers_pages_may_read_it(self):
         """Not whatever other site is open in the browser."""

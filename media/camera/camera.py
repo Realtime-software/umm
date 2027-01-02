@@ -76,6 +76,7 @@ import errno
 import json
 import os
 import signal
+import struct
 import subprocess
 import sys
 import threading
@@ -178,6 +179,33 @@ def list_cameras() -> list:
 _listing = threading.Lock()
 
 
+# a Raspberry Pi's own video converters, which Linux lists beside the cameras
+NO_CAMERA = ('bcm2835-codec', 'bcm2835-isp', 'pispbe', 'rpi-hevc-dec', 'rpivid')
+
+
+def is_camera(path: str, ask=None) -> bool:
+    """Whether a Linux /dev/video* is a camera: a USB one is listed twice, the
+    second time only for notes about its pictures, and a Raspberry Pi lists a
+    dozen converters.  Asking (VIDIOC_QUERYCAP) does not disturb one in use.
+    One that cannot be asked is taken for a camera."""
+    try:
+        if ask is None:
+            import fcntl
+            fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
+            try:
+                about = fcntl.ioctl(fd, 0x80685600, bytes(104))
+            finally:
+                os.close(fd)
+        else:
+            about = ask(path)
+    except (ImportError, OSError):
+        return True
+    driver = about[:16].split(b'\0')[0].decode('ascii', 'replace')
+    everything, this = struct.unpack_from('=II', about, 84)
+    can = this if everything & 0x80000000 else everything
+    return driver not in NO_CAMERA and bool(can & 0x1001)        # it captures video
+
+
 def list_devices() -> tuple:
     """The cameras and the microphones the system knows by name, without
     opening any.  (No microphones on Windows: they can't be read there yet.)"""
@@ -188,7 +216,7 @@ def list_devices() -> tuple:
         return [], []
     fmt = {'darwin': 'avfoundation', 'win32': 'dshow'}.get(sys.platform)
     if fmt is None:
-        return sorted(str(p) for p in Path('/dev').glob('video*')), linux_mics()
+        return [p for p in sorted(str(p) for p in Path('/dev').glob('video*')) if is_camera(p)], linux_mics()
     names, mics, video = [], [], True
     with _listing:
         level = av.logging.get_level()

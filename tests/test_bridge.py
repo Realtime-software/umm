@@ -415,12 +415,12 @@ class BridgeTests(_BridgeFixture):
     def test_a_system_channel_is_refused(self) -> None:
         br = self.bridge()
         asker = self.agent(self.ra, 'Asker')
-        for bad in (0, 2, 5, 6, 256):
+        for bad in (0, 2, 5, 6, 9, 256):            # 9: the protected channel
             asker.send(11, ST_FORWARD_REQ, [_i(951), _i(0), self._ch(bad)])
-        asker.send(11, ST_FORWARD_REQ, [_i(952), _i(0), self._ch(9)])
+        asker.send(11, ST_FORWARD_REQ, [_i(952), _i(0), self._ch(11)])
         self.assertTrue(_wait_until(lambda: self.active(br), SETTLE))
         time.sleep(0.3)
-        self.assertEqual([(f['mtype'], f['channel']) for f in br.status()['forwards']], [(952, 9)])
+        self.assertEqual([(f['mtype'], f['channel']) for f in br.status()['forwards']], [(952, 11)])
 
     def test_both_ways_onto_channel_1_does_not_loop(self) -> None:
         from umm.core.tlv import TLV
@@ -453,6 +453,60 @@ class BridgeTests(_BridgeFixture):
         self.assertFalse(side['connected'])
         self.assertIn('refused', side['error'].lower())
         self.assertEqual(br.status()['sides']['A']['error'], '')
+
+
+class OnlyIndexTests(_BridgeFixture):
+    """ForwardRequest with Int[index]: one camera's messages, of several."""
+
+    def request(self, agent, subtype, index=None, seconds=0):
+        from umm.core.meta import INT_META_INDEX
+        tlvs = [_i(5510), _i(109)] + ([_i(seconds)] if seconds else [])
+        if index is not None:
+            tlvs.append(IntType().make_tlv(index, meta=INT_META_INDEX))
+        agent.send(11, subtype, tlvs)
+        time.sleep(0.6)
+
+    def test_one_of_several(self):
+        from umm.core.meta import INT_META_INDEX
+        b = self.bridge()
+        asker, far = self.agent(self.ra, 'Asker'), self.agent(self.rb, 'Cameras')
+        got = self.watch(self.ra, 5510, 109)
+        time.sleep(0.3)
+
+        def sent():
+            del got[:]
+            for n in (1, 2, 3):
+                far.send(5510, 109, [IntType().make_tlv(n, meta=INT_META_INDEX), _i(n)])
+            time.sleep(0.8)
+            return [_ints(m)[0] for m in got]
+        self.assertEqual(sent(), [])
+        self.request(asker, ST_FORWARD_REQ, 2)
+        self.assertEqual(sent(), [2])
+        self.request(asker, ST_FORWARD_REQ, 3, seconds=60)
+        self.assertEqual(sent(), [2, 3])
+        self.assertEqual([(f['index'], f['channel']) for f in b.status()['forwards']], [(2, 7), (3, 7)])
+        self.request(asker, ST_FORWARD_REQ)                   # and all of them: each once
+        self.assertEqual(sent(), [1, 2, 3])
+        self.request(asker, ST_FORWARD_CANCEL)
+        self.assertEqual(sent(), [2, 3])
+        self.request(asker, ST_FORWARD_CANCEL, 2)
+        self.request(asker, ST_FORWARD_CANCEL, 3)
+        self.assertEqual((sent(), b.status()['forwards']), ([], []))
+
+    def test_it_expires(self):
+        b = self.bridge()
+        self.request(self.agent(self.ra, 'Asker'), ST_FORWARD_REQ, 4, seconds=1)
+        self.assertTrue(_wait_until(lambda: not b.status()['forwards'], 5.0))
+
+
+class PythonRouterOnlyIndexTest(OnlyIndexTests, unittest.TestCase):
+    pass
+
+
+@unittest.skipUnless(os.path.exists(C_ROUTER), 'C router not built (make -C umm-c)')
+class CRouterOnlyIndexTest(OnlyIndexTests, unittest.TestCase):
+    def make_router(self, site_node, port=0):
+        return _CRouterProc(port=port, router_id=f'{site_node[0]}.{site_node[1]}')
 
 
 class PythonRouterBridgeTest(BridgeTests, unittest.TestCase):

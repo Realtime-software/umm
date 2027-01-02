@@ -60,7 +60,10 @@ from .tlv import TLV, TLVBuffer, TLV_TERM, MWORD_NONE, HEADER_SIZE
 VERSION_IDENT   = ord('U')   # 'U' for UMM
 VERSION_MSG     = ord('C')   # A: message format 'C'
 VERSION_MAJOR   = 1          # B
-VERSION_MINOR   = 4          # C
+VERSION_MINOR   = 5          # C   (5: the protected channel)
+
+# The first version whose router guards the protected channel (Channel.PROTECTED)
+PROTECTED_SINCE = (1, 5)
 
 def _release() -> str:
     """The release number from the VERSION file at the top of the project."""
@@ -189,7 +192,11 @@ class Channel(IntEnum):
     SERVICE    = 8   # Same meanings as APP, for requests and their replies:
                      # a request asked on SERVICE is answered on SERVICE, so
                      # housekeeping can stay off the app bus
-    # 9–10 reserved for future system use
+    PROTECTED  = 9   # Only agents the router's [permissions] lists by identity
+                     # may send or listen here.  A subscription on ALL does
+                     # not receive it.  Needs a router of UMM 1.5 or later in
+                     # Restricted mode: see UMMAgent.protected
+    # 10 reserved for future system use
     # 11–127 user-defined
     # 128–255 simulation / test scaffolding (recommended convention)
     SIM        = 128  # Default channel for simulation-only traffic
@@ -434,7 +441,13 @@ class UMMSubType(IntEnum):
                                 #      Router broadcasts to all agents then exits.
                                 #      Requires AttachFlag.TRUSTED.
 
-    # Reserved for future query services: 60–99
+    # The protected channel (60)
+    PROTECTED_ACCESS    = 60   # R→C  Char("protected=yes") or Char("protected=no, why"):
+                               #      may this agent use channel PROTECTED?  It comes
+                               #      in ATTACH_CONFIRM; sent by itself only if the
+                               #      answer changes later
+
+    # Reserved for future query services: 61–99
 
     # ── System messages (subtypes 100+) ───────────────────────────────────────
     # Pure pub/sub — router delivers these like any other message.
@@ -462,8 +475,8 @@ class UMMSubType(IntEnum):
     ATTACH_FACTS        = 116  # link plug-in → R, on the link control socket only:
                                #      AttId(device) Char("key=value")…
     AGENT_FACTS         = 117  # R→*  AttId(device) Char("key=value")… — facts were set
-    MESSAGE_DENIED      = 118  # R→*  AttId(sender) Int(mtype) Int(subtype) Char(tier needed)
-                               #      — a message refused by [permissions]
+    MESSAGE_DENIED      = 118  # R→*  AttId(sender) Int(mtype) Int(subtype) Char(tier needed,
+                               #      or "protected") — a message refused by [permissions]
     RECEIVER_COUNT      = 119  # R→sender  MsgRef Int(critical) Int(non-critical) Int(observers)
                                #      — for a message sent with MsgFlag.SEND_RCVS
     RECEIVER_QUERY      = 120  # →R  Int(mtype) Int(subtype) Int(channel) [fields...]

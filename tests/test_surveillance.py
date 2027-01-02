@@ -211,6 +211,32 @@ class SettingsTest(unittest.TestCase):
         self.assertRegex(rep['problems'][0], r'has not answered since \d\d:\d\d: No route to host\. This one goes on')
         self.assertIn('SurveillanceBridge does not answer', report(None)['problems'][0])
 
+    def test_the_others_cameras_that_can_be_watched(self):
+        """Asked of the viewer, which is what shows them."""
+        import json
+        import threading
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+        said = [{'key': 1, 'name': 'Camera 1'}, {'key': 'o5', 'name': 'Camera 5 (on attic)', 'off': True},
+                {'key': 'o6', 'name': 'Camera 6 (on attic)', 'off': False}, {'key': 'v1', 'name': 'Video 1'}]
+
+        class Page(BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_GET(self):
+                self.send_response(200 if self.path == '/status' else 404)
+                self.end_headers()
+                self.wfile.write(json.dumps({'cameras': said}).encode())
+        server = HTTPServer(('127.0.0.1', 0), Page)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = f'http://127.0.0.1:{server.server_address[1]}/'
+        self.assertEqual(umm_ctl._others_live(url), [
+            {'key': 'o5', 'name': 'Camera 5 (on attic)', 'off': True},
+            {'key': 'o6', 'name': 'Camera 6 (on attic)', 'off': False}])
+        server.shutdown()
+        server.server_close()
+        self.assertEqual(umm_ctl._others_live(url), [])
+
     def test_a_control_for_each_camera(self):
         on = '[surveillance]\non = yes\n'
         rep = {'mtypes': [5526], 'cameras': [
@@ -457,10 +483,44 @@ class AddTest(unittest.TestCase):
 
     def test_what_is_refused(self):
         self.cams[0]['device'] = 'front-door'
-        for words in (('add',), ('add', 'Front-door'), ('add', 'rtsp://admin:secret@x/1'), ('remove', '1'), ('remove', '9')):
+        for words in (('add',), ('add', 'Front-door'), ('add', 'rtsp://admin:secret@x/1'), ('remove', '9'), ('remove', '1')):
             code, said = self.run_(*words)
             self.assertNotEqual(code, 0, words)
             self.assertNotIn('secret', said)
+        self.assertEqual(self.local.read_text(), self.first)
+
+    def test_the_first_camera_goes_and_comes_back(self):
+        for how, chosen, left in (('1', '', 'without = camera'), ('first', '', 'without = camera'),
+                                  ('1', 'agents = observer camera\n', 'agents = observer'),
+                                  ('1', 'without = speaker\n', 'without = speaker camera')):
+            with self.subTest(how=how, chosen=chosen):
+                first = self.first.replace('cameras = 1\n', 'cameras = 1\n' + chosen) + '\n[startup.camera]\nCamera,Settings Int[fps] 7\n'
+                self.local.write_text(first)
+                self.cams[0]['first'] = True
+                code, said = self.run_('remove', how)
+                self.assertEqual(code, 0, said)
+                self.assertIn('the only camera', said)
+                cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+                self.assertFalse(cfg.agents['camera'].surveillance)
+                self.assertEqual(cfg.cameras_expected, [])
+                self.assertIn(left + '\n', self.local.read_text())
+                self.assertIn('Int[fps] 7', self.local.read_text())          # kept for its return
+                self.assertEqual([x['device'] for x in umm_ctl._cameras_to_add(cfg, []) if not x['network']], ['default'])
+                self.cams[0]['new'] = True
+                code, said = self.run_('add', 'default')
+                self.assertEqual(code, 0, said)
+                cfg = umm_ctl.parse_config(ROOT / 'umm.conf', self.local)
+                self.assertTrue(cfg.agents['camera'].surveillance)
+                self.assertEqual(cfg.cameras_expected, [1])
+                self.assertEqual(sorted(self.local.read_text().split()), sorted(first.split()))
+
+    def test_the_only_one_of_a_computer_that_only_sends(self):
+        """One that uses the main computer's router has nothing but its camera."""
+        self.cams[0]['first'] = True
+        with mock.patch.object(umm_ctl, 'router_here', lambda cfg: False):
+            code, said = self.run_('remove', '1')
+        self.assertEqual(code, 1)
+        self.assertIn('turn it off instead', said)
         self.assertEqual(self.local.read_text(), self.first)
 
     def test_which_can_be_added(self):

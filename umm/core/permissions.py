@@ -12,6 +12,10 @@ anything else is ``open``.  The router refuses a message whose (mtype,
 subtype) needs a higher tier than the sender has.  ATTACH, DETACH, REGISTER
 and UNREGISTER are never refused, so anyone may still attach and subscribe.
 
+The protected channel (Channel.PROTECTED, 9) is the one place where listening
+is refused too.  ``protected = NAME, NAME`` lists the identities that may send
+and subscribe there; nobody else may, and with no list nobody at all.
+
 Written in umm.conf (or umm.local.conf, to tighten one machine) as
 ``mtype,subtype`` — the way UMM writes messages everywhere else:
 
@@ -20,6 +24,7 @@ Written in umm.conf (or umm.local.conf, to tighten one machine) as
     4325383,101-102 = authenticated     # a subtype range
     1,59            = privileged        # SystemShutdown
     12              = privileged        # every subtype of mtype 12
+    protected       = camera, viewer    # identities allowed on channel 9
     0x00420007,101  = authenticated     # hex is fine
 
 The most specific rule wins: a single subtype over a range over a whole
@@ -29,6 +34,8 @@ mtype.  runumm compiles the section into a plain file for the router
     default open
     4325383 101 102 authenticated
     12 0 4294967295 privileged
+    protected camera
+    protected viewer
 """
 
 from __future__ import annotations
@@ -40,8 +47,8 @@ TIERS = ('open', 'authenticated', 'privileged')
 RANK = {t: i for i, t in enumerate(TIERS)}
 ALL_SUBTYPES = (0, 0xFFFFFFFF)
 
-# Never refused: anyone may attach, leave and subscribe (read permissions are
-# a later stage).  (mtype 1 = UMM; ATTACH, DETACH, REGISTER, UNREGISTER)
+# Never refused: anyone may attach, leave and subscribe (except to the
+# protected channel, which the router checks by itself).  (mtype 1 = UMM; ATTACH, DETACH, REGISTER, UNREGISTER)
 EXEMPT = {(1, 1), (1, 3), (1, 4), (1, 5)}
 
 
@@ -61,10 +68,12 @@ class Rule:
 class Permissions:
     default: str = 'open'
     rules:   List[Rule] = field(default_factory=list)
+    protected: List[str] = field(default_factory=list)   # identities allowed on channel 9
 
     @property
     def active(self) -> bool:
-        """False when nothing is restricted (no rules, default open)."""
+        """False when nothing is restricted (no rules, default open).
+        The protected channel's list is apart from this: it is always guarded."""
         return bool(self.rules) or self.default != 'open'
 
     def required(self, mtype: int, subtype: int) -> str:
@@ -87,6 +96,7 @@ class Permissions:
         lines = ["# UMM permissions — compiled by runumm from [permissions]; do not edit",
                  f"default {self.default}"]
         lines += [f"{r.mtype} {r.lo} {r.hi} {r.tier}" for r in self.rules]
+        lines += [f"protected {name}" for name in self.protected]
         return '\n'.join(lines) + '\n'
 
     @classmethod
@@ -100,6 +110,8 @@ class Permissions:
                     continue
                 if parts[0] == 'default' and len(parts) == 2:
                     p.default = _tier(parts[1], f"line {n}")
+                elif parts[0] == 'protected' and len(parts) == 2:
+                    p.protected.append(parts[1])
                 elif len(parts) == 4:
                     p.rules.append(Rule(int(parts[0]), int(parts[1]), int(parts[2]),
                                         _tier(parts[3], f"line {n}")))
@@ -124,6 +136,14 @@ def parse_section(items: Iterable[Tuple[str, str]]) -> Permissions:
     p = Permissions()
     for key, value in items:
         key = key.strip()
+        if key == 'protected':
+            from .identity import valid_name
+            for name in value.replace(',', ' ').split():
+                if not valid_name(name):
+                    raise ValueError(f"[permissions] protected: {name!r} is not an identity's name")
+                if name not in p.protected:
+                    p.protected.append(name)
+            continue
         tier = _tier(value, f"[permissions] {key}")
         if key == 'default':
             p.default = tier

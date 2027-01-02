@@ -49,6 +49,7 @@ module UMM
   # ── Channels (Volume 2, Table 4.1) ─────────────────────────────────────────
   CH_ALL = 0
   CH_APP = 1
+  CH_PROTECTED = 9 # only identities the router lists may use it: see Agent#protected?
   CH_SERVICE = 8   # same meanings as CH_APP; a request asked here is answered here
 
   # ── Router control: mtype 1, subtypes from Volume 2, Table 7.2 / App. F.2 ──
@@ -56,6 +57,8 @@ module UMM
   ST_INIT           = 0
   ST_ATTACH         = 1
   ST_ATTACH_CONFIRM = 2
+  ST_UNREGISTER = 5
+  ST_PROTECTED_ACCESS = 60
   ST_DETACH         = 3
   ST_REGISTER       = 4
   ST_SYS_ERROR      = 100
@@ -401,7 +404,14 @@ module UMM
       @next_msg = 1
       @attach_id = [0, 0]
       @write_lock = Mutex.new
+      @protected_why = 'not attached to a router'
     end
+
+    # May this agent send and subscribe on CH_PROTECTED? Only if the router is
+    # UMM 1.5 or later and said so. If not, doing so raises Error and nothing
+    # is sent: an older router would hand the message to anyone.
+    def protected?() @protected_why.empty? end
+    attr_reader :protected_why
 
     # Open the connection and attach (Volume 2, §1.1):
     # router sends INIT with our attach id -> we send ATTACH -> router confirms.
@@ -432,6 +442,7 @@ module UMM
       if reply.subtype == ST_SYS_DENIED     # an authenticating link says why
         raise Error, "the attach was refused: #{reply.fields.first&.value.to_s.delete("\0")}"
       end
+      note_protected(reply)
       self
     end
 
@@ -498,6 +509,8 @@ module UMM
         if msg.subtype == ST_SYS_ERROR
           text = msg.fields.find { |f| f.type == CHAR }
           warn "[#{@name}] router: #{text ? text.to_ruby : 'error'}"
+        elsif msg.subtype == ST_PROTECTED_ACCESS
+          note_protected(msg)
         end
         return
       end
@@ -505,17 +518,33 @@ module UMM
       cb.call(msg) if cb
     end
 
+    # The router's answer about CH_PROTECTED, in AttachConfirm or ProtectedAccess.
+    def note_protected(msg)
+      answer = msg.fields.select { |f| f.type == CHAR }.map { |f| f.value.delete("\0") }
+                  .find { |t| t.start_with?('protected=') }
+      @protected_why =
+        if (@router_version <=> [1, 5]) < 0
+          "this router is UMM #{@router_version.join('.')}, and the protected channel needs 1.5 or later"
+        elsif answer.nil? then 'the router did not say whether this agent may use it'
+        elsif answer == 'protected=yes' then ''
+        else answer.partition(', ').last.then { |w| w.empty? ? 'the router refuses it' : w }
+        end
+    end
+
     # Header (Volume 2, Table 2.1) + one payload TLV. The payload's fields are
     # wrapped in a single Msg (type 11) TLV; an empty payload is a lone
     # terminator.
     def send_msg(mtype, subtype, fields, channel: CH_APP, reg_id: 0, flags: 0)
+      if channel == CH_PROTECTED && !protected?
+        raise Error, "channel #{CH_PROTECTED} is protected: #{@protected_why}"
+      end
       now = Time.now
       payload = UMM.encode_fields(fields)
       raise Error, "payload of #{payload.bytesize} bytes exceeds 1 MiB" if payload.bytesize > MAX_PAYLOAD
       tdata = payload.empty? ? Field.new(TERM, '', 0, 0) : Field.new(MSG, payload, 0, 0)
       @write_lock.synchronize do
         header = [
-          'U'.ord, 'C'.ord, 1, 4,                      # VersionId
+          'U'.ord, 'C'.ord, 1, 5,                      # VersionId
           @attach_id[0], @attach_id[1],                # AttachId (router overwrites)
           @attach_id[0], @attach_id[1],                # Origin   (router overwrites)
           now.to_i, now.usec / 1000, 0, 0,             # UTime: secs, ms, tz, dst (+2 pad)
@@ -529,7 +558,8 @@ module UMM
 
     def read_msg
       header = read_exact(HEADER_SIZE) or return nil
-      ident, kind = header.unpack('C2')
+      ident, kind, major, minor = header.unpack('C4')
+      @router_version ||= [major, minor]       # INIT, the first message, is the router's own
       raise Error, 'not a UMM router' unless ident == 'U'.ord && kind == 'C'.ord
       o_router, o_id, flags, reg_id, msg_id, mtype, subtype, channel =
         header.unpack('x12 N2 x12 l>5 C')

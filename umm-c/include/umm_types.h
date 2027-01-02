@@ -56,7 +56,7 @@ extern "C" {
 #define UMM_IDENT          'U'
 #define UMM_MSG_VERSION    'C'   /* A: message format */
 #define UMM_VERSION_MAJOR   1    /* B */
-#define UMM_VERSION_MINOR   4    /* C */
+#define UMM_VERSION_MINOR   5    /* C   (5: the protected channel) */
 
 #define UMM_VERSION_STR    "1.4"
 
@@ -149,6 +149,9 @@ typedef enum {
     CHAN_BRIDGE     = 7,   /* inter-router bridge */
     CHAN_SERVICE    = 8,   /* same meanings as APP; a request asked here is
                               answered here (keeps housekeeping off the app bus) */
+    CHAN_PROTECTED  = 9,   /* only identities the router lists may send or listen
+                              here; CHAN_ALL does not receive it.  Needs a router
+                              of UMM 1.5 or later: see umm_agent_protected() */
     CHAN_SIM        = 128, /* simulation traffic */
 } UMMChannel;
 
@@ -210,6 +213,7 @@ typedef enum {
     ST_MATCH_QUERY         = 57,
     ST_MATCH_RESULT        = 58,
     ST_SYSTEM_SHUTDOWN     = 59,
+    ST_PROTECTED_ACCESS    = 60,   /* Char("protected=yes") or ("protected=no, why") */
     /* system messages (100+) */
     ST_SYS_ERROR              = 100,
     ST_SYS_INFO               = 101,

@@ -78,6 +78,27 @@ class DescriptionTest(unittest.TestCase):
                    if not x['description']]
         self.assertEqual(without, [])
 
+    def test_a_groups_link(self):
+        """link = WORDS PAGE in [group.NAME]: a link to its page, in the Manager."""
+        links = lambda cfg: {g['name']: (g['link']['label'], g['link']['page'])    # noqa: E731
+                             for g in umm_ctl.status_data(cfg)['groups'] if 'link' in g}
+        usual = umm_ctl.parse_config(ROOT / 'umm.conf')
+        self.assertEqual(links(usual), {'chess': ('Chess', '/chess'), 'sorting': ('Parcel sorting', '/conveyor'),
+                                        'tank': ('Tank', '/tank')})      # the demos, and not surveillance
+        local = self.dir / 'mine.conf'
+        local.write_text('[group.surveillance]\nlink = Surveillance /surveillance\n[group.chess]\nlink =\n'
+                         '[group.shop]\nlink = My shop http://localhost:8080/till?x=1\n')
+        cfg = umm_ctl.parse_config(ROOT / 'umm.conf', local)
+        self.assertEqual(links(cfg), {'surveillance': ('Surveillance', '/surveillance'), 'tank': ('Tank', '/tank'),
+                                      'sorting': ('Parcel sorting', '/conveyor'), 'shop': ('My shop', 'http://localhost:8080/till?x=1')})
+        self.assertEqual(cfg.link_issues, [])
+        self.assertTrue(cfg.groups['surveillance'].description)           # the rest of its section stays
+        for wrong in ('/chess', 'Chess', 'Chess javascript:alert(1)', 'Chess //evil.example/', 'Chess file:///etc', 'A "b /x"y'):
+            local.write_text(f'[group.chess]\nlink = {wrong}\n')
+            cfg = umm_ctl.parse_config(ROOT / 'umm.conf', local)
+            self.assertNotIn('chess', links(cfg), wrong)
+            self.assertEqual(len([i for i in cfg.validate() if 'group.chess' in i]), 1, wrong)
+
     def test_a_node_report_has_the_machines_own(self):
         (self.dir / 'umm.local.conf').write_text(
             '[startup.near]\nRelay,RelayRequest Msg{5001,0,7} Msg{5002,0}\n'

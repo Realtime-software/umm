@@ -45,6 +45,7 @@ MT_RECORDER = 5514           # recorder.py
 MT_DATABASE = 5515           # what is asked of whoever keeps the recordings, and the answers:
                              # files.py, or a database agent with camera_database.conf, or both
 MT_REC_VIEWER = 5518         # recording_viewer.py's own
+MT_OTHER     = 5522           # SurveillanceBridge: the bridge to the other computer, if there is one
 MT_FILES    = 5517           # files.py's own (5516 is camera_control.fsm's)
 
 FRAME         = 101

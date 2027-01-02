@@ -817,7 +817,7 @@ class Runumm:
                 raise ValueError('choose at least one agent')
             words = words + agents
         if do in ('record', 'forget', 'remove'):
-            words = words + [number(more.get('camera'))]
+            words = words + (['first'] if do == 'remove' and more.get('first') is True else [number(more.get('camera'))])
         if do == 'record':
             how, also = more.get('how'), more.get('also')
             if how not in ('itself', 'with', 'always', 'never') or not isinstance(also, list):
@@ -1358,6 +1358,7 @@ WEB_PAGES = {'': 'UMM Console', '/agents': 'UMM Agents', '/surveillance': 'UMM S
 # embedded for that agent only
 AGENT_PANEL = re.compile(r'/agents\?embed=1&agent=([\w.%-]{1,80})(?:&mtype=(\d{1,6}))?(?:&node=([\w.%-]{1,120}))?')
 WEB_WINDOWS: Dict[str, object] = {}
+WEB_TITLES: Dict[str, str] = {}
 WEB_LOCK = threading.Lock()
 
 
@@ -1431,15 +1432,26 @@ def console_state(runumm: 'Runumm') -> dict:
     return {'up': False, 'why': why, 'setup': 'websockets module not found' in tail}
 
 
+def group_links(runumm: 'Runumm') -> dict:
+    """The pages that groups link to (link = in [group.NAME]): {page: label}."""
+    return {g['link']['page']: g['link']['label'] for g in runumm.status().get('groups', []) if g.get('link')}
+
+
 def open_web(runumm: 'Runumm', path: str) -> dict:
     """The console (path '') or the Agents page ('/agents'): in a window of
     its own when the Manager has one, one window each; else the address,
     for the page to open in the browser."""
     panel = AGENT_PANEL.fullmatch(path)
-    if path not in WEB_PAGES and not panel:
+    links = {} if path in WEB_PAGES or panel else group_links(runumm)
+    if path not in WEB_PAGES and path not in links and not panel:
         raise ValueError(f"{path!r}: not one of the console's pages")
-    title = f"UMM - {unquote(panel.group(1))}" if panel else WEB_PAGES[path]
+    title = f"UMM - {unquote(panel.group(1))}" if panel else WEB_PAGES.get(path) or links[path]
+    if not path.startswith('/') and path:       # a page of some agent's own
+        return open_page(path, title, path)
     if path == '/surveillance':                 # the Manager's own, which needs no console
+        if WINDOW['open'] and not runumm.config:
+            open_app(runumm.folder, 'Surveillance')     # the app itself, or its window if it is open
+            return {'window': True, 'url': ''}
         return open_page(path, title, runumm.address.replace('/#', path + '#'))
     cs = console_state(runumm)
     if not cs['up']:
@@ -1467,8 +1479,9 @@ def open_page(path: str, title: str, url: str, panel=None) -> dict:
                 # unless it has gone on to another page (Chess, say): then
                 # back to this one
                 cur = urlsplit(w.get_current_url() or '')
-                here = cur.path.rstrip('/') + ('?' + cur.query if panel else '')
-                if here != path.rstrip('/'):
+                there = urlsplit(url)
+                if (cur.netloc, cur.path.rstrip('/')) != (there.netloc, there.path.rstrip('/')) \
+                        or (there.query and cur.query != there.query):
                     w.load_url(url)
                 w.restore()
                 w.show()
@@ -1477,7 +1490,8 @@ def open_page(path: str, title: str, url: str, panel=None) -> dict:
                 WEB_WINDOWS.pop(path, None)
         w = webview.create_window(title, url, width=1000 if panel else 1280, height=820,
                                   min_size=(640, 420), text_select=True, zoomable=True)
-        WEB_WINDOWS[path] = w
+        WEB_WINDOWS[path], WEB_TITLES[path] = w, title
+        linux_page_back(w, url)
         try:
             w.events.closed += lambda: WEB_WINDOWS.pop(path, None)
         except Exception:
@@ -1495,7 +1509,7 @@ def web_window_list() -> list:
             node = panel.group(3)
             agents.append((path, unquote(panel.group(1)) + (f' ({unquote(node)})' if node else '')))
         else:
-            pages.append((path, WEB_PAGES.get(path, path)))
+            pages.append((path, WEB_PAGES.get(path) or WEB_TITLES.get(path, path)))
     return sorted(agents, key=lambda a: a[1].lower()) + sorted(pages, key=lambda a: a[1])
 
 
@@ -1939,6 +1953,49 @@ def window_downloads(older: Optional[bool] = None) -> None:
         print(f"  (saving from the window: {exc})", flush=True)
 
 
+CRASHES = 3            # a page that ends this often in a minute is left as it is
+
+
+def may_reload(ended: list, now: float) -> bool:
+    """Whether to load a page again that has just ENDED, by when it did before."""
+    ended[:] = [t for t in ended if now - t < 60] + [now]
+    return len(ended) <= CRASHES
+
+
+def linux_page_back(window, url: str) -> None:
+    """Load the page again if its process ends (WebKitGTK runs each page in
+    its own): the window stays as it was, and would look frozen for ever."""
+    if not sys.platform.startswith('linux'):
+        return
+    ended: list = []
+
+    def connect():
+        try:
+            look = [window.native]
+            while look:
+                w = look.pop()
+                if hasattr(w, 'load_uri') and hasattr(w, 'get_settings'):
+                    w.connect('web-process-terminated', lambda v, why: (
+                        print('The page stopped and was loaded again', file=sys.stderr, flush=True),
+                        v.load_uri(url)) if may_reload(ended, time.time()) else None)
+                    return False
+                look += list(w.get_children()) if hasattr(w, 'get_children') else []
+        except Exception:
+            pass                               # Qt, or another pywebview
+        return False
+
+    def shown():
+        try:
+            from gi.repository import GLib
+            GLib.idle_add(connect)
+        except Exception:
+            pass
+    try:
+        window.events.shown += shown
+    except Exception:
+        pass
+
+
 def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
     """The Manager in its own window (pywebview), with menus.  False where
     there is no pywebview or no desktop: then the browser it is.  Returns
@@ -1951,6 +2008,9 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
         # Raspberry Pi, above all over VNC; the plain renderer is right
         # everywhere and quick enough for these pages
         os.environ.setdefault('WEBKIT_DISABLE_DMABUF_RENDERER', '1')
+        # and a Raspberry Pi's hardware video decoder, in WebKitGTK, ends the
+        # page's process as it starts, two times in three: decode in software
+        os.environ.setdefault('GST_PLUGIN_FEATURE_RANK', 'v4l2h264dec:NONE')
     try:
         import webview
     except Exception:
@@ -1961,6 +2021,7 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
                                    width=1180, height=860 if surveillance else 800,
                                    min_size=(520 if surveillance else 760, 520), text_select=True)
     WINDOW['main'] = window
+    linux_page_back(window, url)
 
     def close_now():
         for w in list(WEB_WINDOWS.values()):     # the console's windows go too
@@ -2021,7 +2082,6 @@ def open_window(url: str, runumm: 'Runumm', surveillance: bool = False) -> bool:
                          MenuSeparator(),
                          MenuAction('Add from library...', page('library')),
                          MenuSeparator(),
-                         MenuAction('Surveillance', page('web:/surveillance')),
                          MenuAction('Open the console', console())]),
             Menu('Go', [MenuAction('Home', page('page:home')),
                         MenuAction('Agents', page('page:agents')),
@@ -2598,9 +2658,11 @@ def main() -> None:
         there = manager_note(folder, name) or {'port': 0, 'token': ''}
         if args.no_browser or (ask_manager(there, '/api/front', post=True) or {}).get('window'):
             return
+        m = ask_manager(there, '/api/manager') or {}
+        if m.get('window'):                   # slow to come forward: still not for the browser
+            return
         if not args.browser and name == 'manager':
             # it is in the browser, and the window has been installed since
-            m = ask_manager(there, '/api/manager') or {}
             if m.get('webview') and not m.get('browser_chosen') \
                     and ask_manager(there, '/api/reopen', post=True) is not None:
                 return

@@ -890,15 +890,17 @@ BRIDGE_CAPABILITY = make_capability(
                                 'for Int(seconds) (optional; 0 = until cancelled). With '
                                 'Bool[outgoing] true, send instead: this router\'s go to '
                                 'the far one. Int[channel] 1 delivers them on channel 1, '
-                                'where agents listen, with no relay rule (1, or 7 to 255; '
-                                'default 7). Repeating renews it.',
+                                'where agents listen, with no relay rule (1, or 7 to 255 but not 9; '
+                                'default 7). Int[index] forwards only the messages with '
+                                'that Int[index]. Repeating renews it.',
                     response_subtype=102),
         SubtypeSpec(subtype=102, name='ForwardAck', direction='out',
                     description='Reply to ForwardRequest: Int(far router id; site*65536+node; '
                                 '0 if not connected).', responds_to=101),
         SubtypeSpec(subtype=108, name='ForwardCancel', direction='in',
                     description='Stop forwarding Int(mtype) Int(subtype) to this router '
-                                '(Bool[outgoing] true: from it).'),
+                                '(Bool[outgoing] true: from it; with the Int[index] it '
+                                'was asked with, if any).'),
         SubtypeSpec(subtype=103, name='Status', direction='in',
                     description='Ask for the bridge\'s status.',
                     response_subtype=104),

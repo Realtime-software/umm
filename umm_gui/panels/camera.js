@@ -344,6 +344,7 @@
         cams.innerHTML = cs.map(c => {
           const tag = String(c.key) === chosen ? `<b>${esc(c.name)}</b>`
             : `<a href="#" data-cam="${esc(c.key)}">${esc(c.name)}</a>`;
+          if (!c.codec) return `${tag}: ${c.off ? 'turned off there' : 'shown when you choose it'}`;
           return `${tag}: ${c.file ? esc(c.file) + (c.state ? ` (${esc(c.state)})` : '') + ', ' : ''}${c.codec === 'h264' ? 'H.264' : 'JPEG'}, ${c.width}×${c.height}, ${c.codec === 'h264' ? c.kbs + ' KB/s' : c.fps + ' fps'}, `
             + `${c.frames} received` + (c.age < 5 ? '' : `, last ${Math.round(c.age)} s ago`);
         }).join('<br>');

@@ -136,7 +136,8 @@ the same number, their tabs say so.
 
       ./runumm surveillance add front-door     a network camera, by its name
       ./runumm surveillance add "USB Camera"   one that is plugged in
-      ./runumm surveillance remove 2           take out one that was added
+      ./runumm surveillance remove 2           take one out (any of this computer's)
+      ./runumm surveillance add default        put the first one back, as it was set
 
   It gets the next free number, a camera agent of its own in umm.local.conf
   ([agent.camera-2], with its settings in [startup.camera-2]), and a
@@ -543,8 +544,25 @@ says whether each direction is on.
 
 - What is recorded while the two are not connected is not copied afterwards.
 - RecordingFiles' limits are for both computers' recordings together.
-- The other's cameras are not shown live here, nor do they set off alarms here.
+- The other's cameras can be watched live here, in the viewer (below), but
+  do not set off alarms here, and are not recorded a second time.
 - What crosses the network is not encrypted: use a private one, or a VPN.
+
+### Watching the other computer's cameras
+
+UMM Surveillance shows them beside the cameras here, with a Watch button.
+The viewer lists them after the cameras here: "Camera 1, front-door (on
+mac-mini)", or http://localhost:8910/?camera=o1 for the other computer's
+camera 1.  Only the computer you watch from has to have this.
+
+- SurveillanceBridge always carries CameraStatus there and CameraState back
+  (the last two lines of [startup.surveillance-bridge]).  That is the list.
+- The pictures come only while a page shows that camera, and only that
+  camera's: the viewer sends 5522,101 ForwardRequest with its Int[index], for
+  20 seconds at a time.  Choose another, or close the page, and it stops
+  within about 25 seconds.
+- They come on channel 7.  The observer and the recorder listen on channel 1,
+  so they do not hear them.
 
 When the connection goes the bridge sends LinkLost, and LinkBack when it
 returns.  OtherDown (other_down.fsm) turns those into a message, an alarm or

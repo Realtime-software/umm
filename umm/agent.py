@@ -62,7 +62,7 @@ from .core.messages import (
     UMMMsg, AttachId, VersionId, UTime, LogId,
     MType, UMMSubType, SType, Channel,
     AttachFlag, RequestFlag, MsgFlag,
-    FIXED_HEADER_SIZE, DEFAULT_PORT, MAX_REGISTRATIONS, MAX_MSG_SIZE,
+    FIXED_HEADER_SIZE, DEFAULT_PORT, MAX_REGISTRATIONS, MAX_MSG_SIZE, PROTECTED_SINCE,
 )
 
 logger = logging.getLogger(__name__)
@@ -81,6 +81,12 @@ class UMMConnectionError(Exception):
 
 
 # ── registration record ───────────────────────────────────────────────────────
+
+class UMMProtectedError(PermissionError):
+    """The protected channel (Channel.PROTECTED) may not be used here: the
+    router is too old, is in Open mode, or does not list this agent.  The text
+    says which."""
+
 
 @dataclass
 class Registration:
@@ -189,6 +195,11 @@ class UMMAgent:
         self._prover = None
         self._salt: Optional[bytes] = None
         self._challenge: Optional[bytes] = None
+        # The protected channel: why this agent may not use it ('' = it may).
+        # The router says so in ATTACH_CONFIRM; until then, no.
+        self._protected_why = "not attached to a router"
+        # Called with True or False if the router's answer changes later
+        self.on_protected: Optional[Callable[[bool], None]] = None
         # SysDenied texts the router sent this agent (newest last; the last 50)
         self.denials: Deque[str] = collections.deque(maxlen=50)
         # Called with each SysDenied text, e.g. to show it to a person
@@ -557,6 +568,7 @@ class UMMAgent:
         if not self._loop:
             raise RuntimeError("Not connected – call connect() first")
         effective_channel = (self.sim_channel or 1) if channel == -1 else channel
+        self._check_protected(effective_channel)
         if self._on_loop_thread():
             # Called from within a plain message callback (runs on the loop
             # thread).  Blocking on .result() here would deadlock the loop, so
@@ -1240,6 +1252,7 @@ class UMMAgent:
             self._challenge = None
             self._salt = None
             self.denials.clear()             # a new connection
+            self._protected_why = "not attached to a router"
             if msg.tdata.value:
                 tlvs = decode_all(msg.tdata.value)
                 for tlv in tlvs:
@@ -1257,10 +1270,26 @@ class UMMAgent:
                         break
 
         elif st == UMMSubType.ATTACH_CONFIRM:
+            self._note_protected(msg)
             self._attached = True
             logger.info("Attach confirmed by router")
             if self._attach_callback:
                 self._attach_callback(msg)
+
+        elif st == UMMSubType.PROTECTED_ACCESS:
+            # The answer given at attach has changed
+            before = self.protected
+            self._note_protected(msg)
+            logger.info("The protected channel: %s", self._protected_why or "allowed")
+            if self.protected and not before:
+                for reg in list(self._registrations.values()):
+                    if reg.channel == int(Channel.PROTECTED):
+                        await self._write(self._make_register_msg(reg))
+            if self.on_protected and self.protected != before:
+                try:
+                    self.on_protected(self.protected)
+                except Exception as exc:
+                    logger.warning("on_protected callback failed: %s", exc)
 
         elif st == UMMSubType.SHUTDOWN:
             logger.warning("Router sent shutdown")
@@ -1378,6 +1407,7 @@ class UMMAgent:
         within a message callback).  Returns ``(reg_id, msg)``; the caller is
         responsible for writing ``msg`` to the router.
         """
+        self._check_protected(channel)
         # Allocate the lowest free reg_id in [1, MAX_REGISTRATIONS).  The router
         # rejects reg_id >= MAX_REGISTRATIONS, and reg_ids are chosen by the
         # client, so a monotonic counter would eventually exhaust the space for
@@ -1520,7 +1550,14 @@ class UMMAgent:
                 # across any number of reconnects, and keeps reg_ids that callers
                 # hold from register() valid for a later unregister().
                 for reg in list(self._registrations.values()):
-                    await self._write(self._make_register_msg(reg))
+                    try:
+                        msg = self._make_register_msg(reg)
+                    except UMMProtectedError as exc:
+                        # another router, or another list: kept, and sent
+                        # again if the router allows it later
+                        logger.warning("Subscription %d not renewed: %s", reg.reg_id, exc)
+                        continue
+                    await self._write(msg)
                 logger.info("Reconnected successfully")
                 asyncio.get_event_loop().create_task(self._read_loop())
                 if self.on_reconnect:
@@ -1538,6 +1575,47 @@ class UMMAgent:
             except Exception as exc:
                 logger.warning("Reconnect failed: %s", exc)
 
+    # ── the protected channel ─────────────────────────────────────────────────
+
+    @property
+    def protected(self) -> bool:
+        """May this agent send and subscribe on Channel.PROTECTED (9)?
+
+        Only if the router is UMM 1.5 or later and has said so.  If not,
+        send() and register() there raise UMMProtectedError, and nothing
+        leaves this agent: an older router would hand the message to anyone.
+        protected_why says what is wrong."""
+        return not self._protected_why
+
+    @property
+    def protected_why(self) -> str:
+        """Why the protected channel may not be used; '' if it may."""
+        return self._protected_why
+
+    def _check_protected(self, channel: int) -> None:
+        if channel == int(Channel.PROTECTED) and self._protected_why:
+            raise UMMProtectedError(f"channel {int(Channel.PROTECTED)} is protected: "
+                                    f"{self._protected_why}")
+
+    def _note_protected(self, msg: UMMMsg) -> None:
+        """Read the router's answer, in ATTACH_CONFIRM or PROTECTED_ACCESS."""
+        v, answer = msg.version, None
+        for t in decode_all(msg.tdata.value) if msg.tdata and msg.tdata.value else []:
+            if t.type_id == TLV_STRING:
+                text = bytes(t.value).rstrip(b'\x00').decode('utf-8', 'replace')
+                if text.startswith('protected='):
+                    answer = text[len('protected='):]
+        if (v.major, v.minor) < PROTECTED_SINCE:
+            why = (f"this router is UMM {v.major}.{v.minor}, and the protected channel needs "
+                   f"{PROTECTED_SINCE[0]}.{PROTECTED_SINCE[1]} or later")
+        elif answer is None:
+            why = "the router did not say whether this agent may use it"
+        elif answer == 'yes':
+            why = ''
+        else:
+            why = answer.partition(',')[2].strip() or "the router refuses it"
+        self._protected_why = why
+
     # ── message factory ───────────────────────────────────────────────────────
 
     def _make_msg(self, mtype: int, subtype: int,
@@ -1547,6 +1625,8 @@ class UMMAgent:
                    msg_id: Optional[int] = None,
                    channel: int = 1,
                    tm: Optional['UTime'] = None) -> UMMMsg:
+        if not (mtype == MType.UMM and subtype == UMMSubType.UNREGISTER):
+            self._check_protected(channel)        # every message is made here
         payload = buf.encode() if buf else b''
         if len(payload) > MAX_MSG_SIZE:
             raise ValueError(

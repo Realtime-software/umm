@@ -64,6 +64,9 @@ struct UMMAgent {
     bool             has_identity;
     char             last_error[200];
 
+    /* Why CHAN_PROTECTED may not be used; "" = it may */
+    char             protected_why[160];
+
     /* scratch buffer for encoding outgoing messages */
     uint8_t          send_buf[UMM_MAX_BUFF_SIZE];
     /* scratch buffer for reading incoming messages */
@@ -134,6 +137,45 @@ bool umm_agent_use_identity(UMMAgent *ag, const char *name, const char *key_file
 }
 
 const char *umm_agent_last_error(const UMMAgent *ag) { return ag->last_error; }
+
+/* ── the protected channel ────────────────────────────────────────────────── */
+
+/* Read the router's answer from recv_buf: it comes in ATTACH_CONFIRM, and in
+ * PROTECTED_ACCESS if it changes.  No answer, or an older router, means no. */
+static void note_protected(UMMAgent *ag, const UMMHeader *hdr, uint32_t len) {
+    char *why = ag->protected_why;
+    size_t cap = sizeof ag->protected_why;
+    if (hdr->major < 1 || (hdr->major == 1 && hdr->minor < 5)) {
+        snprintf(why, cap, "this router is UMM %u.%u, and the protected channel needs "
+                           "1.5 or later", hdr->major, hdr->minor);
+        return;
+    }
+    snprintf(why, cap, "the router did not say whether this agent may use it");
+    UMMTLV t; size_t off = 0;
+    while (off < len && tlv_decode_one(ag->recv_buf, len, &off, &t)) {
+        if (t.type_id == TLV_TERM) break;
+        char text[200];
+        if (t.type_id != TLV_STRING || !tlv_get_string(&t, text, sizeof text)) continue;
+        if (strcmp(text, "protected=yes") == 0) {
+            why[0] = '\0';
+        } else if (strncmp(text, "protected=no", 12) == 0) {
+            const char *p = text + 12;
+            while (*p == ',' || *p == ' ') p++;
+            snprintf(why, cap, "%.*s", (int)cap - 1, *p ? p : "the router refuses it");
+        }
+    }
+}
+
+bool umm_agent_protected(const UMMAgent *ag) {
+    return ag->connected && ag->protected_why[0] == '\0';
+}
+
+static bool protected_ok(UMMAgent *ag, int channel) {
+    if (channel != CHAN_PROTECTED || !ag->protected_why[0]) return true;
+    snprintf(ag->last_error, sizeof ag->last_error, "channel %d is protected: %s",
+             CHAN_PROTECTED, ag->protected_why);
+    return false;
+}
 
 bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
     if (!ag->transport) return false;
@@ -242,6 +284,7 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
     }
 
     /* ── receive ATTACH_CONFIRM ── */
+    uint32_t confirm_len = 0;
     {
         if (!ag->transport->recv(ag->transport, hdr_buf, UMM_FIXED_HEADER_SIZE))
             goto fail;
@@ -273,8 +316,10 @@ bool umm_agent_connect(UMMAgent *ag, uint32_t flags) {
         }
         if (hdr.mtype != MTYPE_UMM || hdr.subtype != ST_ATTACH_CONFIRM)
             goto fail;
+        confirm_len = cl;
     }
 
+    note_protected(ag, &hdr, confirm_len);
     ag->connected = true;
 
     if (ag->state_cb)
@@ -331,6 +376,7 @@ int umm_agent_register(UMMAgent *ag,
                         size_t         match_len)
 {
     if (!ag->connected) return 0;
+    if (!protected_ok(ag, channel)) return 0;
 
     /* find a free slot */
     int reg_id = ag->next_reg_id;
@@ -412,6 +458,7 @@ bool umm_agent_send(UMMAgent *ag,
                     size_t         pay_len)
 {
     if (!ag->connected) return false;
+    if (!protected_ok(ag, channel)) return false;
 
     UMMHeader h;
     umm_header_init(&h, ag->router_id,
@@ -488,6 +535,12 @@ bool umm_agent_poll(UMMAgent *ag) {
     UMMHeader hdr;
     if (!umm_msg_decode_header(hdr_buf, UMM_FIXED_HEADER_SIZE, &hdr))
         return true; /* skip malformed */
+
+    /* the router's answer about the protected channel has changed */
+    if (hdr.mtype == MTYPE_UMM && hdr.subtype == ST_PROTECTED_ACCESS && hdr.reg_id == 0) {
+        note_protected(ag, &hdr, tlv_len);
+        return true;
+    }
 
     /* build UMMMsg for callbacks */
     UMMMsg msg;

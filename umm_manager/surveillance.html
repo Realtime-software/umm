@@ -213,6 +213,7 @@ function headline() {
       event = cams.some(c => c.mode === 'itself' || c.mode === 'with');
     if (!rep.on && !cams.some(c => c.state === 'on')) { a = 'Off'; b = 'Nothing is being watched or recorded. Turn it on with the switch.'; }
     else if (!rep.on) { lamp = wrong ? 'bad' : 'ok'; a = 'Off on this computer'; b = 'These cameras are run some other way, or on another computer.'; }
+    else if (rep.no_camera && !wrong) { lamp = 'ok'; a = 'On'; b = 'This computer has no camera of its own. It keeps the other computer\u2019s recordings.'; }
     else if (wrong) { lamp = 'bad'; a = 'Something needs putting right'; b = 'See below.'; }
     else { lamp = 'ok'; a = now.length ? `Recording camera ${list(now.map(c => c.camera))}` : event || !always ? 'Watching' : 'Recording all the time';
       b = 'Everything is working.' + (event ? ' It records when something happens' + (always ? ', and some cameras all the time.' : '.') : ''); }
@@ -237,9 +238,10 @@ const tiles = new Map();
 let listen = new Set();          // the cameras that are heard: kept by the Manager, as this page's address changes
 addEventListener('message', e => {
   const t = [...tiles.values()].find(t => { const f = t.querySelector('iframe'); return f && f.contentWindow === e.source; });
-  if (!t || !e.data || e.data.umm !== 'listen') return;
+  if (!t || !t.camera || !e.data || e.data.umm !== 'listen') return;
   api('/api/surveillance-listen', {camera: t.camera.camera, on: e.data.on === true}).catch(() => {});
 });
+const watching = new Set();      // the other computer's cameras that are shown: fetched only then
 const doingWhat = c => (c.mode === 'always' ? 'Always recorded' : c.mode === 'never' ? 'Not recorded' : c.recording ? 'Recording now'
   : c.mode === 'with' ? `Recorded with camera ${c.with}` : 'Watching' + ((c.for || []).length ? ` for ${c.for.join(' and ')}` : '')) + ((c.also || []).length ? `; ${cameras_(c.also)} recorded with it` : '');
 function cameras() {
@@ -276,9 +278,34 @@ function cameras() {
     t.classList.toggle('big', big === key);
     const b = t.querySelector('.larger'); b.textContent = big === key ? 'Smaller' : 'Larger'; b.hidden = !src;
   });
+  // the other computer's: looked at from here, and seen to there
+  const others = (rep && rep.on && live && rep.other && rep.other.watch) || [];
+  others.forEach(c => {
+    const key = c.key; keep.add(key);
+    let t = tiles.get(key);
+    if (!t) {
+      t = document.createElement('article'); t.className = 'cam';
+      t.innerHTML = `<div class="pic"><p><button class="btn watch">Watch</button><span></span></p></div><div class="what"><i class="lamp"></i><div><b></b><small></small></div>
+        <span class="btns"><button class="btn stop">Stop watching</button><button class="btn larger">Larger</button></span></div>`;
+      t.querySelector('.larger').onclick = () => { big = big === key ? null : key; cameras(); };
+      t.querySelector('.watch').onclick = () => { watching.add(key); cameras(); t.querySelector('.stop').focus(); };
+      t.querySelector('.stop').onclick = () => { watching.delete(key); if (big === key) big = null; cameras(); t.querySelector('.watch').focus(); };
+      tiles.set(key, t); box.append(t);
+    }
+    const pic = t.querySelector('.pic'), has = pic.querySelector('iframe'), on = watching.has(key) && !c.off;
+    if (on && !has) { const f = document.createElement('iframe'); f.title = `${c.name}, live`; f.allow = 'autoplay'; f.src = `${live}?embed&mute&share&camera=${encodeURIComponent(key)}`; pic.prepend(f); }
+    if (!on && has) has.remove();
+    pic.querySelector('p').hidden = on; t.querySelector('.watch').hidden = c.off; pic.querySelector('span').textContent = c.off ? 'The camera is off.' : '';
+    t.querySelector('.watch').setAttribute('aria-label', `Watch ${c.name}`);
+    t.querySelector('.what .lamp').className = 'lamp ' + (old || c.off ? '' : 'ok');
+    t.querySelector('.what b').textContent = c.name.replace(/ \((on [^()]*)\)$/, ' $1');
+    t.querySelector('small').textContent = 'Its settings are on the other computer' + (on ? '. Its picture uses your network while it is shown.' : '.');
+    t.querySelector('.stop').hidden = !on; t.classList.toggle('big', big === key);
+    const b = t.querySelector('.larger'); b.textContent = big === key ? 'Smaller' : 'Larger'; b.hidden = !on;
+  });
   for (const [k, t] of tiles) if (!keep.has(k)) { t.remove(); tiles.delete(k); if (big === k) big = null; }
   // the more there are, the smaller: all of them in sight, if they can be
-  const n = cams.length;
+  const n = cams.length + others.length;
   box.style.setProperty('--tile', n > 6 ? '215px' : n > 4 ? '250px' : n > 2 ? '300px' : '360px');
   box.className = (n === 1 ? 'one' : n > 4 ? 'many' : '') + (big ? ' big' : '');
   $('addCam').hidden = !(rep && rep.on && rep.to_add); $('addCam').disabled = busy();
@@ -287,16 +314,16 @@ function cameras() {
   if ($('add').open && $('add').dataset.of !== may) addCam();
   $('add').dataset.of = may;
   $('hearing').hidden = !live || !cams.some(c => c.sound && c.state === 'on');
-  $('nocams').hidden = cams.length > 0 || !rep;
-  $('nocams').textContent = busy() ? 'The cameras appear here once they have started.' : rep && rep.on ? 'No camera is answering.' : 'The cameras appear here when surveillance is on.';
+  $('nocams').hidden = n > 0 || !rep;
+  $('nocams').textContent = busy() ? 'The cameras appear here once they have started.' : rep && rep.no_camera ? 'This computer has no camera of its own.' : rep && rep.on ? 'No camera is answering.' : 'The cameras appear here when surveillance is on.';
 }
 
 // ── another camera ──────────────────────────────────────────────────────────
 function addCam() {
   const can = (rep && rep.to_add) || [], f = $('addForm');
-  f.innerHTML = (can.length ? `<fieldset><legend>Which one?</legend>${can.map((x, i) => `<label><input type="radio" name="device" value="${esc(x.device)}"${i ? '' : ' checked'}><span>${esc(x.device)}<small>${x.network ? 'Network camera, with its own sound if it has any' : 'Plugged into this computer. Its sound is off to begin with: turn it on in its settings, under Camera.'}</small></span></label>`).join('')}</fieldset>`
+  f.innerHTML = (can.length ? `<fieldset><legend>Which one?</legend>${can.map((x, i) => `<label><input type="radio" name="device" value="${esc(x.device)}"${i ? '' : ' checked'}><span>${x.device === 'default' ? 'The camera plugged into this computer' : esc(x.device)}<small>${x.device === 'default' ? 'The one that was removed, with the settings it had.' : x.network ? 'Network camera, with its own sound if it has any' : 'Plugged into this computer. Its sound is off to begin with: turn it on in its settings, under Camera.'}</small></span></label>`).join('')}</fieldset>`
     : '<p>There is no other camera on this computer that isn\u2019t in use.</p>')
-    + `<p><b>A USB camera:</b> plug it in, and it is listed here in a moment.<br><b>A network camera:</b> give it a name, with its address and password, in cameras.local.conf, on the UMM Manager\u2019s Files page.<br><b>One on another computer:</b> start UMM Surveillance there.</p>`
+    + `<p><b>A USB camera:</b> plug it in, and it is listed here in a moment.<br><b>A network camera:</b> give it a name, with its address and password, in cameras.local.conf, on the UMM Manager\u2019s Files page.<br><b>One on another computer:</b> start UMM Surveillance there.${rep && rep.other ? ' The second computer\u2019s cameras need no adding: press <b>Watch</b> on them, beside this computer\u2019s own.' : ''}</p>`
     + (can.length ? '<button class="btn p">Add it</button>' : '');
 }
 $('addCam').onclick = () => { addCam(); $('add').showModal(); };
@@ -370,11 +397,12 @@ function setup(c) {
   }));
   if ($('stabs').firstChild) $('stabs').firstChild.click();
   else noTabs();
-  if (c.added) {                                 // one added here can be taken out again
+  if (c.added || (c.first && rep.router_here)) {     // this computer's own can be taken out
+    const last = rep.cameras.filter(x => x.state !== 'missing').length < 2;
     const b = document.createElement('button'); b.className = 'btn d'; b.textContent = 'Remove camera'; b.onclick = () => {
       for (const o of $('stabs').children) o.setAttribute('aria-pressed', o === b);
-      $('sbody').innerHTML = `<form><p>Take camera ${esc(c.camera)}${c.label ? ', ' + esc(c.label) + ',' : ''} out of surveillance? It stops, and is no longer recorded. What it has recorded is kept, and you can add it again.</p><button class="btn d p">Remove it</button></form>`;
-      $('sbody').firstChild.onsubmit = e => { e.preventDefault(); $('setup').close(); asked.delete(c.camera); act({do: 'remove', camera: Number(c.added)}); };
+      $('sbody').innerHTML = `<form><p>Take camera ${esc(c.camera)}${c.label ? ', ' + esc(c.label) + ',' : ''} out of surveillance? It stops, and is no longer recorded. What it has recorded is kept, and you can add it again.</p>${last ? `<div class="note ask"><p><b>This is the only camera here</b></p><p>${rep.other ? 'Nothing will be recorded by this computer itself until you add one. The other computer\u2019s cameras go on, and their recordings are still kept here.' : 'Nothing will be watched or recorded until you add one.'}</p></div>` : ''}<button class="btn d p">Remove it</button></form>`;
+      $('sbody').firstChild.onsubmit = e => { e.preventDefault(); $('setup').close(); asked.delete(c.camera); act(c.added ? {do: 'remove', camera: Number(c.added)} : {do: 'remove', first: true}); };
     };
     $('stabs').append(b);
   }

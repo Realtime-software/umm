@@ -64,12 +64,15 @@ pub const CH_BRIDGE: u8 = 7;
 /// Same meanings as [`CH_APP`], for requests and their replies: a request
 /// asked on SERVICE is answered on SERVICE, keeping housekeeping off the app bus.
 pub const CH_SERVICE: u8 = 8;
+/// Only identities the router lists may send or subscribe here: see [`Bus::protected`].
+pub const CH_PROTECTED: u8 = 9;
 
 // ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix E.2) ─────────────
 pub const MT_UMM: i32 = 1;
 pub const ST_INIT: i32 = 0;
 pub const ST_ATTACH: i32 = 1;
 pub const ST_ATTACH_CONFIRM: i32 = 2;
+pub const ST_PROTECTED_ACCESS: i32 = 60;
 pub const ST_DETACH: i32 = 3;
 pub const ST_REGISTER: i32 = 4;
 pub const ST_SYS_ERROR: i32 = 100;
@@ -299,6 +302,8 @@ struct Writer {
 pub struct Bus {
     w: Arc<Mutex<Writer>>,
     attach_id: (u32, u32),
+    /// Why CH_PROTECTED may not be used; empty if it may.
+    protected_why: Arc<Mutex<String>>,
 }
 
 impl Bus {
@@ -319,12 +324,25 @@ impl Bus {
         self.send(mtype, subtype, fields, reply_channel(request, CH_APP), 0)
     }
 
+    /// May this agent send and subscribe on [`CH_PROTECTED`]? Only if the
+    /// router is UMM 1.5 or later and said so. If not, doing so is an error
+    /// and nothing is sent: an older router would hand the message to anyone.
+    pub fn protected(&self) -> bool { self.protected_why().is_empty() }
+
+    /// Why [`CH_PROTECTED`] may not be used; empty if it may.
+    pub fn protected_why(&self) -> String {
+        self.protected_why.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
     /// The (router, attach id) the router assigned to this connection.
     pub fn attach_id(&self) -> (u32, u32) { self.attach_id }
 
     /// Header (Volume 2, Table 2.1) + one payload TLV: the fields wrapped in a
     /// single Msg (type 11) TLV, or a lone terminator when there are none.
     fn send(&self, mtype: i32, subtype: i32, fields: &[Field], channel: u8, reg_id: i32) -> io::Result<()> {
+        if channel == CH_PROTECTED && !self.protected() {
+            return err(format!("channel {CH_PROTECTED} is protected: {}", self.protected_why()));
+        }
         let payload = encode_fields(fields);
         if payload.len() > MAX_PAYLOAD {
             return err(format!("payload of {} bytes exceeds 1 MiB", payload.len()));
@@ -335,7 +353,7 @@ impl Bus {
         w.next_msg = w.next_msg.wrapping_add(1).max(1);
 
         let mut buf = Vec::with_capacity(HEADER_SIZE + TLV_HEADER + payload.len());
-        buf.extend_from_slice(&[b'U', b'C', 1, 4]); // VersionId
+        buf.extend_from_slice(&[b'U', b'C', 1, 5]); // VersionId
         for _ in 0..2 {
             // AttachId, then Origin: the router overwrites both
             buf.extend_from_slice(&self.attach_id.0.to_be_bytes());
@@ -373,6 +391,7 @@ pub struct Agent {
     subs: HashMap<i32, Callback>,
     next_reg: i32,
     detached: bool,
+    router_version: Option<(u8, u8)>,
 }
 
 impl Agent {
@@ -409,10 +428,12 @@ impl Agent {
         let mut agent = Agent {
             name: name.to_string(),
             reader: sock,
-            bus: Bus { w: Arc::new(Mutex::new(writer)), attach_id: (0, 0) },
+            bus: Bus { w: Arc::new(Mutex::new(writer)), attach_id: (0, 0),
+                       protected_why: Arc::new(Mutex::new("not attached to a router".to_string())) },
             subs: HashMap::new(),
             next_reg: 1,
             detached: false,
+            router_version: None,
         };
 
         let init = agent.read_until(timeout, |m| m.mtype == MT_UMM && m.subtype == ST_INIT)?;
@@ -448,7 +469,25 @@ impl Agent {
             // an authenticating link says why
             return err(format!("the attach was refused: {}", reply.string(0).unwrap_or("")));
         }
+        agent.note_protected(&reply);
         Ok(agent)
+    }
+
+    /// The router's answer about CH_PROTECTED, in AttachConfirm or ProtectedAccess.
+    fn note_protected(&self, msg: &Message) {
+        let answer = msg.fields.iter().filter(|f| f.type_id == CHAR)
+            .filter_map(|f| f.as_str()).find_map(|t| t.strip_prefix("protected="));
+        let (major, minor) = self.router_version.unwrap_or((0, 0));
+        let why = if (major, minor) < (1, 5) {
+            format!("this router is UMM {major}.{minor}, and the protected channel needs 1.5 or later")
+        } else {
+            match answer {
+                Some("yes") => String::new(),
+                Some(a) => a.split_once(", ").map_or("the router refuses it", |x| x.1).to_string(),
+                None => "the router did not say whether this agent may use it".to_string(),
+            }
+        };
+        *self.bus.protected_why.lock().unwrap_or_else(|p| p.into_inner()) = why;
     }
 
     /// The sending side, to keep or hand to another thread.
@@ -506,6 +545,8 @@ impl Agent {
         if h[0] != b'U' || h[1] != b'C' {
             return err("not a UMM router");
         }
+        // INIT, the first message, is the router's own
+        self.router_version.get_or_insert((h[2], h[3]));
         let u32_at = |o: usize| u32::from_be_bytes(h[o..o + 4].try_into().unwrap());
         let i32_at = |o: usize| i32::from_be_bytes(h[o..o + 4].try_into().unwrap());
         let mut t = [0u8; TLV_HEADER];
@@ -536,6 +577,8 @@ impl Agent {
             // A control message from the router itself.
             if msg.subtype == ST_SYS_ERROR {
                 eprintln!("[{}] router: {}", self.name, msg.string(0).unwrap_or("error"));
+            } else if msg.subtype == ST_PROTECTED_ACCESS {
+                self.note_protected(msg);
             }
             return;
         }

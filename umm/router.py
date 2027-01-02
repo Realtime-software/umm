@@ -92,6 +92,7 @@ ROUTER_ONLY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.LIST_AGENTS_RESPONSE, UMMSubType.LIST_TYPES_RESPONSE,
     UMMSubType.LIST_SUBS_RESPONSE, UMMSubType.AGENT_FACTS,
     UMMSubType.MESSAGE_DENIED, UMMSubType.RECEIVER_COUNT, UMMSubType.RECEIVER_COUNTS,
+    UMMSubType.PROTECTED_ACCESS,
 ))
 
 # Read-only questions the router also answers on the SERVICE channel (8),
@@ -105,6 +106,15 @@ QUERY_SUBTYPES = frozenset(int(s) for s in (
     UMMSubType.LIST_AGENTS, UMMSubType.LIST_TYPES, UMMSubType.LIST_SUBS,
     UMMSubType.RECEIVER_QUERY,
 ))
+
+_PROTECTED = int(Channel.PROTECTED)
+
+
+def _listen_channels(channel: int) -> tuple:
+    """The subscription channels a message on *channel* goes to: its own, and
+    ALL (0) - but never ALL for the protected channel."""
+    return (channel,) if channel in (0, _PROTECTED) else (channel, 0)
+
 
 def _counted(msg) -> bool:
     """SEND_RCVS asked for — not on the router's own mtype, whose flags
@@ -229,7 +239,7 @@ class CLookup:
         candidates: List[RegEntry] = []
 
         # Collect from exact channel match AND from channel=0 (wildcard)
-        for ch in set([msg.channel, 0]):
+        for ch in _listen_channels(msg.channel):
             ch_dict = self._table.get(ch, {})
 
             def _collect(mtype: int, subtype: int) -> None:
@@ -333,7 +343,7 @@ class CLookup:
         candidates: List[RegEntry] = []
 
         # channel=0 subscriptions are wildcards — collect from both
-        for ch in set([msg.channel, 0]):
+        for ch in _listen_channels(msg.channel):
             ch_dict = self._table.get(ch, {})
 
             def _collect(mtype: int, subtype: int) -> None:
@@ -546,6 +556,9 @@ def router_subtypes() -> List[dict]:
                                 'SysDenied.', 'in',
           input_tlvs=[T(INT, 'delay', 'Seconds before shutdown.'),
                       T(CHAR, 'message', 'Reason, broadcast to agents.', required=False)]),
+        S(60, 'ProtectedAccess', 'Whether an agent may use the protected channel (9), sent to it '
+                                 'alone if the answer given in AttachConfirm changes.', 'out',
+          output_tlvs=[T(CHAR, 'answer', 'protected=yes, or protected=no, and why.')]),
         S(100, 'SysError', 'An error sent to one client — including why one of its messages '
                            'was refused by the basic checks.', 'out',
           output_tlvs=[T(CHAR, 'text', 'The error.')]),
@@ -596,7 +609,9 @@ def router_notes(max_queue: int, write_timeout: float, max_msg_size: int,
             f"router-only messages refused on the app bus; refusals answered with SysError). "
             f"Largest payload {max_msg_size} bytes. A receiver may fall {max_queue} messages "
             f"or {write_timeout:g}s behind before it is disconnected (MONITOR agents drop the "
-            f"oldest instead). Router debug output, when enabled, is (UMM, 1) on the DEBUG channel.")
+            f"oldest instead). Router debug output, when enabled, is (UMM, 1) on the DEBUG channel. "
+            f"Channel 9 is protected: only identities on the protected line of [permissions] may "
+            f"send or subscribe there, and a subscription on channel 0 does not receive it.")
 
 
 class _ClientConn:
@@ -702,6 +717,9 @@ class UMMRouter:
         self.link_dir = link_dir
         # Who may send what (umm.core.permissions.Permissions); None = anyone
         self.permissions = permissions if (permissions is not None and permissions.active) else None
+        # The identities allowed on the protected channel (9).  None unless
+        # listed: with no list, as in Open mode, nobody may use it.
+        self.protected = frozenset(permissions.protected) if permissions is not None else frozenset()
         self._link_servers: List[asyncio.AbstractServer] = []
 
         self._registry = _global_registry
@@ -934,6 +952,15 @@ class UMMRouter:
                     if self.checks == 'enforce':
                         continue
 
+            # ── the protected channel: listed identities only, to send or to
+            #    subscribe (a REGISTER travels on the channel it asks for) ───
+            if msg.channel == _PROTECTED and info is not None and not (
+                    msg.mtype == MType.UMM and msg.subtype == UMMSubType.UNREGISTER):
+                why = self._protected_refusal(info, msg)
+                if why is not None:
+                    await self._deny_message(info, attach_id, msg, why)
+                    continue
+
             # ── permissions — the sender's tier against [permissions] ──────
             if self.permissions is not None and info is not None:
                 if not self.permissions.allows(self._msg_tier(info, msg), msg.mtype,
@@ -1122,6 +1149,14 @@ class UMMRouter:
         else:
             sync_matches = self._lookup.find_matches(msg)
             plugin_pending = []
+
+        if msg.channel == _PROTECTED:
+            # Checked again at delivery: what matters is who is there now
+            def may(entry):
+                there = self._attaches.get(entry.attach_id)
+                return there is not None and self._protected_refusal(there) is None
+            sync_matches = [e for e in sync_matches if may(e)]
+            plugin_pending = [e for e in plugin_pending if may(e)]
 
         logger.debug("msg mtype=%d subtype=%d from=%d → %d sync + %d plugin",
                      msg.mtype, msg.subtype, from_attach,
@@ -1356,18 +1391,45 @@ class UMMRouter:
             return self._tier(info) == 'privileged'
         return bool(info.attach_flags & AttachFlag.TRUSTED)
 
-    async def _deny_message(self, info: AttachInfo, attach_id: int, msg: UMMMsg) -> None:
-        """Refuse a message the sender's tier does not allow: SysDenied to the
-        sender, MESSAGE_DENIED for any monitor.  Logged, rate-limited."""
-        need = self.permissions.required(msg.mtype, msg.subtype)
+    def _protected_refusal(self, info, msg=None) -> Optional[str]:
+        """Why this connection may not use the protected channel, or None if
+        it may.  Only an identity proven through a link counts.  With *msg*,
+        a message a bridge relays for an open sender is refused too."""
+        if not self.protected:
+            return ("this router lets nobody use it (UMM is in Open mode, or "
+                    "[permissions] has no protected line)")
+        name = info.facts.get('identity')
+        if not name:
+            return "this agent has not proved an identity"
+        if name not in self.protected:
+            return f"{name} is not on the protected line of [permissions]"
+        if msg is not None and self._msg_tier(info, msg) == 'open':
+            return "it was sent by an agent with no identity"
+        return None
+
+    def _protected_text(self, info) -> str:
+        """The answer an agent is given when it attaches (PROTECTED_ACCESS)."""
+        why = self._protected_refusal(info)
+        return 'protected=yes' if why is None else f'protected=no, {why}'
+
+    async def _deny_message(self, info: AttachInfo, attach_id: int, msg: UMMMsg,
+                            protected_why: Optional[str] = None) -> None:
+        """Refuse a message the sender's tier does not allow, or one on the
+        protected channel (protected_why): SysDenied to the sender,
+        MESSAGE_DENIED for any monitor.  Logged, rate-limited."""
+        need = ('protected' if protected_why is not None
+                else self.permissions.required(msg.mtype, msg.subtype))
         tier = self._msg_tier(info, msg)
         info.denied = getattr(info, 'denied', 0) + 1
         if info.denied <= 10 or info.denied % 100 == 0:
             name = info.login.process_name if info.login else f"agent{attach_id}"
             logger.warning("DENIED %s (attach %d, %s): mtype=%d subtype=%d needs %s [%d so far]",
                            name, attach_id, tier, msg.mtype, msg.subtype, need, info.denied)
-            self._send_denied(attach_id, f"message ({msg.mtype},{msg.subtype}) needs "
-                                         f"{need}; you are {tier}")
+            self._send_denied(attach_id,
+                              f"message ({msg.mtype},{msg.subtype}) needs {need}; you are {tier}"
+                              if protected_why is None else
+                              f"message ({msg.mtype},{msg.subtype}) refused: channel "
+                              f"{_PROTECTED} is protected, and {protected_why}")
         buf = TLVBuffer()
         buf.add(TLV(type_id=TLV_ATTID, value=struct.pack('!II', self.router_id, attach_id)))
         buf.add(TLV(type_id=TLV_INT, value=struct.pack('!i', msg.mtype)))
@@ -1755,11 +1817,19 @@ class UMMRouter:
             self._send_denied(from_attach,
                               f"attach {target} did not arrive through a link plug-in")
             return
+        was = self._protected_text(info)
         for key, value in facts.items():
             if value:
                 info.facts[key] = value
             else:
                 info.facts.pop(key, None)
+        if info.attached and self._protected_text(info) != was:
+            # Told at attach, and it has changed since
+            note = TLVBuffer()
+            note.add(TLV(type_id=TLV_STRING,
+                         value=self._protected_text(info).encode() + b'\x00'))
+            await self._deliver(target, self._make_router_msg(
+                target, UMMSubType.PROTECTED_ACCESS, note))
         logger.info("Facts for attach %d: %s", target,
                     ', '.join(f"{k}={v}" for k, v in sorted(info.facts.items())))
         buf = TLVBuffer()
@@ -1926,7 +1996,9 @@ class UMMRouter:
                             and ainfo.is_permanent()
                             and (ainfo.status & EAS_OFFLINE)
                             and ainfo.login
-                            and ainfo.login.process_name == process_name):
+                            and ainfo.login.process_name == process_name
+                            # its place is for the same identity only
+                            and ainfo.facts.get('identity') == info.facts.get('identity')):
                         old_id = aid
                         break
 
@@ -1941,6 +2013,9 @@ class UMMRouter:
                 old_info.attach_flags = info.attach_flags
                 old_info.login        = info.login
                 old_info.agent_mtype  = info.agent_mtype
+                # what is known of this connection, not of the last one
+                old_info.via          = info.via
+                old_info.facts        = dict(info.facts)
                 old_info.status       = EAS_INUSE | EAS_RUNNING | EAS_REATTACH
                 old_info.attached     = True
                 # Release the temporary slot that _alloc_attach created.
@@ -2293,6 +2368,8 @@ class UMMRouter:
                     value=struct.pack("!II", self.router_id, attach_id)))
         buf.add(TLV(type_id=TLV_INT,
                     value=struct.pack("!i", int(flag))))
+        buf.add(TLV(type_id=TLV_STRING,
+                    value=self._protected_text(self._attaches[attach_id]).encode() + b'\x00'))
         msg = self._make_router_msg(attach_id, UMMSubType.ATTACH_CONFIRM, buf)
         msg.flags = int(flag)
         await self._deliver(attach_id, msg)
@@ -3036,7 +3113,8 @@ def _load_permissions(path):
         return None
     from .core.permissions import Permissions
     perms = Permissions.load(path)
-    logger.info("Permissions: %d rule(s), default %s", len(perms.rules), perms.default)
+    logger.info("Permissions: %d rule(s), default %s; protected channel: %s", len(perms.rules),
+                perms.default, ', '.join(perms.protected) or 'nobody')
     return perms
 
 

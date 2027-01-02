@@ -48,6 +48,7 @@ nav a.on{background:var(--accent-bg);color:var(--accent-dk);font-weight:600}
 nav .sep{border-top:1px solid var(--border);margin:10px 4px 8px}
 nav .navh{font-size:11px;color:var(--text3);text-transform:uppercase;letter-spacing:.04em;padding:0 12px 4px}
 nav a.web::after{content:" \2197";color:var(--text3)}
+nav a.web.on2::before{content:"";display:inline-block;width:7px;height:7px;border-radius:50%;background:var(--accent);margin-right:7px;vertical-align:1px}
 nav a.web.off{color:var(--text3);cursor:default}
 main{flex:1;overflow:auto;padding:18px 22px;min-width:0;min-height:0}
 /* the Agents page: the cards above, the selected agent's panel (the
@@ -189,7 +190,7 @@ a.link{color:var(--info);cursor:pointer}
     <div class="sep"></div>
     <div class="navh">Web pages</div>
     <a class="web" data-web="" title="The console: messages and every agent">Console</a>
-    <a class="web" data-web="/surveillance" title="The cameras: live, their recordings, on and off">Surveillance</a>
+    <div id="links"></div>
   </nav>
   <div id="centre">
     <main id="main"></main>
@@ -366,7 +367,11 @@ async function pollJob() {
   try { const d = await api('/api/job'); job = d.job; showJob(); } catch (e) { return; }
   if (busy()) setTimeout(pollJob, 400);
   else if (afterJob) { const f = afterJob; afterJob = null; f(); }
-  else jobDone();
+  else {
+    const t = thenOpen; thenOpen = null;
+    jobDone();
+    if (t && job.action === 'start' && job.target === t.name && job.code === 0) openWeb(t.page);
+  }
 }
 function jobDone() {
   issuesCache = null; setupCache = null; SH = null; loadManager(); refresh(); if (job && job.node) loadNodes();
@@ -470,10 +475,36 @@ $('jterm').onclick = async () => {
   toast('Finishing in a terminal window: type your password there, then Check again on the Setup page.', 12000);
 };
 
+// The groups' own links (link = in [group.NAME]): each starts its group, if it
+// is not running, and opens its page.
+const SURV = '/surveillance';                    // the Manager's own page, which turns UMM on itself
+const idle = g => g.link.page !== SURV && (g.agents.length
+  ? ['stopped', 'failed'].includes(groupState(S.agents.filter(a => g.agents.includes(a.name))))
+  : g.startup_messages > 0 && !g.on);
+function links() {
+  const up = upHere(), have = S.groups.filter(g => g.link).sort((a, b) => a.link.label.localeCompare(b.link.label));
+  const html = have.map(g => {
+    const off = !up && g.link.page !== SURV, runs = g.link.page !== SURV && (g.agents.length || g.startup_messages > 0), on = up && runs && !idle(g);
+    return `<a class="web${off ? ' off' : ''}${on ? ' on2' : ''}" data-link="${esc(g.name)}" title="${esc(
+      (g.description || g.link.page) + (off ? ' (UMM is not running)' : on ? ' (running)' : runs ? ' (starts it, and opens its page)' : ''))}">${esc(g.link.label)}</a>`;
+  }).join('');
+  if ($('links').innerHTML !== html) $('links').innerHTML = html;
+}
+let thenOpen = null;                             // the group whose page opens once it has started
+function openLink(name) {
+  const g = S && S.groups.find(x => x.name === name && x.link);
+  if (!g) return;
+  if (g.link.page === SURV || (M && M.needs_setup) || !upHere() || !idle(g)) { openWeb(g.link.page); return; }
+  if (busy()) { toast('Wait for "' + job.title + '" to finish'); return; }
+  thenOpen = {name, page: g.link.page, label: g.link.label};
+  startChecked('start', name);
+}
+
 // ── pages ──────────────────────────────────────────────────────────────────
 function header() {
   const up = upHere();
-  document.querySelectorAll('nav a.web:not([data-web="/surveillance"])').forEach(a => {
+  links();
+  document.querySelectorAll('nav a[data-web=""]').forEach(a => {
     a.classList.toggle('off', !up); a.title = up ? a.title.replace(/ \(UMM is not running\)$/, '')
       : a.title.replace(/( \(UMM is not running\))?$/, ' (UMM is not running)'); });
   $('hdot').className = 'dot ' + (up ? 'running' : '');
@@ -1294,7 +1325,7 @@ function card(g, enabled, node, groupList) {
     <div class="dot ${st}"></div><h2>${esc(title(g.name))}</h2><span class="n">${g.agents.length}</span>
     <div class="grow"></div>
     ${(() => { const d = !node && anyUp && upHere() && demoPage([g.name]);
-               return d ? `<button class="btn sm" data-web="${d.path}" title="Opens ${d.path} on the console">${d.label} &#8599;</button>` : ''; })()}
+               return d ? `<button class="btn sm" data-web="${d.path}" title="Opens ${esc(d.path)}">${esc(d.label)} &#8599;</button>` : ''; })()}
     ${canGroup && g.name !== 'core' ? (anyUp
       ? `<button class="btn sm d" data-run="stop" data-target="${esc(g.name)}"${dn} ${busy() || (node && !enabled) ? 'disabled' : ''}>Stop group</button>`
       : `<button class="btn sm p" data-run="start" data-target="${esc(g.name)}"${dn} ${!enabled || busy() ? 'disabled' : ''}>Start group</button>`) : ''}
@@ -1307,7 +1338,12 @@ const DEMO_PAGES = [
   {groups: ['sorting'], path: '/conveyor', label: 'Conveyor page'},
   {groups: ['feed'], path: '/feed', label: 'Feeds page'},
 ];
-const demoPage = groups => DEMO_PAGES.find(d => (groups || []).some(g => d.groups.includes(g))) || null;
+const demoPage = groups => {
+  const d = DEMO_PAGES.find(d => (groups || []).some(g => d.groups.includes(g)));
+  if (d) return d;
+  const g = S.groups.find(x => x.link && (groups || []).includes(x.name) && x.link.page !== SURV);
+  return g ? {path: g.link.page, label: g.link.label + ' page', own: true} : null;
+};
 // A group of messages only: on once its lines are sent, until it is stopped or
 // the relay or router they went to stops.  An older release on another machine
 // does not say which, so both buttons.
@@ -1405,8 +1441,8 @@ function sidePanel() {
     </div>
     ${!up && !a.router ? '<p class="hint">Start UMM first (Home).</p>' : ''}
     ${(() => { const d = demoPage(a.groups);
-               return d ? `<p><button class="btn sm" data-web="${d.path}" ${up ? '' : 'disabled'}>Open the ${d.label.toLowerCase()} &#8599;</button>
-                 <span class="hint">${d.path === '/chess' ? 'to play, or to watch the engines' : 'its demo page on the console'}</span></p>` : ''; })()}
+               return d ? `<p><button class="btn sm" data-web="${esc(d.path)}" ${up ? '' : 'disabled'}>Open the ${esc(d.own ? d.label : d.label.toLowerCase())} &#8599;</button>
+                 <span class="hint">${d.path === '/chess' ? 'to play, or to watch the engines' : d.own ? '' : 'its demo page on the console'}</span></p>` : ''; })()}
     ${/umm_gui/.test(a.module) ? `<p><button class="btn sm" data-web="" ${a.state === 'running' ? '' : 'disabled'}>Open console</button></p>` : ''}
     <div class="kv">
       <b>Groups</b><span>${a.groups.length ? a.groups.map(esc).join(', ') : '-'}</span>
@@ -1712,7 +1748,7 @@ function go(p) {
 // tab already showing the page belongs to UMM's own address, so reading its
 // address fails; a new one is blank, and is then pointed at the page.
 async function openWeb(path) {
-  const own = path === '/surveillance';          // the Manager's own page, which turns UMM on itself
+  const own = path === SURV;
   if (M && M.needs_setup) { setupFirst(null, true); return; }
   if (!own && (!S || !upHere())) { toast('Start UMM first: the web pages are part of it'); return; }
   let tab = null;
@@ -1724,8 +1760,9 @@ async function openWeb(path) {
   }
   try {
     const r = await api('/api/open-web', {path});
-    if (r.window) { if (tab) tab.close(); if (path.includes('agent=')) ownWindow(path); return; }
+    if (r.window) { if (own) toast('Opening UMM Surveillance'); if (tab) tab.close(); if (path.includes('agent=')) ownWindow(path); return; }
     if (tab) tab.location = r.url; else tab = window.open(r.url, '_blank');
+    if (!tab) toast('The browser did not open the page: press its link again');
     if (tab && path.includes('agent=')) ownWindow(path, tab);
   } catch (e) {
     if (tab) tab.close();
@@ -1776,6 +1813,8 @@ window.ummMenu = cmd => {
 document.addEventListener('click', e => {
   const wb = e.target.closest('[data-web]');
   if (wb) { if (!wb.disabled) openWeb(wb.dataset.web); return; }
+  const ln = e.target.closest('[data-link]');
+  if (ln) { openLink(ln.dataset.link); return; }
   const nav = e.target.closest('nav a[data-page]');
   if (nav) { go(nav.dataset.page); return; }
   const fi = e.target.closest('[data-file]');
@@ -1827,6 +1866,7 @@ document.addEventListener('click', e => {
     if (r.dataset.run === 'setup' || r.dataset.run === 'setup-all')
       afterJob = () => { jobDone(); if (job && job.code === 0) offerWindowNow(); };
     if (r.dataset.run === 'stop' && a && !confirmStop(a)) return;
+    thenOpen = null;
     if (r.dataset.run === 'start' || r.dataset.run === 'restart') { startChecked(r.dataset.run, target); return; }
     run(r.dataset.run, target); return;
   }
