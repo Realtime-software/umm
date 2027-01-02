@@ -30,7 +30,7 @@ from umm.core.meta import INT_META_INDEX
 from umm.types.builtin import BoolType
 from media.radio.common import META_LOOP, META_FILE
 from media.camera.common import (   # noqa: F401
-    fields, Outbox, INT, CHAR, META_SEQ, META_STATE, META_WIDTH, META_BITRATE,
+    VIDEO_CHANNEL, fields, Outbox, INT, CHAR, META_SEQ, META_STATE, META_WIDTH, META_BITRATE,
     segment_tlvs, segment_from, segment_specs)
 
 BOOL = BoolType()

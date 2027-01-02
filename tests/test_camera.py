@@ -359,7 +359,7 @@ K.main()
             agent, widths = UMMAgent(host='127.0.0.1', port=port, process_name='Test'), []
             self.assertTrue(agent.connect())
             self.addCleanup(agent.disconnect)
-            agent.register(mtype=C.MT_CAMERA, subtype=C.FRAME,
+            agent.register(mtype=C.MT_CAMERA, subtype=C.FRAME, channel=C.VIDEO_CHANNEL,
                            callback=lambda m: widths.append(fields(m)[('Int', C.META_WIDTH)]))
             agent.send(C.MT_CAMERA, C.START, [TLV(type_id=TLV_STRING, meta=C.META_DEVICE,
                                                   value=b'test')])

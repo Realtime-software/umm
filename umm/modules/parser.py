@@ -37,6 +37,10 @@ Run standalone::
     # the console send every few seconds, is hidden: --show-service shows it
     python -m umm.modules.parser --show-service
 
+    # Channel 10 (VIDEO), the cameras' pictures, is not received: channel 0
+    # leaves it out.  --show-video asks for it as well
+    python -m umm.modules.parser --show-video
+
     # Record traffic to a JSON-lines file for later replay
     python -m umm.modules.parser --record session.json
 
@@ -238,7 +242,7 @@ def load_parser_config(path, rules: Optional[dict] = None):
 
 # Channel names, as the console's log shows them ("8 Service")
 CHANNEL_NAMES = {1: 'App', 2: 'Confirm', 3: 'Debug', 4: 'Meta', 5: 'Heartbeat',
-                 6: 'Supervisor', 7: 'Bridge', 8: 'Service', 128: 'Sim'}
+                 6: 'Supervisor', 7: 'Bridge', 8: 'Service', 9: 'Protected', 10: 'Video', 128: 'Sim'}
 
 RAW_SHOWN = 64            # bytes of a Raw field written out; more, and only its size
 
@@ -729,6 +733,7 @@ class ParserModule:
                  filter_subtype:   int   = 0,
                  filter_channels:  Optional[List[int]] = None,
                  exclude_channels: Optional[List[int]] = None,
+                 show_video: bool = False,
                  record_file:      Optional[str] = None,
                  show_hex:         bool  = False,
                  raw_mode:         bool  = False,
@@ -755,6 +760,7 @@ class ParserModule:
         # exclude_channels: subscribe ALL, suppress these in output display.
         # Has no effect when filter_channels is non-empty.
         self.exclude_channels = list(exclude_channels) if exclude_channels else []
+        self.show_video       = show_video       # channel 10, which ALL leaves out
         self.show_hex         = show_hex
         self.raw_mode         = raw_mode
         self.show_flags       = show_flags
@@ -830,7 +836,7 @@ class ParserModule:
         # Build the set of (mtype, channel) pairs to subscribe on.
         # channel=0 is the ALL wildcard — receives messages on every channel.
         # mtype=0 is the ALL wildcard — receives messages of every mtype.
-        sub_channels = self.filter_channels if self.filter_channels else [0]
+        sub_channels = self.filter_channels or ([0, 10] if self.show_video else [0])
         sub_mtypes   = self.filter_mtypes   if self.filter_mtypes   else [0]
 
         for ch in sub_channels:
@@ -1409,6 +1415,9 @@ def _main() -> None:
                         '(repeat for multiple). '
                         'e.g. --exclude-channel 128 to suppress simulation traffic. '
                         'Ignored when --channel is specified.')
+    p.add_argument('--show-video', action='store_true', default=False,
+                   help='Also show channel 10 (VIDEO): the pictures that cameras '
+                        'send. Not received unless this or --channel 10 is given')
     p.add_argument('--show-service', action='store_true', default=False,
                    help='Also show channel 8 (SERVICE): the housekeeping queries '
                         'that runumm, the Manager and the console send every few '
@@ -1497,6 +1506,7 @@ def _main() -> None:
         exclude_channels = args.exclude_channels + (
             [] if args.show_service or args.channels
             or 8 in args.exclude_channels else [8]),
+        show_video       = args.show_video,
         record_file      = args.record,
         show_hex         = args.show_hex,
         show_flags       = args.show_flags,

@@ -77,7 +77,7 @@ from umm.types.builtin import BoolType, JsonType
 from media.radio.common import META_CAUSE, META_WHY, META_PRE, META_MINUTES, META_NUMBER
 from media.camera import locked
 from media.camera.common import (
-    fields, Outbox, INT, CHAR, RAW, UTIME, segment_from, MT_CAMERA, SEGMENT, CAMERA_STATUS,
+    fields, hear_video, VIDEO_CHANNEL, Outbox, INT, CHAR, RAW, UTIME, segment_from, MT_CAMERA, SEGMENT, CAMERA_STATUS,
     CAMERA_STATE, META_STATE, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT,
     META_VIDEO, META_AREA, META_POSITION, META_KB, MT_RECORDER, MT_DATABASE, RECORD, REC_STOP,
     REC_SETTINGS, REC_STATUS, REC_STATE, RECORDING, RECORDED, REC_SEGMENT, TO_ENCRYPT, META_ENCRYPTED)
@@ -285,7 +285,7 @@ class Recorder:
             UTIME.make_tlv(s['start'], meta=UTIME_META_START),
             INT.make_tlv(s['width'], meta=META_WIDTH), INT.make_tlv(s['height'], meta=META_HEIGHT),
             CHAR.make_tlv(s['mime'], meta=META_MIME),
-            RAW.make_tlv(s['init'], meta=META_INIT), RAW.make_tlv(s['video'], meta=META_VIDEO)])
+            RAW.make_tlv(s['init'], meta=META_INIT), RAW.make_tlv(s['video'], meta=META_VIDEO)], VIDEO_CHANNEL)
 
     def finish(self, cam: Camera, why: str) -> None:
         rec = cam.rec
@@ -491,7 +491,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
-    agent.register(mtype=MT_CAMERA, subtype=SEGMENT, callback=rec.on_segment)
+    hear_video(agent, MT_CAMERA, SEGMENT, rec.on_segment)
     agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=rec.on_camera_state)
     agent.register(mtype=MT_DATABASE, subtype=db.ST_QUERY_DONE, callback=rec.on_answer)
     agent.register(mtype=MT_DATABASE, subtype=db.ST_RECORD_ERROR, callback=rec.on_database_error)

@@ -63,7 +63,7 @@ from umm.core.messages import Channel
 from umm.core.meta import INT_META_INDEX
 from umm.types._base import MatchOp
 from umm.capability import register_capability_handler
-from media.camera.common import (label_of, CAMERA_STATUS, CAMERA_STATE,
+from media.camera.common import (hear_video, label_of, CAMERA_STATUS, CAMERA_STATE,
                                  MT_CAMERA, MT_VIEWER, MT_OTHER, FRAME, PICTURE, SEGMENT, INT,
                                     fields, frame_from, segment_from)
 from media.video.common import MT_VIDEO, SEGMENT as V_SEGMENT, VIDEO_STATE, META_FILE
@@ -647,14 +647,13 @@ def main() -> None:
     register_capability_handler(agent, capability(args.type, url))
     only = ([INT.make_subscription_tlv(args.only, MatchOp.EQ, meta=INT_META_INDEX)]
             if args.only is not None else None)
-    for sub in (FRAME, PICTURE):
-        agent.register(mtype=MT_CAMERA, subtype=sub, callback=viewer.on_frame, match_tlvs=only)
-    agent.register(mtype=MT_CAMERA, subtype=SEGMENT, callback=viewer.on_segment,
-                   match_tlvs=only)
+    agent.register(mtype=MT_CAMERA, subtype=PICTURE, callback=viewer.on_frame, match_tlvs=only)
+    hear_video(agent, MT_CAMERA, FRAME, viewer.on_frame, only)
+    hear_video(agent, MT_CAMERA, SEGMENT, viewer.on_segment, only)
     agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=viewer.on_state)
     agent.send(MT_CAMERA, CAMERA_STATUS, [])
     if args.only is None:
-        agent.register(mtype=MT_VIDEO, subtype=V_SEGMENT, callback=viewer.on_video)
+        hear_video(agent, MT_VIDEO, V_SEGMENT, viewer.on_video)
         agent.register(mtype=MT_VIDEO, subtype=VIDEO_STATE, callback=viewer.on_video_state)
         ch = int(Channel.BRIDGE)
         agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=viewer.on_other_state, channel=ch)

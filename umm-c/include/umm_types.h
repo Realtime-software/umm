@@ -152,6 +152,9 @@ typedef enum {
     CHAN_PROTECTED  = 9,   /* only identities the router lists may send or listen
                               here; CHAN_ALL does not receive it.  Needs a router
                               of UMM 1.5 or later: see umm_agent_protected() */
+    CHAN_VIDEO      = 10,  /* video, and anything else as large and constant: same
+                              meanings as APP.  CHAN_ALL does not receive it:
+                              subscribe here as well */
     CHAN_SIM        = 128, /* simulation traffic */
 } UMMChannel;
 

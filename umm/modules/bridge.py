@@ -116,6 +116,7 @@ LINK_AGAIN      = 60.0    # seconds between saying that it still does not
 
 BRIDGE_CH = int(Channel.BRIDGE)
 APP_CH    = int(Channel.APP)
+VIDEO_CH          = int(Channel.VIDEO)     # forwarded too: a camera's pictures
 
 # BRIDGE_CAPABILITY is in umm/capability.py, so the parser and the console
 # name the bridge's messages from the same description it answers with.
@@ -386,7 +387,7 @@ class Forward:
     subtype: int                    # 0 = any
     source:  str                    # 'program' (made by an embedding program) or 'request'
     expires: Optional[float] = None  # monotonic time; None = until cancelled
-    reg_id:  Optional[int] = None    # the bridge's subscription on the other side
+    reg_ids: tuple = ()              # the bridge's subscriptions on the other side
     channel: int = BRIDGE_CH         # where the copies are published: 7, or 1 (the app bus)
     index:   Optional[int] = None    # only messages with this Int[index]; None = all
 
@@ -398,7 +399,7 @@ class Forward:
         left = None if self.expires is None else max(0, round(self.expires - time.monotonic()))
         return {'to': self.to, 'mtype': self.mtype, 'subtype': self.subtype,
                 'channel': self.channel, 'index': self.index,
-                'from': self.source, 'seconds_left': left, 'active': self.reg_id is not None}
+                'from': self.source, 'seconds_left': left, 'active': bool(self.reg_ids)}
 
 
 class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, HeartbeatMixin):
@@ -541,7 +542,7 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
     def _activate(self, f: Forward) -> None:
         """Subscribe on the source side for f (if that side is connected)."""
         src = self._sides[self._other(f.to)]
-        if f.reg_id is not None or not src.connected:
+        if f.reg_ids or not src.connected:
             return
         only = None
         if f.index is not None:
@@ -550,9 +551,10 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             from ..types.builtin import IntType
             only = [IntType().make_subscription_tlv(f.index, MatchOp.EQ, meta=INT_META_INDEX)]
         try:
-            f.reg_id = src.agent.register(f.mtype, f.subtype,
-                                          lambda m, ff=f: self._forward(ff, m),
-                                          channel=APP_CH, match_tlvs=only)
+            f.reg_ids = tuple(src.agent.register(f.mtype, f.subtype,
+                                                 lambda m, ff=f: self._forward(ff, m),
+                                                 channel=ch, match_tlvs=only)
+                              for ch in (APP_CH, VIDEO_CH))
             logger.info("Bridge: forwarding %d,%d from %s to %s (%s)", f.mtype, f.subtype,
                         src.label, f.to, f.source)
         except Exception as exc:
@@ -561,14 +563,13 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
 
     def _deactivate(self, f: Forward) -> None:
         src = self._sides[self._other(f.to)]
-        if f.reg_id is None:
-            return
-        try:
-            src.agent.unregister(f.reg_id)
-        except Exception:
-            pass
-        src.agent._registrations.pop(f.reg_id, None)      # not re-sent on reconnect
-        f.reg_id = None
+        for reg_id in f.reg_ids:
+            try:
+                src.agent.unregister(reg_id)
+            except Exception:
+                pass
+            src.agent._registrations.pop(reg_id, None)    # not re-sent on reconnect
+        f.reg_ids = ()
 
     def add_forward(self, to: str, mtype: int, subtype: int, seconds: int = 0,
                     source: str = 'request', channel: int = BRIDGE_CH,
@@ -655,7 +656,9 @@ class BridgeModule(CapabilityMixin, DebugMixin, VersionMixin, ShutdownMixin, Hea
             # Nothing says that router checks who its agents are (an Open-mode
             # router checks nobody), so what comes from it counts as tier open
             tier = 'open'
-        dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], f.channel,
+        # as if sent there: video stays on the video channel
+        ch = VIDEO_CH if f.channel == APP_CH and msg.channel == VIDEO_CH else f.channel
+        dst.send_async(msg.mtype, msg.subtype, tlvs + [tag], ch,
                        with_relay_tier(0, tier))
         self._note_router((site, node), src.label)
 

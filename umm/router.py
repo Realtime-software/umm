@@ -108,12 +108,14 @@ QUERY_SUBTYPES = frozenset(int(s) for s in (
 ))
 
 _PROTECTED = int(Channel.PROTECTED)
+# channels a subscription on ALL does not hear: one is private, one is large
+_APART = frozenset((_PROTECTED, int(Channel.VIDEO)))
 
 
 def _listen_channels(channel: int) -> tuple:
     """The subscription channels a message on *channel* goes to: its own, and
-    ALL (0) - but never ALL for the protected channel."""
-    return (channel,) if channel in (0, _PROTECTED) else (channel, 0)
+    ALL (0) - but never ALL for the protected channel, or for video."""
+    return (channel,) if channel == 0 or channel in _APART else (channel, 0)
 
 
 def _counted(msg) -> bool:

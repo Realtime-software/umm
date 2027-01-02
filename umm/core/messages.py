@@ -196,7 +196,10 @@ class Channel(IntEnum):
                      # may send or listen here.  A subscription on ALL does
                      # not receive it.  Needs a router of UMM 1.5 or later in
                      # Restricted mode: see UMMAgent.protected
-    # 10 reserved for future system use
+    VIDEO      = 10  # Video, and anything else as large and as constant: the
+                     # same meanings as APP.  A subscription on ALL does not
+                     # receive it, so what listens to everything is not sent
+                     # all of it: subscribe on VIDEO as well
     # 11–127 user-defined
     # 128–255 simulation / test scaffolding (recommended convention)
     SIM        = 128  # Default channel for simulation-only traffic

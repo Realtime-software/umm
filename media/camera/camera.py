@@ -93,7 +93,7 @@ from umm.capability import register_capability_handler
 from umm.core.meta import CHAR_META_TO, INT_META_INDEX
 from umm.types.builtin import JsonType
 from media.camera.common import (
-    fields, Outbox, INT, CHAR, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
+    fields, Outbox, INT, CHAR, VIDEO_CHANNEL, frame_tlvs, frame_specs, MT_CAMERA, FRAME, START, STOP,
     SETTINGS, CAMERA_STATUS, CAMERA_STATE, SNAPSHOT, PICTURE, SEGMENT, META_SEQ, META_STATE,
     META_DEVICE, META_WIDTH, META_FPS, META_QUALITY, META_CAMERA, META_CODEC, META_DURATION,
     META_BITRATE, META_SOUND, META_MIC, segment_tlvs, segment_specs)
@@ -959,7 +959,7 @@ class Camera:
                     else:
                         image, w, h = self.jpeg.encode(frame)
                         self.send(FRAME, frame_tlvs(self.settings['camera'], self.seq, t, w, h,
-                                                    'jpeg', image))
+                                                    'jpeg', image), channel=VIDEO_CHANNEL)
                         self.count(t, len(image))
                 if snap:
                     image, w, h = self.jpeg.encode(frame)
@@ -983,7 +983,7 @@ class Camera:
         """A whole H.264 segment from the encoder (called inside on_frame or close)."""
         self.segments += 1
         self.send(SEGMENT, segment_tlvs(self.settings['camera'], self.segments, start,
-                                        self.settings['segment'], w, h, mime, init, video))
+                                        self.settings['segment'], w, h, mime, init, video), channel=VIDEO_CHANNEL)
         self.count(time.time(), len(video))
 
     # ── messages ──────────────────────────────────────────────────────────────

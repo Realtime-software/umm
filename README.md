@@ -501,7 +501,8 @@ without dropping anything - useful when bringing an older agent onto the bus.
 The C router takes the same `--checks enforce|warn` option. The tests in
 `tests/test_basic_checks.py` run against both routers.
 
-Channel 0 is unaffected: subscribing on channel 0 (all channels) works as before.
+Subscribing on channel 0 hears every channel but two: 9, which is protected, and
+10, which is video (below).
 
 Keep message callbacks quick: a plain callback runs on the agent's event-loop
 thread, and the agent reads nothing from the router until it returns. Do slow
@@ -559,6 +560,11 @@ viewer here. A copy is never forwarded again, so this cannot loop.
 request asked on 8 is answered on 8. The router's questions (ListAgents,
 ListSubs, ...) and the supplied services' requests work there, so tools can keep
 their housekeeping off the app bus. Every other channel keeps its own meanings.
+
+**The VIDEO channel.** Channel 10 also has the meanings of channel 1, and is for
+video and anything else as large and as constant. A subscription on channel 0
+does not bring it, so an agent that listens to everything is not sent it all:
+subscribe on 10 as well if you want it. The parser shows it with `--show-video`.
 
 **Loops.** A message that already starts with a RouterId has been bridged once and
 is never forwarded again, so parallel bridges and rings of routers can't loop.

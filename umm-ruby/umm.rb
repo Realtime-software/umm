@@ -51,6 +51,7 @@ module UMM
   CH_APP = 1
   CH_PROTECTED = 9 # only identities the router lists may use it: see Agent#protected?
   CH_SERVICE = 8   # same meanings as CH_APP; a request asked here is answered here
+  CH_VIDEO = 10    # video, and the like: as CH_APP, but CH_ALL does not receive it
 
   # ── Router control: mtype 1, subtypes from Volume 2, Table 7.2 / App. F.2 ──
   MT_UMM            = 1

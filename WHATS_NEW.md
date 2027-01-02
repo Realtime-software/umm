@@ -88,6 +88,14 @@ UMM Manager Guide, section 1.4, has the details.
 - UMM Surveillance asks its agents how they are on the Service channel (8), so
   the parser no longer shows it, unless you start it with --show-service. An
   agent from an earlier UMM is still asked on the app bus.
+- Video has a channel to itself, number 10: what the cameras, the recorder and
+  the video player send. Channel 1 is left with the messages you would want to
+  read, and a subscription on channel 0 no longer brings video, so the parser
+  and the console are not sent it unless you ask: --show-video, or the
+  console's new ch10 Video button. An agent of your own that takes a camera's
+  Frame or Segment must now subscribe on channel 10 (media/camera/README.md
+  has a line that does it). If two computers keep each other's recordings,
+  update both at the same time, or the copies stop until you do.
 
 ## 1.10.0 - 2 January 2027
 

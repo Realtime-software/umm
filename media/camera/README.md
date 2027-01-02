@@ -552,8 +552,8 @@ other's recordings.  On each, with the other's address:
 or A second computer in UMM Surveillance.  Number the cameras differently on
 the two.  This starts SurveillanceBridge, an ordinary bridge that asks the other
 router for the recorder's Recording, Segment and Recorded (5514: 106 to 108)
-and delivers them on channel 1, where RecordingFiles hears them as it does its
-own recorder's.  Each file is the same on both, byte for byte, and each
+and delivers them as if they had been sent here (the Segments, which are video,
+on channel 10), so RecordingFiles hears them as it does its own recorder's.  Each file is the same on both, byte for byte, and each
 Segment is there about a second after it was filmed, so if a computer is lost
 the other has its recordings up to then.  Neither needs the other to go on.
 
@@ -581,8 +581,8 @@ camera 1.  Only the computer you watch from has to have this.
   camera's: the viewer sends 5522,101 ForwardRequest with its Int[index], for
   20 seconds at a time.  Choose another, or close the page, and it stops
   within about 25 seconds.
-- They come on channel 7.  The observer and the recorder listen on channel 1,
-  so they do not hear them.
+- They come on channel 7.  The observer and the recorder do not listen
+  there, so they do not hear them.
 
 When the connection goes the bridge sends LinkLost, and LinkBack when it
 returns.  OtherDown (other_down.fsm) turns those into a message, an alarm or
@@ -592,6 +592,21 @@ the computer, its UMM or the network has gone.  A camera that stops there is
 for that computer's own CameraDown.
 
 ## Messages
+
+Video goes on channel 10 (VIDEO): the camera's Frame and Segment, and the
+recorder's Segment and ToEncrypt.  Everything else is on channel 1.  A
+subscription on channel 0 does not bring channel 10, so an agent of yours that
+wants the pictures subscribes there:
+
+    from media.camera.common import hear_video, MT_CAMERA, SEGMENT
+    hear_video(agent, MT_CAMERA, SEGMENT, on_segment)
+
+(hear_video listens on channel 1 too, for a camera from an earlier UMM.)  To
+see the messages go by: ./runumm start parser -- --channel 10
+
+With two computers, update both together: the bridge of an earlier UMM does not
+carry channel 10, so a computer that still has one gets no copies and no live
+picture from one that is up to date.
 
     5510 Camera   101 Frame        Int[index] Int[seq] UTime[start] Int[width] Int[height]
                                    Char[codec] jpeg  Raw[image]

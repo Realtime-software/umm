@@ -94,7 +94,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from ..agent import UMMAgent, UMMConnectionError
 from ..capability import CapabilityMixin, make_capability, SubtypeSpec, TLVSpec
-from ..core.messages import MType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
+from ..core.messages import Channel, MType, UMMMsg, UMM_VERSION_STR, DEFAULT_PORT, AttachFlag
 from ..core.registry import registry
 from ..core.tlv import TLV, decode_all, TLV_INT, TLV_STRING, TLV_FLOAT, \
     TLV_BOOL, TLV_UINT, TLV_SHORT, TLV_USHORT, TLV_UTIME, TLV_COORD
@@ -853,11 +853,15 @@ class DatabaseModule(DebugMixin, VersionMixin, ShutdownMixin, CapabilityMixin):
 
         for spec in self._config.tables:
             # Register the subscription for this (mtype, subtype)
-            self._client.register(
-                mtype    = spec.mtype,
-                subtype  = spec.subtype if spec.subtype != 0 else 0,
-                callback = self._make_handler(spec),
-            )
+            # on the app bus, and on the channel that video has to itself
+            handler = self._make_handler(spec)
+            for channel in (Channel.APP, Channel.VIDEO):
+                self._client.register(
+                    mtype    = spec.mtype,
+                    subtype  = spec.subtype if spec.subtype != 0 else 0,
+                    callback = handler,
+                    channel  = int(channel),
+                )
             self.log_info("Subscribed: mtype=%d subtype=%d → table=%s (%d columns)",
                           spec.mtype, spec.subtype, spec.table_name, len(spec.columns))
 

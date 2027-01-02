@@ -86,6 +86,8 @@ and VideoState's note says so: a smaller Int[width] is quicker.
 
 ## Messages
 
+The Segments go on channel 10 (VIDEO), everything else on channel 1.
+
     5512 Video    101 Segment      Int[index] Int[seq] UTime[start] Int[duration-ms]
                                    Int[width] Int[height] Char[codec] h264 Char[mime]
                                    Raw[init] Raw[video]

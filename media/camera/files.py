@@ -76,7 +76,7 @@ from umm.modules import database as db
 from umm.types.builtin import BoolType, JsonType
 from media.camera.locked import NAME as LOCKED, OPENER, is_locked, opener
 from media.camera.common import (
-    fields, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_FILES, RECORDING, RECORDED,
+    hear_video, fields, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_FILES, RECORDING, RECORDED,
     REC_SEGMENT, FILES_SETTINGS, FILES_STATUS, FILES_STATE, META_GB, META_ALWAYS_GB, META_DURATION, META_WIDTH,
     META_HEIGHT, META_MIME, META_INIT, META_VIDEO, META_AREA, META_POSITION, META_KB,
     META_ENCRYPTED, mp4_scales, mp4_times)
@@ -670,11 +670,11 @@ def main() -> None:
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
     for mtype, sub, what in ((MT_RECORDER, RECORDING, files.on_recording),
-                             (MT_RECORDER, REC_SEGMENT, files.on_segment),
                              (MT_RECORDER, RECORDED, files.on_recorded),
                              (MT_DATABASE, db.ST_QUERY, files.on_query),
                              (args.type, FILES_SETTINGS, files.on_settings)):
         agent.register(mtype=mtype, subtype=sub, callback=lambda m, what=what: files.put(what, m))
+    hear_video(agent, MT_RECORDER, REC_SEGMENT, lambda m: files.put(files.on_segment, m))
     agent.register_request(args.type, FILES_STATUS, lambda m: files.put(
         lambda q: files.send_state(reply_channel(q, 1)), m))
     print(f"[FILES] {args.name} (mtype {args.type}): {len(files.files)} recordings in {files.folder}", flush=True)

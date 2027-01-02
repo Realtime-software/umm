@@ -64,7 +64,7 @@ from umm.types.builtin import JsonType
 from media.camera.camera import _Sink, mp4_boxes, avc_mime, h264_encoder
 from media.camera.sound import AacTrack
 from media.video.common import (
-    fields, Outbox, INT, CHAR, MT_VIDEO, SEGMENT, PLAY, PAUSE, STOP, SEEK, SETTINGS,
+    fields, VIDEO_CHANNEL, Outbox, INT, CHAR, MT_VIDEO, SEGMENT, PLAY, PAUSE, STOP, SEEK, SETTINGS,
     VIDEO_STATUS, VIDEO_STATE, META_STATE, META_WIDTH, META_BITRATE, META_LOOP, META_FILE,
     META_POSITION, META_LENGTH, INDEX, BOOL, segment_tlvs, segment_specs)
 
@@ -463,7 +463,7 @@ class Video:
             now = time.time()
             self.sent = [(t, n) for t, n in self.sent if t > now - 5] + [(now, len(video))]
             self.send(SEGMENT, segment_tlvs(self.settings['index'], seq, start,
-                                            round(SEGMENT_S * 1000), w, h, mime, init, video))
+                                            round(SEGMENT_S * 1000), w, h, mime, init, video), channel=VIDEO_CHANNEL)
 
     def on_event(self, playing, what: str, why: str) -> None:
         with self.lock:

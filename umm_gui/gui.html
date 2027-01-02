@@ -175,6 +175,8 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;font-siz
                 onclick="quickSubChannel(8)">ch8 Service</button>
         <button class="btn sm chb" data-ch="7" title="Channel 7 (Bridge — messages forwarded from a remote router). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(7)">ch7 Bridge</button>
+        <button class="btn sm chb" data-ch="10" title="Channel 10 (Video — the pictures cameras send, many a minute). Not subscribed to until you click it, and then shown in the log."
+                onclick="quickSubChannel(10)">ch10 Video</button>
         <button class="btn sm chb" data-ch="128" title="Channel 128 (Sim — simulation scaffolding: timer requests, encoder ticks). Filled dot: shown in the log. Click to turn it off, or on again."
                 onclick="quickSubChannel(128)">ch128 Sim</button>
         <div class="qsl">Message types</div>
@@ -398,7 +400,7 @@ if(location.port){for(const id of ['wp','wsPort']){const e=document.getElementBy
 <script>
 const MN={[-4]:'Heartbeat',[-3]:'Meta',[-2]:'Debug',[-1]:'Confirm',0:'NULL',1:'UMM',2:'Timer',3:'Command',4:'Metadata',5:'FSM',6:'FileSend',7:'FileRecv',8:'Database',9:'MicroBill',10:'TypeDir',11:'Bridge',12:'Supervisor',13:'GUI',100:'Sensor',101:'Actuator',102:'Alarm',103:'Process',104:'Console'};
 // Channel names (channel field in header, replacing negative mtype convention)
-const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+const CH_NAME={0:'All',1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',9:'Protected',10:'Video',128:'Sim'};
 // a log line's channel: '8' with numbers, '8 Service' with names; channel 1
 // (the app bus, most messages) dimmed so the others stand out
 function chCell(d){
@@ -910,7 +912,7 @@ function selLog(div,d){
     }
   }
 
-  const CH_NAMES={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+  const CH_NAMES={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',9:'Protected',10:'Video',128:'Sim'};
   const chLabel = d.channel ? `${d.channel}${CH_NAME[d.channel]?' — '+CH_NAME[d.channel]:''}` : '1 — App';
   document.getElementById('db').innerHTML=`
     <div class="dg">
@@ -942,7 +944,7 @@ function renderSubs(){
   const l=document.getElementById('subs'),rv=Object.values(regs);
   renderChBtns();
   if(!rv.length){l.innerHTML='<div class="el">no subscriptions</div>';return}
-  const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+  const CH_NAME={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',9:'Protected',10:'Video',128:'Sim'};
   l.innerHTML=rv.map(r=>{
     const ch=r.channel===0?0:(r.channel||1);
     const chBadge=ch===0?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">all channels</span>`:ch>1?`<span class="sb" style="background:var(--accent-bg);color:var(--accent)">ch${ch}${CH_NAME[ch]?' '+CH_NAME[ch]:''}</span>`:'';
@@ -1203,7 +1205,8 @@ document.getElementById('btnR').onclick=()=>{
 // (SERVICE) at first, the housekeeping questions and answers that come every
 // few seconds.  Kept between visits.
 const CH_OFF=new Set((()=>{try{return JSON.parse(localStorage.getItem('ummChOff')||'[8]')}catch(e){return [8]}})());
-function chCovered(ch){return Object.values(regs).some(r=>r.channel===0||r.channel===ch)}
+// (a subscription on channel 0 hears every channel but 9, protected, and 10, video)
+function chCovered(ch){return Object.values(regs).some(r=>r.channel===ch||(r.channel===0&&ch!==9&&ch!==10))}
 function chOn(ch){return !CH_OFF.has(ch)&&chCovered(ch)}
 function renderChBtns(){
   document.querySelectorAll('.chb').forEach(b=>{const on=chOn(parseInt(b.dataset.ch));
@@ -1213,7 +1216,7 @@ function renderChBtns(){
 }
 function quickSubChannel(ch){
   if(!connected)return;
-  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',128:'Sim'};
+  const names={1:'App',2:'Confirm',3:'Debug',4:'Meta',5:'Heartbeat',6:'Supervisor',7:'Bridge',8:'Service',9:'Protected',10:'Video',128:'Sim'};
   if(chOn(ch)){
     // off: hide it, and drop a subscription of its own to the whole channel
     CH_OFF.add(ch);

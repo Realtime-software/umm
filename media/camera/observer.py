@@ -97,7 +97,7 @@ from umm.types.builtin import BoolType, JsonType
 from media.radio.common import (META_TRIGGER, META_COUNTDOWN, META_EVERY, META_LEVEL,
                                 META_CAUSE, META_WHY)
 from media.camera.common import (
-    fields, Outbox, INT, CHAR, UTIME, frame_from, segment_from, MT_CAMERA, FRAME, SEGMENT,
+    fields, hear_video, Outbox, INT, CHAR, UTIME, frame_from, segment_from, MT_CAMERA, FRAME, SEGMENT,
     CAMERA_STATE, META_STATE, META_DURATION, MT_OBSERVER, WATCH, LISTEN, FORGET,
     OBS_SETTINGS, OBS_STATUS, OBS_STATE, VIEW, VIEW_PICTURE, OBS_START, OBS_STOP, LEVEL,
     STARTED, ENDED, LOST, BACK, META_AREA, META_X, META_Y, META_ACROSS, META_DOWN,
@@ -841,8 +841,8 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
-    agent.register(mtype=MT_CAMERA, subtype=FRAME, callback=obs.on_frame)
-    agent.register(mtype=MT_CAMERA, subtype=SEGMENT, callback=obs.on_segment)
+    hear_video(agent, MT_CAMERA, FRAME, obs.on_frame)
+    hear_video(agent, MT_CAMERA, SEGMENT, obs.on_segment)
     agent.register(mtype=MT_CAMERA, subtype=CAMERA_STATE, callback=obs.on_camera_state)
     for sub, cb in ((WATCH, lambda m: obs.watch('movement', fields(m))),
                     (LISTEN, lambda m: obs.watch('sound', fields(m))),

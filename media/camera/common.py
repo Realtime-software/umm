@@ -21,6 +21,10 @@ any of them by name wherever it is):
                                  Char[codec] h264  Char[mime]  Raw[init]  Raw[video]
   5511 CameraViewer   sends nothing but questions to the database: its mtype names it
 
+Frame and Segment, and the recorder's Segment and ToEncrypt, go on channel 10
+(VIDEO), which what listens to every channel is not sent; the rest is on the
+app bus.  hear_video() listens on both, for cameras from before UMM 1.11.
+
 In JPEG mode (Char[codec] jpeg, the default) the camera sends Frames: each
 Raw[image] is one whole JPEG picture, which any program can show or save as
 it is.  In H.264 mode (Char[codec] h264) it sends Segments instead, about a
@@ -35,6 +39,7 @@ microphone's sound as well (avc1.64001F, mp4a.40.2), so the two stay in step.
 
 from __future__ import annotations
 
+from umm.core.messages import Channel
 from umm.core.meta import INT_META_INDEX, UTIME_META_START
 from media.radio.common import fields, Outbox, INT, CHAR, RAW, UTIME   # noqa: F401
 
@@ -133,6 +138,16 @@ META_KB        = 1219   # Int: its size, in thousands of bytes
 META_GB        = 1220   # Int: how much to keep, in thousands of millions of bytes
 META_ALWAYS_GB = 1221   # Int: the same, for cameras that are always recorded
 META_ENCRYPTED = 1222   # Bool: recordings are, or are to be, encrypted
+
+
+VIDEO_CHANNEL = int(Channel.VIDEO)
+
+
+def hear_video(agent, mtype: int, subtype: int, callback, match_tlvs=None) -> None:
+    """Subscribe to video: on its channel, and on the app bus, where cameras
+    and recorders from before UMM 1.11 send it."""
+    for channel in (VIDEO_CHANNEL, int(Channel.APP)):
+        agent.register(mtype=mtype, subtype=subtype, callback=callback, match_tlvs=match_tlvs, channel=channel)
 
 
 def frame_tlvs(camera: int, seq: int, start: float, width: int, height: int,

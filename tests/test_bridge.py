@@ -458,6 +458,8 @@ class BridgeTests(_BridgeFixture):
 class OnlyIndexTests(_BridgeFixture):
     """ForwardRequest with Int[index]: one camera's messages, of several."""
 
+    _ch = BridgeTests._ch
+
     def request(self, agent, subtype, index=None, seconds=0):
         from umm.core.meta import INT_META_INDEX
         tlvs = [_i(5510), _i(109)] + ([_i(seconds)] if seconds else [])
@@ -492,6 +494,22 @@ class OnlyIndexTests(_BridgeFixture):
         self.request(asker, ST_FORWARD_CANCEL, 2)
         self.request(asker, ST_FORWARD_CANCEL, 3)
         self.assertEqual((sent(), b.status()['forwards']), ([], []))
+
+    def test_video_stays_on_its_channel(self):
+        """What is sent on channel 10 is forwarded too: to 7, or as if sent there."""
+        self.bridge()
+        asker, far = self.agent(self.ra, 'Asker'), self.agent(self.rb, 'Cameras')
+        heard = {ch: self.watch(self.ra, 5510, 109, channel=ch, name=f'W{ch}') for ch in (1, 7, 10)}
+        self.request(asker, ST_FORWARD_REQ)
+        for channel in (1, 10):
+            far.send(5510, 109, [_i(channel)], channel=channel)
+        self.assertTrue(_wait_until(lambda: len(heard[7]) == 2, SETTLE))
+        asker.send(11, ST_FORWARD_REQ, [_i(5510), _i(109), self._ch(1)])
+        time.sleep(0.6)
+        for channel in (1, 10):
+            far.send(5510, 109, [_i(channel)], channel=channel)
+        self.assertTrue(_wait_until(lambda: heard[1] and heard[10], SETTLE))
+        self.assertEqual([[_ints(m)[0] for m in heard[ch]] for ch in (1, 7, 10)], [[1], [1, 10], [10]])
 
     def test_it_expires(self):
         b = self.bridge()

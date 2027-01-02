@@ -66,6 +66,9 @@ pub const CH_BRIDGE: u8 = 7;
 pub const CH_SERVICE: u8 = 8;
 /// Only identities the router lists may send or subscribe here: see [`Bus::protected`].
 pub const CH_PROTECTED: u8 = 9;
+/// Video, and anything else as large and constant: the same meanings as
+/// [`CH_APP`]. A subscription on [`CH_ALL`] does not receive it.
+pub const CH_VIDEO: u8 = 10;
 
 // ── Router control: mtype 1 (Volume 2, Table 7.2 / Appendix E.2) ─────────────
 pub const MT_UMM: i32 = 1;

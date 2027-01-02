@@ -300,7 +300,7 @@ class ReadingTest(unittest.TestCase):
         agent, got = UMMAgent(host='127.0.0.1', port=port, process_name='Test'), []
         self.assertTrue(agent.connect())
         self.addCleanup(agent.disconnect)
-        agent.register(mtype=C.MT_CAMERA, subtype=C.FRAME, callback=lambda m: got.append(1))
+        agent.register(mtype=C.MT_CAMERA, subtype=C.FRAME, channel=C.VIDEO_CHANNEL, callback=lambda m: got.append(1))
         for device, done in (('wrong', lambda: 'refused' in log.read_text()),
                              ('lost', lambda: 'no video at' in log.read_text()),
                              ('door', lambda: len(got) > 5)):

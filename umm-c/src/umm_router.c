@@ -83,6 +83,8 @@ typedef struct RegEntry {
 #define SUB_BUCKETS     256
 
 #define CHAN_BUCKET(ch)   ((unsigned)(ch) % CHAN_BUCKETS)
+/* Channels a subscription on CHAN_ALL does not hear: one is private, one large */
+#define CHAN_APART(ch)    ((ch) == CHAN_PROTECTED || (ch) == CHAN_VIDEO)
 #define MTYPE_BUCKET(mt)  ((unsigned)(mt) % MTYPE_BUCKETS)
 #define SUB_BUCKET(st)    ((unsigned)(st) % SUB_BUCKETS)
 
@@ -1315,7 +1317,7 @@ static void router_publish(UMMRouter *r,
     /* route through subscription table */
     /* collect candidates (channel=0 wildcard + exact channel) */
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 0 && channel == CHAN_PROTECTED) continue;
+        if (pass == 0 && CHAN_APART(channel)) continue;
         int ch = (pass == 0) ? 0 : channel;
         unsigned cb = CHAN_BUCKET(ch);
 
@@ -2163,10 +2165,10 @@ static int route_message_ex(UMMRouter *r, int from_attach,
 {
     int delivered = 0;
 
-    /* iterate channel=0 (wildcard) AND exact channel; the protected channel
-     * goes to its own subscriptions only, and only to agents still allowed */
+    /* iterate channel=0 (wildcard) AND exact channel; protected and video
+     * go to their own subscriptions only, and protected only to agents still allowed */
     for (int pass = 0; pass < 2; pass++) {
-        if (pass == 0 && hdr->channel == CHAN_PROTECTED) continue;
+        if (pass == 0 && CHAN_APART(hdr->channel)) continue;
         int ch = (pass == 0) ? 0 : (int)hdr->channel;
         unsigned cb = CHAN_BUCKET(ch);
 
@@ -2247,6 +2249,7 @@ static int32_t find_origin_reg_id(UMMRouter *r, int origin_idx,
                                   const uint8_t *payload, size_t pay_len)
 {
     for (int pass = 0; pass < 2; pass++) {
+        if (pass == 0 && CHAN_APART(channel)) continue;
         int ch = (pass == 0) ? 0 : (int)channel;
         if (pass == 1 && ch == 0) break;   /* don't rescan the wildcard bucket */
         unsigned cb = CHAN_BUCKET(ch);

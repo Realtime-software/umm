@@ -45,7 +45,7 @@ from umm.modules import database as db
 from umm.types.builtin import JsonType
 from media.camera import locked
 from media.camera.common import (
-    fields, Outbox, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_ENCRYPTION, REC_SEGMENT, RECORDED,
+    fields, hear_video, VIDEO_CHANNEL, Outbox, INT, CHAR, RAW, UTIME, MT_RECORDER, MT_DATABASE, MT_ENCRYPTION, REC_SEGMENT, RECORDED,
     TO_ENCRYPT, ENC_STATUS, ENC_STATE, META_DURATION, META_WIDTH, META_HEIGHT, META_MIME, META_INIT, META_VIDEO,
     META_POSITION, mp4_time, mp4_shift)
 from media.radio.common import META_NUMBER
@@ -94,7 +94,7 @@ class Encryption:
             self.trouble(f'Not encrypted, so not saved: {exc}')
             return
         self.pieces += 1
-        self.outbox.send(mtype=MT_RECORDER, subtype=REC_SEGMENT, channel=1, tlvs=[
+        self.outbox.send(mtype=MT_RECORDER, subtype=REC_SEGMENT, channel=VIDEO_CHANNEL, tlvs=[
             INT.make_tlv(camera, meta=INT_META_INDEX), INT.make_tlv(number, meta=META_NUMBER),
             INT.make_tlv(position, meta=META_POSITION),
             INT.make_tlv(f.get(('Int', META_DURATION), 0), meta=META_DURATION),
@@ -167,7 +167,7 @@ def main() -> None:
     signal.signal(signal.SIGTERM, stop)
     agent.connect()
     register_capability_handler(agent, capability(args.type, args.name))
-    agent.register(mtype=MT_RECORDER, subtype=TO_ENCRYPT, callback=enc.on_segment)
+    hear_video(agent, MT_RECORDER, TO_ENCRYPT, enc.on_segment)
     agent.register(mtype=MT_RECORDER, subtype=RECORDED, callback=enc.on_recorded)
     agent.register_request(args.type, ENC_STATUS, lambda m: enc.send_state(reply_channel(m, 1)))
     print(f"[ENCRYPTION] {args.name} (mtype {args.type}): "
